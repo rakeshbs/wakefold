@@ -1,209 +1,96 @@
-//! Lay out CommonMark blocks with native text wrapping and hanging list markers.
-use crate::style::*;
-use gpui::{
-    Div, FontStyle, FontWeight, HighlightStyle, InteractiveText, StyledText, div, prelude::*, px,
-    rgb,
+//! Render chat and artifact Markdown as selectable, read-only documents.
+use crate::theme::Palette;
+use gpui::base::text::{
+    MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView,
+    TextViewStyle, markdown_ast::Node,
 };
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag};
-use std::ops::Range;
+use gpui::{
+    Div, FontWeight, HighlightStyle, SharedString, StyleRefinement, div, prelude::*, px, rems, rgb,
+    rgba,
+};
+use std::sync::LazyLock;
 
-#[derive(Default)]
-struct Line {
-    text: String,
-    styles: Vec<(Range<usize>, HighlightStyle)>,
-    links: Vec<(Range<usize>, String)>,
-    inline: Vec<HighlightStyle>,
-    link: Option<(usize, String)>,
-}
+// Display image descriptions without fetching resources named in a message.
+struct ImageDescription;
 
-impl Line {
-    fn push(&mut self, colors: crate::theme::Palette, value: &str, code: bool) {
-        let start = self.text.len();
-        self.text.push_str(value);
-        let mut style = self.inline.last().copied().unwrap_or_default();
-        if code {
-            style.background_color = Some(rgb(colors.tint).into());
-        }
-        if style != HighlightStyle::default() {
-            self.styles.push((start..self.text.len(), style));
-        }
+impl MarkdownPlugin for ImageDescription {
+    fn name(&self) -> &'static str {
+        "image-description"
     }
-    fn flush(&mut self, frame: &mut Block, index: usize) {
-        let line = std::mem::take(self);
-        if line.text.is_empty() {
-            return;
-        }
-        let text = StyledText::new(line.text).with_highlights(line.styles);
-        let element = if line.links.is_empty() {
-            text.into_any_element()
-        } else {
-            let (ranges, urls): (Vec<_>, Vec<_>) = line.links.into_iter().unzip();
-            InteractiveText::new(("link", index), text)
-                .on_click(ranges, move |i, _, cx| cx.open_url(&urls[i]))
-                .into_any_element()
+
+    fn parse(&self, node: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let alt = match node {
+            Node::Image(image) => &image.alt,
+            Node::ImageReference(image) => &image.alt,
+            _ => return None,
         };
-        frame.body.extend([div()
-            .flex_none()
-            .min_w_0()
-            .child(element)
-            .into_any_element()]);
+        let text = if alt.is_empty() { "Image" } else { alt };
+        Some(MarkdownNode::new(self.name(), ()).text(text.to_owned()))
     }
 }
 
-struct Block {
-    body: Div,
-    marker: Option<String>,
-    // An unordered list has a marker but no number to advance.
-    counter: Option<u64>,
-}
+static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
+    MarkdownExtensions::default()
+        .raw_html(false)
+        .plugin(ImageDescription)
+});
 
-pub(crate) fn markdown(colors: crate::theme::Palette, source: &str) -> Div {
-    let root = column()
-        .gap_2()
-        .min_w_0()
+pub(crate) fn markdown(colors: Palette, id: impl Into<SharedString>, source: &str) -> Div {
+    let id = id.into();
+    let style = TextViewStyle::default()
+        .with_foreground(rgb(colors.text).into())
+        .with_muted_foreground(rgb(colors.muted).into())
+        .with_selection(rgba(colors.selection).into())
+        .with_link(rgb(colors.accent).into())
+        .with_border(rgb(colors.border).into())
+        .with_code_background(rgb(colors.sidebar).into())
+        .with_paragraph_gap(rems(0.5))
+        .with_inline_code(HighlightStyle {
+            background_color: Some(rgb(colors.tint).into()),
+            ..Default::default()
+        })
+        .with_heading(|level| {
+            let size = match level {
+                1 => 25.,
+                2 => 21.,
+                _ => 17.,
+            };
+            StyleRefinement::default()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(size))
+                .line_height(px(size * 1.35))
+        })
+        .with_code_block(
+            StyleRefinement::default()
+                .p_3()
+                .rounded_lg()
+                .text_size(px(13.))
+                .line_height(px(19.)),
+        );
+    let view = TextView::markdown(id.clone(), source.to_owned())
+        .selectable(true)
+        .scrollable(false)
         .text_size(px(15.))
         .line_height(px(24.))
-        .text_color(rgb(colors.text));
-    let mut stack = vec![Block {
-        body: root,
-        marker: None,
-        counter: None,
-    }];
-    let mut line = Line::default();
-    for (index, event) in
-        Parser::new_ext(source, Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS).enumerate()
-    {
-        let current = stack.last_mut().expect("document has a root");
-        match event {
-            Event::Text(s) | Event::Html(s) | Event::InlineHtml(s) => line.push(colors, &s, false),
-            Event::Code(s) => line.push(colors, &s, true),
-            Event::SoftBreak => line.push(colors, " ", false),
-            Event::HardBreak => line.push(colors, "\n", false),
-            Event::TaskListMarker(done) => line.push(colors, if done { "☑ " } else { "☐ " }, false),
-            Event::Start(Tag::Strong | Tag::Emphasis | Tag::Link { .. } | Tag::Image { .. }) => {
-                let mut style = line.inline.last().copied().unwrap_or_default();
-                match event {
-                    Event::Start(Tag::Strong) => style.font_weight = Some(FontWeight::BOLD),
-                    Event::Start(Tag::Emphasis) => style.font_style = Some(FontStyle::Italic),
-                    Event::Start(Tag::Link { dest_url, .. })
-                        if dest_url.starts_with("https://") || dest_url.starts_with("http://") =>
-                    {
-                        style.color = Some(rgb(colors.accent).into());
-                        line.link = Some((line.text.len(), dest_url.into_string()));
-                    }
-                    _ => {}
-                }
-                line.inline.push(style);
+        .style(style)
+        .markdown_extensions(EXTENSIONS.clone())
+        .on_link_click(|url, _, _, cx| {
+            if url.starts_with("https://") || url.starts_with("http://") {
+                cx.open_url(url);
             }
-            Event::End(
-                pulldown_cmark::TagEnd::Link
-                | pulldown_cmark::TagEnd::Strong
-                | pulldown_cmark::TagEnd::Emphasis
-                | pulldown_cmark::TagEnd::Image,
-            ) => {
-                if matches!(event, Event::End(pulldown_cmark::TagEnd::Link))
-                    && let Some((start, url)) = line.link.take()
-                {
-                    line.links.push((start..line.text.len(), url));
-                }
-                line.inline.pop();
+        });
+    div()
+        .min_w_0()
+        .debug_selector(|| id.to_string())
+        // TextView's default Copy trims whitespace, including code indentation.
+        .capture_action(|_: &gpui::base::input::Copy, window, cx| {
+            let text = gpui::base::TextSelection::selected_text(window, cx);
+            if !text.is_empty() {
+                // Each selected Markdown block ends with a layout newline.
+                let text = text.strip_suffix('\n').unwrap_or(&text);
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
+                cx.stop_propagation();
             }
-            Event::Start(tag) => {
-                line.flush(current, index);
-                let mut marker = None;
-                let mut counter = None;
-                let mut body = column().flex_none().min_w_0();
-                body = match tag {
-                    Tag::Heading { level, .. } => {
-                        let size = match level {
-                            HeadingLevel::H1 => 25.,
-                            HeadingLevel::H2 => 21.,
-                            _ => 17.,
-                        };
-                        body.font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(size))
-                            .line_height(px(size * 1.35))
-                    }
-                    Tag::CodeBlock(_) => body
-                        .bg(rgb(colors.sidebar))
-                        .rounded_lg()
-                        .p_3()
-                        .text_size(px(13.))
-                        .line_height(px(19.))
-                        .font_family("monospace"),
-                    Tag::BlockQuote(_) => body
-                        .border_l_2()
-                        .border_color(rgb(colors.border))
-                        .pl_3()
-                        .text_color(rgb(colors.muted)),
-                    Tag::List(number) => {
-                        counter = number;
-                        body.gap_1()
-                    }
-                    Tag::Item => {
-                        marker = Some(match &mut current.counter {
-                            Some(n) => {
-                                let label = format!("{n}.");
-                                *n = n.saturating_add(1);
-                                label
-                            }
-                            None => "•".into(),
-                        });
-                        body.flex_1().gap_1()
-                    }
-                    Tag::TableHead | Tag::TableRow => {
-                        let row = div()
-                            .flex()
-                            .flex_none()
-                            .min_w_0()
-                            .border_b_1()
-                            .border_color(rgb(colors.border));
-                        if matches!(tag, Tag::TableHead) {
-                            row.font_weight(FontWeight::SEMIBOLD)
-                                .bg(rgb(colors.sidebar))
-                        } else {
-                            row
-                        }
-                    }
-                    Tag::TableCell => body.flex_1().p_2(),
-                    _ => body,
-                };
-                stack.push(Block {
-                    body,
-                    marker,
-                    counter,
-                });
-            }
-            Event::End(_) => {
-                line.flush(current, index);
-                let block = stack.pop().expect("balanced CommonMark blocks");
-                let element = if let Some(marker) = block.marker {
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_start()
-                        .gap_2()
-                        .child(div().flex_none().min_w(px(16.)).child(marker))
-                        .child(block.body)
-                } else {
-                    block.body
-                };
-                stack
-                    .last_mut()
-                    .expect("document has a root")
-                    .body
-                    .extend([element.into_any_element()]);
-            }
-            Event::Rule => {
-                line.flush(current, index);
-                current
-                    .body
-                    .extend([div().h(px(1.)).bg(rgb(colors.border)).into_any_element()]);
-            }
-            _ => {}
-        }
-    }
-    let mut root = stack.pop().expect("document has a root");
-    line.flush(&mut root, usize::MAX);
-    root.body
+        })
+        .child(view)
 }

@@ -252,7 +252,11 @@ impl Servers {
             Some(Preview::Text {
                 text,
                 markdown: true,
-            }) => body.child(crate::markdown::markdown(colors, text)),
+            }) => body.child(crate::markdown::markdown(
+                colors,
+                format!("artifact-{id}-{rev}"),
+                text,
+            )),
             Some(Preview::Text { text, .. }) => body.child(
                 label(text.clone(), 13., colors.text)
                     .font_family("monospace")

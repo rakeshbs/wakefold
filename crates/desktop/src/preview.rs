@@ -409,7 +409,12 @@ impl Desktop {
         let turn = &self.chat().turns[t];
         let mut group = column().gap_5().flex_none().child(
             row().justify_end().child(
-                label(turn.prompt.clone(), 15., colors.text)
+                div()
+                    .child(crate::markdown::markdown(
+                        colors,
+                        format!("preview-prompt-{}-{t}", self.current),
+                        &turn.prompt,
+                    ))
                     .max_w(px(if narrow { 385. } else { 550. }))
                     .rounded_xl()
                     .px_4()
@@ -427,7 +432,11 @@ impl Desktop {
             if !turn.workers.is_empty() {
                 body = body.child(self.activity(t, cx));
             }
-            body = body.child(label(reply, 15., colors.text).line_height(px(23.)));
+            body = body.child(crate::markdown::markdown(
+                colors,
+                format!("preview-reply-{}-{t}", self.current),
+                reply,
+            ));
             if let Some((file, state)) = turn.artifact {
                 body = body.child(self.publication(t, file, state, cx));
             }

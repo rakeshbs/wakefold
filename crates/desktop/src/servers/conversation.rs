@@ -482,7 +482,11 @@ impl Servers {
             if root.status == "failed" {
                 body = body.child(heading(colors, "Run failed", 13.));
             }
-            body = body.child(crate::markdown::markdown(colors, outcome));
+            body = body.child(crate::markdown::markdown(
+                colors,
+                format!("reply-{id}"),
+                outcome,
+            ));
         } else {
             body = body.child(label(
                 format!("{} · {}", root.status, root.latest_event.replace('_', " ")),
@@ -520,7 +524,11 @@ impl Servers {
             .child(
                 row().justify_end().child(
                     div()
-                        .child(crate::markdown::markdown(colors, &root.task))
+                        .child(crate::markdown::markdown(
+                            colors,
+                            format!("prompt-{id}"),
+                            &root.task,
+                        ))
                         .max_w(gpui::relative(0.75))
                         .min_w_0()
                         .rounded_xl()
@@ -571,7 +579,11 @@ impl Servers {
                     .rounded_lg()
                     .bg(rgb(colors.sidebar))
                     .child(heading(colors, "Assignment", 12.))
-                    .child(crate::markdown::markdown(colors, &child.task)),
+                    .child(crate::markdown::markdown(
+                        colors,
+                        format!("assignment-{}", child.run_id),
+                        &child.task,
+                    )),
             )
             .child(self.event_list(child.run_id, cx));
         if let Some(events) = self.dock.child_events(child.run_id) {
@@ -583,7 +595,11 @@ impl Servers {
                         .and_then(|v| v.as_str())
                         .filter(|s| !s.is_empty())
                 {
-                    panel = panel.child(crate::markdown::markdown(colors, text));
+                    panel = panel.child(crate::markdown::markdown(
+                        colors,
+                        format!("child-message-{}-{}", e.run_id, e.sequence),
+                        text,
+                    ));
                 }
                 let (label_text, details) = match e.event.kind.as_str() {
                     "tool_call_started" => {
@@ -633,7 +649,11 @@ impl Servers {
                     },
                     14.,
                 ))
-                .child(crate::markdown::markdown(colors, outcome));
+                .child(crate::markdown::markdown(
+                    colors,
+                    format!("child-reply-{}", child.run_id),
+                    outcome,
+                ));
         }
         for file in self
             .artifacts
@@ -837,6 +857,105 @@ mod tests {
             approvals: vec![],
             artifacts: vec![],
         }
+    }
+
+    #[gpui::test]
+    fn drag_and_copy_chat_text(cx: &mut TestAppContext) {
+        use gpui::{ClipboardItem, Modifiers, MouseButton, WindowOptions};
+        const REPLY: &str = "[Read the guide](https://example.com/guide) and compare **café**.\n\nThen run `cargo test`.";
+        let dir = tempfile::tempdir().unwrap();
+        let (window, _) = cx.update(|app| {
+            gpui::init(app);
+            crate::input::bind(app);
+            gpui::open_window(WindowOptions::default(), app, |_, app| {
+                app.new(|cx| {
+                    let settings = dir.path().join("settings.json");
+                    let mut server =
+                        Servers::with_settings(Runtime::new().unwrap(), Some(settings), cx);
+                    server.load = None;
+                    server.chat = Some(Uuid::new_v4());
+                    let mut turn = run(1);
+                    turn.task = "Compare two options".into();
+                    turn.outcome = Some(REPLY.into());
+                    let mut worker = run(2);
+                    worker.parent_agent_id = Some(1);
+                    worker.agent_id = 2;
+                    worker.spawned_by_run_id = Some(1);
+                    worker.task = "Independent assignment".into();
+                    worker.outcome = Some("```\n    return value;\n```".into());
+                    server.apply(snapshot(vec![turn, worker]), cx);
+                    server.open_panel(Panel::Child(2), cx);
+                    server
+                })
+            })
+            .unwrap()
+        });
+        let mut view = VisualTestContext::from_window(window, cx);
+        view.simulate_resize(size(px(1180.), px(745.)));
+        view.run_until_parked();
+        let draw = |v: &mut VisualTestContext| v.update(|window, app| window.draw(app).clear(app));
+        draw(&mut view);
+        let prompt = view.debug_bounds("prompt-1").unwrap();
+        let reply = view.debug_bounds("reply-1").unwrap();
+        let composer = view.debug_bounds("composer").unwrap();
+        view.simulate_click(composer.center(), Modifiers::default());
+
+        let copy_drag = |v: &mut VisualTestContext, from, to| {
+            v.update(|_, app| {
+                app.write_to_clipboard(ClipboardItem::new_string("unchanged".into()))
+            });
+            v.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+            draw(v);
+            v.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+            draw(v);
+            v.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+            draw(v);
+            v.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            });
+            v.update(|_, app| {
+                app.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap()
+            })
+        };
+        let prompt_start = point(prompt.left() + px(1.), prompt.top() + px(10.));
+        let prompt_end = point(prompt.left() + px(47.), prompt_start.y);
+        let partial = copy_drag(&mut view, prompt_end, prompt_start);
+        assert!(
+            "Compare two options".starts_with(&partial) && (2..10).contains(&partial.len()),
+            "{partial:?}"
+        );
+
+        let reply_start = point(reply.left() + px(1.), reply.top() + px(10.));
+        let reply_end = point(reply.left() + px(240.), reply.bottom() - px(9.));
+        let text = copy_drag(&mut view, reply_start, reply_end);
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>().join(" "),
+            "Read the guide and compare café. Then run cargo test."
+        );
+        assert!(text.contains('\n'));
+        assert!(cx.opened_url().is_none());
+        let both = copy_drag(&mut view, prompt_start, reply_end);
+        assert!(!both.contains("Independent"), "{both:?}");
+        assert!(
+            both.starts_with("Compare two options") && both.ends_with("Then run cargo test."),
+            "{both:?}"
+        );
+        view.simulate_click(
+            point(reply_start.x + px(15.), reply_start.y),
+            Modifiers::default(),
+        );
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://example.com/guide")
+        );
+        let code = view.debug_bounds("child-reply-2").unwrap();
+        let from = point(code.left() + px(13.), code.center().y);
+        let to = point(code.right() - px(8.), code.center().y);
+        assert_eq!(copy_drag(&mut view, from, to), "    return value;");
     }
 
     #[gpui::test]

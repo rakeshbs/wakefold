@@ -11,7 +11,6 @@ dirs = "5"
 futures-util = { version = "0.3", features = ["sink"] }
 gpui-kit = "=0.11.0"
 gpui-pdf = { version = "0.8.3", features = ["markup"] }
-pulldown-cmark = { version = "0.13", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 roxmltree = "0.20"
 rustls = "0.23"
