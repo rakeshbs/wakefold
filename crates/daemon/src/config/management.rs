@@ -114,8 +114,10 @@ impl Config {
 impl McpManagement {
     pub(super) fn new(config: &Config, mut reserved_skills: BTreeSet<String>) -> Self {
         reserved_skills.extend(["agents", "mailbox"].map(str::to_owned));
-        if !config.skills.contains_key("artifacts") {
-            reserved_skills.insert("artifacts".into());
+        for name in ["artifacts", "pdf"] {
+            if !config.skills.contains_key(name) {
+                reserved_skills.insert(name.into());
+            }
         }
         Self {
             path: config.path.clone(),

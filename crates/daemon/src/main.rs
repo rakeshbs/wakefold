@@ -3,6 +3,7 @@
 mod api;
 mod config;
 mod mcp;
+mod pdf;
 mod remote;
 mod replay;
 #[cfg(feature = "sandbox")]

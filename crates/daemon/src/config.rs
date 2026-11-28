@@ -220,6 +220,7 @@ impl Runtime {
                 return Err(format!("duplicate skill {name}").into());
             }
         }
+        skills.entry("pdf".into()).or_insert_with(crate::pdf::skill);
         skills
             .entry("artifacts".into())
             .or_insert_with(|| RegisteredSkill {

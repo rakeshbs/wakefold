@@ -9,6 +9,12 @@ sandbox = ["tokio/io-util", "tokio/sync"]
 
 [dependencies]
 async-trait = "0.1"
+cap-std = "4"
+imagesize = "0.14"
+schemars = "1"
+typst-as-lib = "0.18"
+typst-assets = { version = "0.15", features = ["fonts"] }
+typst-pdf = "0.15"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["service", "tokio"] }

@@ -1,6 +1,7 @@
 mod artifacts;
 mod continuation;
 mod dynamic;
+mod pdf;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

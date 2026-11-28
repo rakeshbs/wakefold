@@ -194,6 +194,20 @@ Agents can load the built-in `artifacts` skill. Set `artifacts.publish` to `requ
 
 Published copies survive restarts and workspace edits. The run's event stream records the revision it delivered.
 
+### Create and revise a PDF
+
+The daemon includes the on-demand `pdf` skill. Ask a new chat for a report with
+text, tables, bar charts, or images. `pdf.create` returns a workspace path and
+a `source_id`. Each section has an ID. The same agent can call `pdf.update`
+with that source ID and the sections to replace, including after a restart.
+Each edit produces a new copy of the source, images and PDF in the agent's
+folder. Use `artifacts.publish` with the earlier artifact ID to publish the
+new revision. Existing chats keep their original skill catalog.
+
+The typesetter and fonts ship with the daemon. PNG and JPEG inputs are read
+relative to the author's agent folder. The desktop reader also opens PDF
+revisions published by other skills.
+
 ## Per-agent sandboxing
 
 Build the daemon with `--features sandbox`. On Linux, the `bubblewrap`
