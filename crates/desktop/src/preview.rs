@@ -109,14 +109,7 @@ impl Desktop {
             .gap_2()
             .px_2()
             .h(px(48.))
-            .child(
-                row()
-                    .size(px(32.))
-                    .rounded_lg()
-                    .justify_center()
-                    .bg(rgb(colors.accent))
-                    .child(Icon::Fold.draw(23., colors.on_accent)),
-            )
+            .child(self.welcome.read(cx).still(40., 34.))
             .child(heading(colors, "Wakefold", 22.));
         let mut rail = column()
             .w(px(if narrow { 170. } else { 212. }))
@@ -199,7 +192,11 @@ impl Desktop {
                     .gap_2()
                     .px_3()
                     .py_2()
-                    .bg(rgb(if current { colors.tint } else { colors.sidebar }))
+                    .bg(rgb(if current {
+                        colors.conversation_surface
+                    } else {
+                        colors.sidebar
+                    }))
                     .hover(move |s| s.bg(rgb(colors.tint)))
                     .child(dot(if c.waiting() {
                         colors.warning
@@ -291,19 +288,7 @@ impl Desktop {
                         .border_1()
                         .border_color(rgb(colors.border))
                         .hover(move |s| s.bg(rgb(colors.tint)))
-                        .child(tile(
-                            Icon::Branch,
-                            if i % 2 == 0 {
-                                colors.tint
-                            } else {
-                                colors.blue_surface
-                            },
-                            if i % 2 == 0 {
-                                colors.accent
-                            } else {
-                                colors.blue_text
-                            },
-                        ))
+                        .child(tile(Icon::Branch, colors.tint, colors.accent))
                         .child(
                             column()
                                 .child(heading(colors, worker.name, 12.))
@@ -330,17 +315,17 @@ impl Desktop {
             .gap_3()
             .px_3()
             .py_2()
-            .bg(rgb(colors.surface))
+            .bg(rgb(colors.artifact_surface))
             .border_1()
-            .border_color(rgb(colors.border))
-            .hover(move |s| s.bg(rgb(colors.tint)))
-            .child(tile(Icon::File, colors.tint, colors.accent))
+            .border_color(rgb(colors.artifact_border))
+            .hover(move |s| s.border_color(rgb(colors.artifact)))
+            .child(tile(Icon::File, colors.surface, colors.artifact))
             .child(
                 column()
                     .flex_1()
                     .min_w_0()
                     .child(heading(colors, file.filename, 13.).truncate())
-                    .child(label("Markdown  ·  Revision 1", 11., colors.muted)),
+                    .child(label("Markdown  ·  Revision 1", 11., colors.artifact)),
             )
             .child(Icon::Right.draw(14., colors.secondary))
             .on_click(cx.listener(move |s, _, _, cx| {
@@ -417,9 +402,10 @@ impl Desktop {
                     ))
                     .max_w(px(if narrow { 385. } else { 550. }))
                     .rounded_xl()
+                    .rounded_br_sm()
                     .px_4()
                     .py_3()
-                    .bg(rgb(colors.tint))
+                    .bg(rgb(colors.conversation_surface))
                     .line_height(px(22.)),
             ),
         );
@@ -634,6 +620,10 @@ impl Desktop {
             .border_color(rgb(colors.border))
             .flex_none();
         for (index, &tab) in chat.tabs.iter().enumerate() {
+            let (ink, surface) = match tab {
+                Tab::Artifact(_) | Tab::Workspace => (colors.artifact, colors.artifact_surface),
+                Tab::Worker(..) => (colors.accent, colors.tint),
+            };
             tabs = tabs.child(
                 hit(format!("tab-{index}"))
                     .px_2()
@@ -641,7 +631,7 @@ impl Desktop {
                     .max_w(px(140.))
                     .flex_none()
                     .bg(rgb(if tab == active {
-                        colors.tint
+                        surface
                     } else {
                         colors.sidebar
                     }))
@@ -649,11 +639,7 @@ impl Desktop {
                         label(
                             chat.tab_title(tab).to_owned(),
                             11.,
-                            if tab == active {
-                                colors.accent
-                            } else {
-                                colors.muted
-                            },
+                            if tab == active { ink } else { colors.muted },
                         )
                         .truncate(),
                     )
@@ -719,8 +705,8 @@ impl Desktop {
                     .child(
                         row()
                             .gap_2()
-                            .child(Icon::File.draw(15., colors.accent))
-                            .child(label("Markdown  ·  Revision 1", 11., colors.muted)),
+                            .child(Icon::File.draw(15., colors.artifact))
+                            .child(label("Markdown  ·  Revision 1", 11., colors.artifact)),
                     )
                     .child(heading(colors, file.title, 20.));
                 for &(title, body) in file.sections {
@@ -736,8 +722,8 @@ impl Desktop {
                         .gap_2()
                         .p_2()
                         .hover(move |s| s.bg(rgb(colors.tint)))
-                        .child(Icon::Copy.draw(14., colors.accent))
-                        .child(label("Copy Markdown", 12., colors.accent))
+                        .child(Icon::Copy.draw(14., colors.artifact))
+                        .child(label("Copy Markdown", 12., colors.artifact))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(file.markdown()))
                         }),

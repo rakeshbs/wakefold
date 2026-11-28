@@ -2,9 +2,13 @@
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::Cell,
     fs, io,
     path::{Path, PathBuf},
+    rc::Rc,
 };
+
+pub(crate) const IRIS: u32 = 0xb2a2eb;
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -22,6 +26,10 @@ pub(crate) struct Palette {
     pub accent: u32,
     pub border: u32,
     pub tint: u32,
+    pub conversation_surface: u32,
+    pub artifact: u32,
+    pub artifact_surface: u32,
+    pub artifact_border: u32,
     pub background: u32,
     pub sidebar: u32,
     pub surface: u32,
@@ -30,8 +38,6 @@ pub(crate) struct Palette {
     pub accent_hover: u32,
     pub warning_border: u32,
     pub warning_surface: u32,
-    pub blue_surface: u32,
-    pub blue_text: u32,
     pub scroll_thumb: u32,
     pub selection: u32,
 }
@@ -45,6 +51,10 @@ impl Theme {
                 accent: 0x285d48,
                 border: 0xdce3dc,
                 tint: 0xe6eee6,
+                conversation_surface: 0xe6eee6,
+                artifact: 0x604c8b,
+                artifact_surface: 0xf3eff9,
+                artifact_border: 0xd2c6e3,
                 background: 0xfdfdfa,
                 sidebar: 0xf3f5ef,
                 surface: 0xffffff,
@@ -53,31 +63,30 @@ impl Theme {
                 accent_hover: 0x36755b,
                 warning_border: 0xe6d8b9,
                 warning_surface: 0xfaf6ec,
-                blue_surface: 0xe5edf3,
-                blue_text: 0x536e7b,
                 scroll_thumb: 0xa4b2a6,
                 selection: 0x77a09355,
             },
-            // Base colors from Tomorrow Night, with separate surfaces for the desktop UI.
             Self::Dark => Palette {
-                text: 0xc5c8c6,
-                muted: 0xb0b2b3,
-                secondary: 0x969896,
-                accent: 0x81a2be,
-                border: 0x42454a,
-                tint: 0x32353a,
-                background: 0x1d1f21,
-                sidebar: 0x191a1c,
-                surface: 0x282a2e,
+                text: 0xf2f0ee,
+                muted: 0xbab6bd,
+                secondary: 0xa39ea6,
+                accent: 0xf4ab83,
+                border: 0x45454b,
+                tint: 0x343438,
+                conversation_surface: 0x3f3634,
+                artifact: IRIS,
+                artifact_surface: 0x35343f,
+                artifact_border: 0x5e586f,
+                background: 0x242428,
+                sidebar: 0x202124,
+                surface: 0x2c2c31,
                 warning: 0xf0c674,
-                on_accent: 0x16181a,
-                accent_hover: 0xa0bcd3,
+                on_accent: 0x352b2e,
+                accent_hover: 0xffbf9c,
                 warning_border: 0x625442,
                 warning_surface: 0x302d29,
-                blue_surface: 0x303943,
-                blue_text: 0xa9c1d5,
-                scroll_thumb: 0x777b81,
-                selection: 0x4b4e55ff,
+                scroll_thumb: 0x77757b,
+                selection: 0x684b40ff,
             },
         }
     }
@@ -108,7 +117,7 @@ impl Theme {
 
 #[derive(Default)]
 struct Appearance {
-    theme: Theme,
+    theme: Rc<Cell<Theme>>,
     path: Option<PathBuf>,
 }
 impl Global for Appearance {}
@@ -124,16 +133,35 @@ pub(crate) fn initialize(cx: &mut App) {
             None
         })
         .unwrap_or_default();
-    cx.set_global(Appearance { theme, path });
+    cx.set_global(Appearance {
+        theme: Rc::new(Cell::new(theme)),
+        path,
+    });
     apply_scrollbar_theme(cx);
 }
 pub(crate) fn current(cx: &App) -> Theme {
     cx.try_global::<Appearance>()
-        .map(|a| a.theme)
+        .map(|a| a.theme.get())
         .unwrap_or_default()
 }
 pub(crate) fn palette(cx: &App) -> Palette {
     current(cx).palette()
+}
+
+/// Open PDF tabs read the same appearance setting whenever they repaint.
+pub(crate) fn pdf_style(cx: &mut App) -> gpui_pdf::PdfStyleFn {
+    let theme = Rc::clone(&cx.default_global::<Appearance>().theme);
+    Rc::new(move || {
+        let colors = theme.get().palette();
+        gpui_pdf::PdfStyle {
+            bg: gpui::rgb(colors.sidebar).into(),
+            border: gpui::rgb(colors.border).into(),
+            placeholder_bg: gpui::rgb(colors.artifact_surface).into(),
+            placeholder_fg: gpui::rgb(colors.muted).into(),
+            header_fg: gpui::rgb(colors.artifact).into(),
+            header_muted: gpui::rgb(colors.muted).into(),
+        }
+    })
 }
 
 /// The standalone scrollbar reads its colors from GPUI Component's app-wide theme.
@@ -188,7 +216,7 @@ pub(crate) fn toggle_button(expanded: bool, cx: &App) -> gpui::Stateful<gpui::Di
         .on_click(|_, _, cx| {
             let theme = current(cx).other();
             let settings = cx.default_global::<Appearance>();
-            settings.theme = theme;
+            settings.theme.set(theme);
             if let Some(path) = &settings.path
                 && let Err(error) = theme.save(path)
             {

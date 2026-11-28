@@ -228,16 +228,16 @@ impl Servers {
         for t in &self.dock.tabs {
             let panel = t.panel;
             let selected = active == panel;
+            let accent = match panel {
+                Panel::Artifacts | Panel::File(..) => colors.artifact,
+                Panel::Child(_) => colors.accent,
+            };
             strip = strip.child(
                 row()
                     .flex_none()
                     .h_full()
                     .border_b_2()
-                    .border_color(rgb(if selected {
-                        colors.accent
-                    } else {
-                        colors.surface
-                    }))
+                    .border_color(rgb(if selected { accent } else { colors.surface }))
                     .child(
                         hit(format!("tab-{}", panel.id()))
                             .h_full()
@@ -247,7 +247,7 @@ impl Servers {
                                 label(
                                     t.title.clone(),
                                     12.,
-                                    if selected { colors.text } else { colors.muted },
+                                    if selected { accent } else { colors.muted },
                                 )
                                 .truncate(),
                             )

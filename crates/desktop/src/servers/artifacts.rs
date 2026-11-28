@@ -111,14 +111,14 @@ impl Servers {
             .py_2()
             .rounded_lg()
             .border_1()
-            .border_color(rgb(colors.border))
-            .bg(rgb(colors.surface))
+            .border_color(rgb(colors.artifact_border))
+            .bg(rgb(colors.artifact_surface))
             .child(
                 hit(format!("view-{}-{}", file.artifact_id, file.revision))
                     .min_w_0()
                     .flex_1()
                     .gap_2()
-                    .child(tile(Icon::File, colors.tint, colors.accent))
+                    .child(tile(Icon::File, colors.surface, colors.artifact))
                     .child(
                         column()
                             .min_w_0()
@@ -128,12 +128,12 @@ impl Servers {
                                 label(
                                     format!("{} · Revision {}", file.filename, file.revision),
                                     12.,
-                                    colors.muted,
+                                    colors.artifact,
                                 )
                                 .truncate(),
                             ),
                     )
-                    .child(Icon::Right.draw(14., colors.accent))
+                    .child(Icon::Right.draw(14., colors.artifact))
                     .on_click(cx.listener(move |s, _, _, cx| s.open_panel(panel, cx))),
             )
             .child(self.download_button(file, cx));
@@ -154,7 +154,7 @@ impl Servers {
         let file = file.clone();
         hit(format!("Download-{}-{}", file.artifact_id, file.revision))
             .p_1()
-            .child(label("Download", 12., colors.accent))
+            .child(label("Download", 12., colors.artifact))
             .on_click(cx.listener(move |s, _, _, cx| s.transfer_artifact(file.clone(), false, cx)))
     }
     pub(super) fn artifact_library(&self, cx: &mut Context<Self>) -> Div {
@@ -228,7 +228,7 @@ impl Servers {
             actions = actions.child(
                 hit("open-externally")
                     .p_1()
-                    .child(label("Open in app", 12., colors.accent))
+                    .child(label("Open in app", 12., colors.artifact))
                     .on_click(
                         cx.listener(move |s, _, _, cx| s.transfer_artifact(file.clone(), true, cx)),
                     ),

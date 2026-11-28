@@ -462,7 +462,7 @@ impl Servers {
                 .child(
                     hit("expand-sidebar")
                         .p_2()
-                        .child(tile(Icon::Fold, colors.tint, colors.accent))
+                        .child(self.character.read(cx).still(40., 34.))
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.sidebar_expanded = Some(true);
                             cx.notify();
@@ -505,7 +505,7 @@ impl Servers {
                 row()
                     .gap_2()
                     .h(px(52.))
-                    .child(tile(Icon::Fold, colors.tint, colors.accent))
+                    .child(self.character.read(cx).still(40., 34.))
                     .child(heading(colors, "Wakefold", 21.).flex_1())
                     .child(
                         hit("collapse-sidebar")
@@ -584,12 +584,16 @@ impl Servers {
                     .px_2()
                     .py_2()
                     .bg(rgb(if self.chat == Some(id) {
-                        colors.tint
+                        colors.conversation_surface
                     } else {
                         colors.sidebar
                     }))
                     .hover(move |s| s.bg(rgb(colors.tint)))
-                    .child(dot(colors.accent))
+                    .child(dot(if self.chat == Some(id) {
+                        colors.accent
+                    } else {
+                        colors.secondary
+                    }))
                     .child(
                         label(
                             c.title.as_deref().unwrap_or("Empty chat").to_owned(),
@@ -792,6 +796,9 @@ impl Render for Servers {
         if chat_visible {
             buttons = buttons.child(
                 action(colors, "chat-artifacts", "Artifacts", false)
+                    .text_color(rgb(colors.artifact))
+                    .border_color(rgb(colors.artifact_border))
+                    .bg(rgb(colors.artifact_surface))
                     .on_click(cx.listener(|s, _, _, cx| s.open_panel(Panel::Artifacts, cx))),
             );
         }

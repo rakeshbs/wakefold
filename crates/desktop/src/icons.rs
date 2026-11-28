@@ -18,7 +18,6 @@ pub enum Icon {
     Arrow,
     Check,
     Plug,
-    Fold,
     Gate,
     Copy,
     Sun,
@@ -56,7 +55,6 @@ impl Icon {
             Self::Arrow => "M12 20 L12 4 M5.5 10.5 L12 4 L18.5 10.5",
             Self::Check => "M4 12 L9 17 L20 6",
             Self::Plug => "M8 3 L8 8 M16 3 L16 8 M5 8 L19 8 L19 10 Q19 15 14 16 L12 16 L12 21",
-            Self::Fold => "M3 7 L12 3 L21 7 L17 18 L10 21 L3 7 Z M3 7 L12 12 L21 7 M12 12 L10 21",
             Self::Gate => {
                 "M12 3 L20 6 L20 12 Q20 17 12 21 Q4 17 4 12 L4 6 Z M8.5 11.5 L11 14 L15.8 9"
             }

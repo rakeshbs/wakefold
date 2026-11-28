@@ -1,7 +1,7 @@
 //! A reader owns one downloaded revision for the lifetime of its tab.
 use super::*;
 use crate::connection::ArtifactRevision;
-use gpui_pdf::{PdfStyle, PdfView};
+use gpui_pdf::PdfView;
 use std::rc::Rc;
 
 impl Servers {
@@ -72,8 +72,11 @@ impl PdfReader {
         cx: &mut Context<Self>,
     ) -> Self {
         let view = cx.new(|cx| {
-            let mut view = PdfView::new(path, Rc::new(PdfStyle::default), Rc::new(|| 1.0), cx);
+            let mut view = PdfView::new(path, crate::theme::pdf_style(cx), Rc::new(|| 1.0), cx);
             if let Some(input) = draft {
+                // This ink is drawn over the document page in either app appearance.
+                let iris = crate::theme::IRIS;
+                view.set_highlight_palette(vec![("Iris".into(), rgb(iris).into())], cx);
                 let add_reference =
                     move |page: usize, quote: &str, window: &mut Window, app: &mut gpui::App| {
                         let reference = format!("[{file_ref}, page {}]{quote}", page + 1);

@@ -532,8 +532,9 @@ impl Servers {
                         .max_w(gpui::relative(0.75))
                         .min_w_0()
                         .rounded_xl()
+                        .rounded_br_sm()
                         .p_3()
-                        .bg(rgb(colors.tint))
+                        .bg(rgb(colors.conversation_surface))
                         .line_height(px(22.)),
                 ),
             )
@@ -550,8 +551,6 @@ impl Servers {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded_lg()
-                            .bg(rgb(colors.tint))
                             .overflow_hidden()
                             .child(figure),
                     )
@@ -789,7 +788,9 @@ impl Servers {
                 }))
                 .child(Icon::Arrow.draw(17., colors.on_accent));
             if self.can_send() {
-                send = send.on_click(cx.listener(|s, _, _, cx| s.send_prompt(cx)));
+                send = send
+                    .hover(move |s| s.bg(rgb(colors.accent_hover)))
+                    .on_click(cx.listener(|s, _, _, cx| s.send_prompt(cx)));
             }
             main = main.child(
                 column()
@@ -804,7 +805,7 @@ impl Servers {
                                 .min_h(px(54.))
                                 .gap_2()
                                 .p_2()
-                                .rounded_lg()
+                                .rounded_xl()
                                 .border_1()
                                 .border_color(rgb(colors.border))
                                 .bg(rgb(colors.surface))
