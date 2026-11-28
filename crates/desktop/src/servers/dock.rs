@@ -298,19 +298,24 @@ impl Servers {
                             .on_click(cx.listener(move |s, _, _, cx| s.close_panel(active, cx))),
                     ),
             )
-            .child(scroll_pane(
-                "panel-scrollbar",
-                column()
-                    .id(gpui::SharedString::from(format!("scroll-{}", active.id())))
-                    .debug_selector(|| "panel-scroll".into())
-                    .overflow_y_scroll()
-                    .track_scroll(&tab.scroll)
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .child(body.flex_none().w_full()),
-                &tab.scroll,
-            ));
+            .child(if matches!(&tab.preview, Some(Preview::Pdf(_))) {
+                body.into_any_element()
+            } else {
+                scroll_pane(
+                    "panel-scrollbar",
+                    column()
+                        .id(gpui::SharedString::from(format!("scroll-{}", active.id())))
+                        .debug_selector(|| "panel-scroll".into())
+                        .overflow_y_scroll()
+                        .track_scroll(&tab.scroll)
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .child(body.flex_none().w_full()),
+                    &tab.scroll,
+                )
+                .into_any_element()
+            });
         if overlay {
             pane = pane
                 .absolute()

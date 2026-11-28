@@ -178,6 +178,13 @@ impl Servers {
         };
         let url = self.active.url.clone();
         let panel = Panel::File(file.artifact_id, file.revision);
+        if Path::new(&file.filename)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+        {
+            self.load_pdf(client, chat, file, cx);
+            return;
+        }
         let task = self
             .runtime
             .spawn(async move { preview_revision(&client, chat, &file).await });
@@ -239,6 +246,7 @@ impl Servers {
             body = body.child(label(msg.clone(), 12., colors.muted));
         }
         match preview {
+            Some(Preview::Pdf(reader)) => body.p_0().flex_1().min_h_0().child(reader.clone()),
             None => body.child(label("Loading preview…", 14., colors.muted)),
             Some(Preview::Notice(message)) => body.child(label(message.clone(), 14., colors.muted)),
             Some(Preview::Text {
@@ -266,6 +274,7 @@ impl Servers {
 }
 
 pub(super) enum Preview {
+    Pdf(Entity<super::pdf::PdfReader>),
     Text { text: String, markdown: bool },
     Image(std::sync::Arc<gpui::Image>, Option<&'static str>),
     Notice(String),
@@ -305,10 +314,7 @@ async fn preview_revision(client: &Daemon, chat: Uuid, file: &ArtifactRevision) 
             | "css"
     );
     let document = cfg!(target_os = "macos")
-        && matches!(
-            ext.as_str(),
-            "pdf" | "docx" | "pptx" | "xlsx" | "odt" | "ods"
-        );
+        && matches!(ext.as_str(), "docx" | "pptx" | "xlsx" | "odt" | "ods");
     if !(text || image.is_some() || document) {
         return Ok(Preview::Notice("Download this file to view it.".into()));
     }

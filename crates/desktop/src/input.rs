@@ -706,6 +706,23 @@ impl TextInput {
         input.content = value.into();
         input
     }
+    pub fn append_reference(
+        &mut self,
+        reference: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let end = self.content.encode_utf16().count();
+        let separator = if self.content.is_empty() { "" } else { "\n" };
+        self.replace_text_in_range(
+            Some(end..end),
+            &format!("{separator}{reference} "),
+            window,
+            cx,
+        );
+        self.focus_handle(cx).focus(window, cx);
+    }
+
     pub fn text(&self) -> &str {
         self.content.as_ref()
     }

@@ -69,8 +69,11 @@ Drag the divider to resize the panel. Each tab keeps its scroll position,
 and the message box stays available. The chat follows new replies while you
 are near the bottom and lets you scroll back to read earlier turns.
 
-Markdown, text and raster images have inline previews. On macOS, supported
-office documents and PDFs show a Quick Look thumbnail. **Open in app** opens
+PDF revisions open in a scrollable reader beside the conversation. Zoom or jump to
+a page in the reader. Select text with the pen, or drag a box with the area tool,
+to insert the artifact, revision and page into the current chat draft.
+Markdown, text and raster images also have inline previews. On macOS, supported
+office documents show a Quick Look thumbnail. **Open in app** opens
 the full document. **Download** saves the selected revision.
 
 A pending tool approval shows the tool name and

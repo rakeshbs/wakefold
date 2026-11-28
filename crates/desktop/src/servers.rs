@@ -3,6 +3,7 @@ mod artifacts;
 mod conversation;
 mod dock;
 mod mcp;
+mod pdf;
 mod transcript;
 #[cfg(test)]
 mod workflow_test;
