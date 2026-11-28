@@ -326,6 +326,34 @@ fn chat_window(cx: &mut TestAppContext) {
     }
 }
 
+fn connected_window<'a>(
+    d: &Path,
+    address: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Servers>, &'a mut VisualTestContext) {
+    let port = address.parse::<std::net::SocketAddr>().unwrap().port();
+    let profile = Profile::remote("Test daemon", &format!("https://localhost:{port}")).unwrap();
+    let mut profiles = Profiles::default();
+    profiles.remember(profile.clone());
+    profiles.save(&d.join("servers.json")).unwrap();
+    cx.update(|app| {
+        crate::input::bind(app);
+        app.bind_keys([KeyBinding::new(
+            "enter",
+            crate::SendMessage,
+            Some("TextInput"),
+        )]);
+    });
+    cx.add_window_view(|_, cx| {
+        let mut s =
+            Servers::with_settings(Runtime::new().unwrap(), Some(d.join("servers.json")), cx);
+        s.load = None;
+        s.client = Some(Daemon::new(&profile, Some(TOKEN), Some(&d.join("ca.pem"))).unwrap());
+        s.watch(cx);
+        s
+    })
+}
+
 #[gpui::test]
 #[ignore = "uses a separate TLS daemon; run remote.py"]
 fn manage_mcp_and_download_revisions(cx: &mut TestAppContext) {
@@ -347,27 +375,7 @@ fn manage_mcp_and_download_revisions(cx: &mut TestAppContext) {
     let fixture = "tests::artifacts::artifact_publication_survives_daemon_crash";
     let mut process = daemon_for(d, fixture).unwrap();
     let address = until_file(&d.join("listen"), &mut process).unwrap();
-    let port = address.parse::<std::net::SocketAddr>().unwrap().port();
-    let profile = Profile::remote("Test daemon", &format!("https://localhost:{port}")).unwrap();
-    let mut profiles = Profiles::default();
-    profiles.remember(profile.clone());
-    profiles.save(&d.join("servers.json")).unwrap();
-    cx.update(|app| {
-        crate::input::bind(app);
-        app.bind_keys([KeyBinding::new(
-            "enter",
-            crate::SendMessage,
-            Some("TextInput"),
-        )]);
-    });
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        let mut s =
-            Servers::with_settings(Runtime::new().unwrap(), Some(d.join("servers.json")), cx);
-        s.load = None;
-        s.client = Some(Daemon::new(&profile, Some(TOKEN), Some(&d.join("ca.pem"))).unwrap());
-        s.watch(cx);
-        s
-    });
+    let (view, cx) = connected_window(d, &address, cx);
     cx.simulate_resize(size(px(1360.), px(1450.)));
     wait(&view, cx, "connected", |s| {
         matches!(s.status, Status::Connected)
@@ -524,4 +532,99 @@ fn select_local_computer(cx: &mut TestAppContext) {
         Profiles::load(&settings).unwrap().selected.as_deref(),
         Some(LOCAL)
     );
+}
+
+#[gpui::test]
+#[ignore = "uses a separate TLS daemon; run remote.py"]
+fn read_and_revise_a_pdf_after_restart(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point};
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    crate::connection::tests::certificates(d).unwrap();
+    fs::write(d.join("token"), TOKEN).unwrap();
+    let mut config = json!({"state_directory":"state","bind":"127.0.0.1:0",
+        "remote":{"certificate_chain":"leaf.pem","private_key":"server.key","token_file":"token"},
+        "defaults":{"model":"report-test","max_model_turns":8,"token_budget":100}});
+    let settings = d.join("daemon.json");
+    fs::write(&settings, config.to_string()).unwrap();
+    let fixture = "tests::pdf::published_reports_survive_restart_and_targeted_edits";
+    let mut daemon = daemon_for(d, fixture).unwrap();
+    let address = until_file(&d.join("listen"), &mut daemon).unwrap();
+    let (servers, cx) = connected_window(d, &address, cx);
+    cx.simulate_resize(size(px(1300.), px(720.)));
+    wait(&servers, cx, "connected", |s| {
+        matches!(s.status, Status::Connected)
+    });
+    send_in_new_chat(&servers, cx, "Create a two-page library attendance report.");
+    wait(&servers, cx, "first PDF", |s| {
+        s.artifacts.revisions.len() == 1 && s.can_send()
+    });
+    click(cx, "chat-artifacts");
+    click(cx, "view-1-1");
+    wait_control(cx, "pdf-reader");
+    let reader = |rev, cx: &mut VisualTestContext| {
+        let start = Instant::now();
+        loop {
+            cx.run_until_parked();
+            if let Some(view) = cx.update(|_, app| servers.read(app).dock.pdf_document(1, rev, app))
+            {
+                return view;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "PDF revision {rev} never opened"
+            );
+            thread::sleep(Duration::from_millis(15));
+        }
+    };
+    let pdf = reader(1, cx);
+    cx.update(|_, app| {
+        pdf.update(app, |v, cx| {
+            v.go_to_page(1, cx);
+            v.toggle_area_mode(cx);
+        })
+    });
+    cx.run_until_parked();
+    let mid = cx.debug_bounds("pdf-reader").unwrap().center();
+    cx.simulate_mouse_down(mid, MouseButton::Left, Default::default());
+    let end = mid + point(px(40.), px(15.));
+    cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, app| {
+        let text = servers
+            .read(app)
+            .current_draft()
+            .unwrap()
+            .input
+            .read(app)
+            .text();
+        assert!(
+            text.contains("artifact 1, revision 1") && text.contains("page 2"),
+            "unexpected reference: {text}"
+        );
+    });
+    drop(daemon);
+    wait(&servers, cx, "daemon stopped", |s| {
+        matches!(s.status, Status::Reconnecting(_))
+    });
+    config["bind"] = json!(address);
+    fs::write(&settings, config.to_string()).unwrap();
+    fs::remove_file(d.join("listen")).unwrap();
+    let mut restarted = daemon_for(d, fixture).unwrap();
+    until_file(&d.join("listen"), &mut restarted).unwrap();
+    wait(&servers, cx, "daemon returned", Servers::can_send);
+    // Selecting a region focuses the composer and leaves the caret after the reference.
+    cx.simulate_input("On page two, move the proposed Saturday opening time to 9 am.");
+    click(cx, "send");
+    wait(&servers, cx, "revised PDF", |s| {
+        s.artifacts.revisions.len() == 2 && s.can_send()
+    });
+    click(cx, "tab-artifacts");
+    click(cx, "view-1-2");
+    let edited = reader(2, cx);
+    assert_ne!(pdf.entity_id(), edited.entity_id());
+    click(cx, "tab-file-1-1");
+    cx.update(|_, app| assert_eq!(servers.read(app).dock.active, Some(Panel::File(1, 1))));
 }

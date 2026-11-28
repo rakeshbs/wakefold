@@ -59,7 +59,7 @@ impl Servers {
 
 pub(super) struct PdfReader {
     _directory: tempfile::TempDir,
-    view: Entity<PdfView>,
+    pub(super) view: Entity<PdfView>,
     window: Option<gpui::AnyWindowHandle>,
 }
 

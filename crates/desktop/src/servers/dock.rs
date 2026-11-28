@@ -89,6 +89,23 @@ impl Dock {
             .map(|t| &t.events)
     }
     #[cfg(test)]
+    pub(super) fn pdf_document(
+        &self,
+        id: i64,
+        revision: u64,
+        app: &gpui::App,
+    ) -> Option<Entity<gpui_pdf::PdfView>> {
+        let tab = self
+            .tabs
+            .iter()
+            .find(|t| t.panel == Panel::File(id, revision))?;
+        let Preview::Pdf(reader) = tab.preview.as_ref()? else {
+            return None;
+        };
+        let view = &reader.read(app).view;
+        view.read(app).has_outline().then(|| view.clone())
+    }
+    #[cfg(test)]
     pub(super) fn preview_text(&self, id: i64, revision: u64) -> Option<&str> {
         let tab = self
             .tabs

@@ -93,6 +93,8 @@ deterministic model. The tests replay events after a connection drop, reopen
 a chat with two children, restart the daemon during a pending approval, and
 send a follow-up to the original root. They also configure a stdio MCP server,
 approve a child’s tool call and verify two downloaded CSV revisions after a restart.
+The PDF workflow opens a published report, references its second page in a
+follow-up, restarts the daemon and opens both revisions in separate reader tabs.
 
 ## Managing MCP servers
 

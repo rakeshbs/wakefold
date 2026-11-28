@@ -46,7 +46,7 @@ impl Provider for ReportProvider {
         let load = |id, name| ToolCall::new(id, "load_skill", json!({"name":name})).into();
         Ok(match messages.last().unwrap() {
             Message::Developer(_) => load("load_pdf", "pdf"),
-            Message::User(prompt) if prompt == SECOND => dispatch("edit", "pdf.update", json!({
+            Message::User(prompt) if prompt.contains(SECOND) => dispatch("edit", "pdf.update", json!({
                 "source_id":outcome(messages, "create")["source_id"], "sections":[hours("9 am")]
             })).into(),
             Message::Tool(t) => match t.call_id.as_str() {
