@@ -12,6 +12,7 @@ mod gestures;
 mod motion;
 mod paper;
 mod rig;
+mod shadow;
 mod spring;
 mod working;
 
@@ -247,7 +248,7 @@ fn picture(
         },
         move |b, _, window, cx| {
             let dark = crate::theme::current(cx) == crate::theme::Theme::Dark;
-            rig.paint(&snapshot, b, dark, framing, window);
+            rig.paint(&snapshot, b, dark, framing, window, cx);
         },
     )
     .w(px(width))

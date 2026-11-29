@@ -10024,10 +10024,12 @@ name = "wakefold-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "dirs 5.0.1",
  "futures-util",
  "gpui-kit",
  "gpui-pdf",
+ "image",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
@@ -10035,6 +10037,7 @@ dependencies = [
  "serde_json",
  "svgtypes 0.15.3",
  "tempfile",
+ "tiny-skia 0.11.4",
  "tokio",
  "tokio-tungstenite",
  "unicode-segmentation",

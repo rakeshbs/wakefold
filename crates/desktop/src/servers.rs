@@ -470,7 +470,7 @@ impl Servers {
                     |_, _, _| (),
                     move |_, _, window, cx| {
                         let dark = crate::theme::current(cx) == crate::theme::Theme::Dark;
-                        rig.paint_at(&snapshot, center, scale, dark, window);
+                        rig.paint_at(&snapshot, center, scale, dark, window, cx);
                     },
                 )
                 .size_full(),

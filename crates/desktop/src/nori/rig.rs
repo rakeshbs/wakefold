@@ -4,14 +4,17 @@
 //! crease catches the light, lifted paper casts a soft shadow onto the sheet,
 //! paper folded behind shows faintly through, and a soft shadow on the floor
 //! grounds it. The face sits on the sheet.
+use std::sync::Arc;
+
 use gpui::{
-    Bounds, BoxShadow, Corners, PathBuilder, Pixels, Point, Rgba, Window, linear_color_stop,
-    linear_gradient, point, px, rgb, size,
+    App, Bounds, BoxShadow, Corners, PathBuilder, Pixels, Point, RenderImage, Rgba, Window,
+    linear_color_stop, linear_gradient, point, px, rgb, size,
 };
 
 use super::entrance::Entrance;
 use super::motion::Motion;
 use super::paper::{self, Fold, V3};
+use super::shadow::FoldShadow;
 
 /// Light comes from the upper left, in front.
 const LIGHT: V3 = V3::new(-0.45, -0.7, 0.9);
@@ -22,7 +25,6 @@ const SOFT: f32 = 1.6;
 const CREASE_LIGHT: f32 = 0.3;
 const SHOW_THROUGH: f32 = 0.12;
 const SHADOW: f32 = 0.3;
-const SHADOW_SOFTNESS: f32 = 7.;
 const FLOOR: f32 = 0.2;
 /// How far Nori turns toward what it looks at.
 const TURN: f32 = 0.3;
@@ -111,8 +113,9 @@ impl Rig {
         dark: bool,
         framing: Framing,
         window: &mut Window,
+        cx: &mut App,
     ) {
-        self.draw(s, bounds, dark, framing, &mut WindowPen(window));
+        self.draw(s, bounds, dark, framing, &mut WindowPen { window, cx });
     }
 
     /// Paint Nori with its sheet centred at `center` and `scale` pixels per
@@ -124,13 +127,14 @@ impl Rig {
         scale: f32,
         dark: bool,
         window: &mut Window,
+        cx: &mut App,
     ) {
         self.draw_at(
             s,
             (scale, center.0, center.1),
             dark,
             false,
-            &mut WindowPen(window),
+            &mut WindowPen { window, cx },
         );
     }
 
@@ -250,23 +254,16 @@ impl Rig {
                         if lift < 0.15 || flap.open > 0.97 {
                             continue;
                         }
-                        let fall: Vec<Point<Pixels>> = other
-                            .pts
-                            .iter()
-                            .map(|p| {
-                                let drop = p.z / light.z;
-                                screen(world(V3::new(
-                                    p.x - light.x * drop,
-                                    p.y - light.y * drop,
-                                    0.,
-                                )))
-                            })
-                            .collect();
                         let strength = SHADOW
                             * (0.6 + lift / 12.).clamp(0., 1.3)
                             * (1.2 - lift / 40.).clamp(0.3, 1.);
-                        let blur = (1. + lift * SHADOW_SOFTNESS * 0.12) * scale;
-                        soft_polygon(pen, &fall, &outline, blur, tinted(strength));
+                        pen.fold_shadow(&FoldShadow {
+                            flap: &other.pts,
+                            sheet: &path,
+                            center_slope: (-light.x / light.z, -light.y / light.z),
+                            project: &|p| screen(world(p)),
+                            color: tinted(strength),
+                        });
                     }
                     // Paper folded behind: the doubled layer shows faintly through,
                     // and the rounded fold edge catches the light along its crease.
@@ -528,6 +525,7 @@ pub(crate) enum Op {
 pub(crate) trait Pen {
     fn fill(&mut self, path: &[Op], fill: Fill);
     fn stroke(&mut self, path: &[Op], width: f32, color: Rgba);
+    fn fold_shadow(&mut self, shadow: &FoldShadow<'_>);
     /// A blurred ellipse, for the floor shadow.
     fn soft_ellipse(&mut self, center: (f32, f32), radii: (f32, f32), color: Rgba);
 }
@@ -641,50 +639,10 @@ fn clip(subject: &[Point<Pixels>], within: &[Point<Pixels>]) -> Vec<Point<Pixels
     out.into_iter().map(|(x, y)| point(px(x), px(y))).collect()
 }
 
-/// A soft shadow: a few slightly larger, fainter layers stand in for a blur,
-/// all kept on the sheet.
-fn soft_polygon(
-    pen: &mut dyn Pen,
-    shape: &[Point<Pixels>],
-    within: &[Point<Pixels>],
-    blur: f32,
-    color: Rgba,
-) {
-    const LAYERS: usize = 4;
-    let f = |p: Point<Pixels>| (f32::from(p.x), f32::from(p.y));
-    let n = shape.len() as f32;
-    let (cx, cy) = shape.iter().fold((0., 0.), |acc, p| {
-        (acc.0 + f(*p).0 / n, acc.1 + f(*p).1 / n)
-    });
-    let radius = shape
-        .iter()
-        .map(|p| (f(*p).0 - cx).hypot(f(*p).1 - cy))
-        .fold(1., f32::max);
-    for i in 0..LAYERS {
-        let grow = 1. + blur * (i as f32 - 1.) / (radius * 2.);
-        let layer: Vec<Point<Pixels>> = shape
-            .iter()
-            .map(|p| {
-                point(
-                    px(cx + (f(*p).0 - cx) * grow),
-                    px(cy + (f(*p).1 - cy) * grow),
-                )
-            })
-            .collect();
-        let layer = clip(&layer, within);
-        if layer.len() > 2 {
-            pen.fill(
-                &polygon(&layer),
-                Fill::Solid(Rgba {
-                    a: color.a / LAYERS as f32 * 1.4,
-                    ..color
-                }),
-            );
-        }
-    }
+struct WindowPen<'a> {
+    window: &'a mut Window,
+    cx: &'a mut App,
 }
-
-struct WindowPen<'a>(&'a mut Window);
 
 impl WindowPen<'_> {
     fn build(mut builder: PathBuilder, path: &[Op]) -> Option<gpui::Path> {
@@ -716,8 +674,8 @@ impl Pen for WindowPen<'_> {
             return;
         };
         match fill {
-            Fill::Solid(color) => self.0.paint_path(path, color),
-            Fill::Gradient { angle, from, to } => self.0.paint_path(
+            Fill::Solid(color) => self.window.paint_path(path, color),
+            Fill::Gradient { angle, from, to } => self.window.paint_path(
                 path,
                 linear_gradient(
                     angle,
@@ -729,7 +687,30 @@ impl Pen for WindowPen<'_> {
     }
     fn stroke(&mut self, path: &[Op], width: f32, color: Rgba) {
         if let Some(path) = Self::build(PathBuilder::stroke(px(width)), path) {
-            self.0.paint_path(path, color);
+            self.window.paint_path(path, color);
+        }
+    }
+    fn fold_shadow(&mut self, shadow: &FoldShadow<'_>) {
+        let Some((bounds, mut pixels)) = shadow.rasterize(self.window.scale_factor()) else {
+            return;
+        };
+        // GPUI uploads straight-alpha BGRA to the sprite atlas.
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        let image = Arc::new(RenderImage::new([image::Frame::new(pixels)]));
+        if self
+            .window
+            .paint_image(bounds, bounds, Corners::default(), image.clone(), 0, false)
+            .is_ok()
+        {
+            // A cached paint can replay the tile across frames. Its element state
+            // is retained on replay and released when the tile leaves the scene.
+            self.window
+                .use_keyed_state(("nori-fold-shadow", image.id.0), self.cx, |_, cx| {
+                    cx.on_release(move |_, cx| cx.drop_image(image, None))
+                        .detach();
+                });
         }
     }
     fn soft_ellipse(&mut self, center: (f32, f32), radii: (f32, f32), color: Rgba) {
@@ -745,7 +726,7 @@ impl Pen for WindowPen<'_> {
             spread_radius: px(0.),
             inset: false,
         };
-        self.0
+        self.window
             .paint_drop_shadows(bounds, Corners::all(px(radii.1 * 0.5)), &[shadow]);
     }
 }
@@ -880,6 +861,24 @@ mod tests {
                 Self::color(color)
             );
         }
+        fn fold_shadow(&mut self, shadow: &FoldShadow<'_>) {
+            use base64::Engine as _;
+            let Some((b, pixels)) = shadow.rasterize(2.) else {
+                return;
+            };
+            let mut png = std::io::Cursor::new(Vec::new());
+            pixels
+                .write_to(&mut png, image::ImageFormat::Png)
+                .expect("encode the fold shadow");
+            let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+            self.body += &format!(
+                r#"<image x="{}" y="{}" width="{}" height="{}" href="data:image/png;base64,{data}"/>"#,
+                f32::from(b.origin.x),
+                f32::from(b.origin.y),
+                f32::from(b.size.width),
+                f32::from(b.size.height)
+            );
+        }
         fn soft_ellipse(&mut self, center: (f32, f32), radii: (f32, f32), color: Rgba) {
             self.body += &format!(
                 r#"<ellipse cx="{:.1}" cy="{:.1}" rx="{:.1}" ry="{:.1}" fill="{}" filter="url(#soft)"/>"#,
@@ -938,6 +937,15 @@ mod tests {
         }
         fn stroke(&mut self, path: &[Op], _: f32, _: Rgba) {
             self.check(path, "stroke");
+        }
+        fn fold_shadow(&mut self, shadow: &FoldShadow<'_>) {
+            self.check(shadow.sheet, "shadow receiver");
+            let projected: Vec<_> = shadow
+                .flap
+                .iter()
+                .map(|p| Op::Line(shadow.project_vertex(*p, shadow.center_slope)))
+                .collect();
+            self.check(&projected, "flap projection");
         }
         fn soft_ellipse(&mut self, c: (f32, f32), r: (f32, f32), _: Rgba) {
             if !(c.0.is_finite() && c.1.is_finite() && r.0.is_finite() && r.1.is_finite()) {

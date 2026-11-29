@@ -11,6 +11,7 @@ dirs = "5"
 futures-util = { version = "0.3", features = ["sink"] }
 gpui-kit = "=0.11.0"
 gpui-pdf = { version = "0.8.3", features = ["markup"] }
+image = { version = "0.25", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 rustls = "0.23"
 rustls-platform-verifier = "0.7"
@@ -18,10 +19,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 svgtypes = "0.15"
 tempfile = "3"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "fs", "io-util", "process"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 unicode-segmentation = "1"
 uuid = { version = "1", features = ["serde", "v4"] }
 
 [dev-dependencies]
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png"] }
 gpui-kit = { version = "=0.11.0", features = ["test-support"] }
