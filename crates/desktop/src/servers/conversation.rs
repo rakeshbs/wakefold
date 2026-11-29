@@ -1036,6 +1036,8 @@ mod tests {
 
     #[gpui::test]
     fn drag_and_copy_chat_text(cx: &mut TestAppContext) {
+        // Measure the settled layout, not the pane mid-spring.
+        cx.update(|app| app.set_reduce_motion(true));
         use gpui::{ClipboardItem, Modifiers, MouseButton, WindowOptions};
         const REPLY: &str = "[Read the guide](https://example.com/guide) and compare **café**.\n\nThen run `cargo test`.";
         let dir = tempfile::tempdir().unwrap();

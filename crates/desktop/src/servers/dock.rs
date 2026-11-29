@@ -1,7 +1,7 @@
 //! One right-hand workspace for file revisions and child conversations.
 use super::artifacts::Preview;
 use super::*;
-use gpui::{CursorStyle, DragMoveEvent, Empty, ScrollHandle};
+use gpui::{AnimationExt, CursorStyle, DragMoveEvent, Empty, ScrollHandle, SpringAnimation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Panel {
@@ -290,8 +290,8 @@ impl Servers {
             .id("workspace-panel")
             .debug_selector(|| "workspace-panel".into())
             .relative()
-            .flex_none()
-            .w(px(pane_width))
+            .w_full()
+            .min_w(px(pane_width))
             .h_full()
             .min_h_0()
             .bg(rgb(colors.surface))
@@ -336,8 +336,15 @@ impl Servers {
                 )
                 .into_any_element()
             });
+        // The pane opens by springing its frame out from the right edge.
+        let mut frame = div()
+            .flex_none()
+            .h_full()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(rgb(colors.surface));
         if overlay {
-            pane = pane
+            frame = frame
                 .absolute()
                 .right_0()
                 .top_0()
@@ -365,7 +372,11 @@ impl Servers {
                     })),
             );
         }
-        layout = layout.child(pane);
+        layout = layout.child(frame.child(pane).with_spring(
+            "workspace-open",
+            SpringAnimation::new(crate::motion::SWING).to(1.).from(0.),
+            move |frame, open: f32| frame.w(px(pane_width * open.max(0.))),
+        ));
         layout
     }
 }
@@ -511,7 +522,7 @@ mod tests {
         check_edge_gesture(cx, "chat-scrollbar", "activity-1", 100.);
         cx.update(|_, app| app.set_reduce_motion(true));
         check_edge_gesture(cx, "chat-scrollbar", "activity-1", 100.);
-        cx.update(|_, app| app.set_reduce_motion(false));
+        // Keep motion reduced so the workspace pane opens settled.
         assert_eq!(cx.debug_bounds("composer").unwrap(), composer);
         cx.simulate_event(ScrollEvent {
             position: point(rail.right() - px(6.), rail.center().y),
