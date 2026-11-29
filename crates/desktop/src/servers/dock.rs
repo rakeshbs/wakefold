@@ -336,7 +336,7 @@ impl Servers {
                 )
                 .into_any_element()
             });
-        // The pane opens by springing its frame out from the right edge.
+        // The pane opens by sliding its frame out from the right edge.
         let mut frame = div()
             .flex_none()
             .h_full()
@@ -374,7 +374,7 @@ impl Servers {
         }
         layout = layout.child(frame.child(pane).with_spring(
             "workspace-open",
-            SpringAnimation::new(crate::motion::SWING).to(1.).from(0.),
+            SpringAnimation::new(crate::motion::SLIDE).to(1.).from(0.),
             move |frame, open: f32| frame.w(px(pane_width * open.max(0.))),
         ));
         layout

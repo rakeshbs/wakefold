@@ -8,8 +8,10 @@ use std::cell::RefCell;
 
 /// Quick and bouncy: presses and toggles.
 pub(crate) const SNAPPY: SpringConfig = SpringConfig::new(520., 22., 1.);
-/// A lively swing for disclosures and panels.
+/// A lively swing for disclosures.
 pub(crate) const SWING: SpringConfig = SpringConfig::new(420., 17., 1.);
+/// Critically damped: side panes glide into place without bouncing.
+pub(crate) const SLIDE: SpringConfig = SpringConfig::new(400., 40., 1.);
 /// Loose enough to shake back and forth a few times.
 const WOBBLE: SpringConfig = SpringConfig::new(640., 9., 1.);
 /// Soft and quick, so hovers never wobble.

@@ -512,7 +512,7 @@ impl Servers {
             }
         }))
     }
-    /// The sidebar, springing between its rail and full widths. The content
+    /// The sidebar, sliding between its rail and full widths. The content
     /// switches at once and the frame reveals or clips it as it moves.
     fn sidebar_frame(&self, expanded: bool, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui::{AnimationExt, SpringAnimation};
@@ -527,10 +527,8 @@ impl Servers {
             .child(self.sidebar(expanded, cx))
             .with_spring(
                 "sidebar-width",
-                SpringAnimation::new(crate::motion::SWING).to(if expanded { 1. } else { 0. }),
+                SpringAnimation::new(crate::motion::SLIDE).to(if expanded { 1. } else { 0. }),
                 |frame, open: f32| {
-                    // Overshoot only when opening; narrower than the rail
-                    // would clip its buttons.
                     frame.w(px(COLLAPSED_SIDEBAR_WIDTH
                         + (SIDEBAR_WIDTH - COLLAPSED_SIDEBAR_WIDTH) * open.max(0.)))
                 },
