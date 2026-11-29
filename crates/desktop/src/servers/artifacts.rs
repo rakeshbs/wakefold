@@ -130,6 +130,7 @@ impl Servers {
             .border_1()
             .border_color(rgb(colors.artifact_border))
             .bg(rgb(colors.artifact_surface))
+            .hover(move |s| s.bg(rgb(colors.tint)))
             .child(
                 hit(format!("view-{}-{}", file.artifact_id, file.revision))
                     .min_w_0()
