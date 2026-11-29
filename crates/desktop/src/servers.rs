@@ -13,6 +13,7 @@ use crate::{
     icons::Icon,
     input::TextInput,
     local_daemon,
+    motion::Glow,
     profiles::{ChatLocation, LOCAL, Profile, Profiles},
     style::*,
 };
@@ -525,7 +526,7 @@ impl Servers {
                 .border_r_1()
                 .border_color(rgb(colors.border))
                 .child(self.title_bar(div().w_full().h(px(height::HEADER)).flex_none(), cx))
-                .child(
+                .child(crate::motion::glowing(
                     hit("expand-sidebar")
                         .p_2()
                         .child(self.character.read(cx).still(40., 34.))
@@ -533,14 +534,20 @@ impl Servers {
                             s.sidebar_expanded = Some(true);
                             cx.notify();
                         })),
-                )
-                .child(
+                    "rail-expand-sidebar",
+                    2.,
+                    Glow::clear(colors.tint),
+                ))
+                .child(crate::motion::glowing(
                     hit("new-chat")
                         .p_2()
                         .child(Icon::New.draw(18., colors.accent))
                         .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
-                )
-                .child(
+                    "rail-new-chat",
+                    2.,
+                    Glow::clear(colors.tint),
+                ))
+                .child(crate::motion::glowing(
                     hit("show-history")
                         .p_2()
                         .child(Icon::History.draw(18., colors.accent))
@@ -548,13 +555,19 @@ impl Servers {
                             s.sidebar_expanded = Some(true);
                             cx.notify();
                         })),
-                )
-                .child(
+                    "rail-show-history",
+                    2.,
+                    Glow::clear(colors.tint),
+                ))
+                .child(crate::motion::glowing(
                     hit("mcp-servers")
                         .p_2()
                         .child(Icon::Plug.draw(18., colors.accent))
                         .on_click(cx.listener(|s, _, _, cx| s.show_mcp(cx))),
-                )
+                    "rail-mcp-servers",
+                    2.,
+                    Glow::clear(colors.tint),
+                ))
                 .child(div().flex_1())
                 .child(crate::theme::toggle_button(false, cx));
         }
@@ -574,7 +587,7 @@ impl Servers {
                     .h(px(height::HEADER))
                     .flex_none()
                     .child(self.title_bar(div().flex_1().h_full(), cx))
-                    .child(crate::motion::pressable(
+                    .child(crate::motion::glowing(
                         hit("collapse-sidebar")
                             .p_2()
                             .child(Icon::Sidebar.draw(16., colors.muted))
@@ -584,15 +597,17 @@ impl Servers {
                             })),
                         "collapse-sidebar",
                         2.,
+                        Glow::clear(colors.tint),
                     )),
             )
-            .child(crate::motion::pressable(
+            .child(crate::motion::glowing(
                 nav(colors, "new-chat", Icon::Plus, "New chat", false)
                     .border_1()
                     .border_color(rgb(colors.artifact_border))
                     .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
                 "new-chat",
                 2.,
+                nav_glow(colors, false),
             ))
             .child(
                 row()
@@ -600,10 +615,13 @@ impl Servers {
                     .px_1()
                     .justify_between()
                     .child(label("Servers", text::SMALL, colors.muted))
-                    .child(
+                    .child(crate::motion::glowing(
                         icon_button("add-server", Icon::Plus, "Add server", colors)
                             .on_click(cx.listener(|s, _, _, cx| s.show_form(cx))),
-                    ),
+                        "add-server",
+                        2.,
+                        Glow::clear(colors.tint),
+                    )),
             );
         // Show the actual rows, with scrolling once the list reaches five servers.
         let visible_servers = (1 + self.profiles.servers.len()).min(5);
@@ -616,18 +634,13 @@ impl Servers {
             .chain(self.profiles.servers.clone())
             .enumerate()
         {
-            servers = servers.child(
+            let selected = self.active.url == p.url;
+            servers = servers.child(crate::motion::glowing(
                 hit(format!("profile-{i}"))
                     .gap_2()
                     .px_3()
                     .h(px(SERVER_ROW_HEIGHT))
                     .flex_none()
-                    .bg(rgb(if self.active.url == p.url {
-                        colors.tint
-                    } else {
-                        colors.sidebar
-                    }))
-                    .hover(move |s| s.bg(rgb(colors.tint)))
                     .when(self.active.url == p.url, |row| {
                         row.child(dot(if matches!(self.status, Status::Connected) {
                             colors.accent
@@ -645,7 +658,10 @@ impl Servers {
                     )
                     .child(label(p.name.clone(), text::UI, colors.text).truncate())
                     .on_click(cx.listener(move |s, _, _, cx| s.connect(p.clone(), cx))),
-            );
+                format!("profile-{i}"),
+                1.,
+                nav_glow(colors, selected),
+            ));
         }
         side = side.child(servers).child(
             label("Saved chats", text::SMALL, colors.muted)
@@ -660,18 +676,12 @@ impl Servers {
             .overflow_y_scrollbar();
         for c in &self.chats {
             let id = c.chat_id;
-            chats = chats.child(
+            chats = chats.child(crate::motion::glowing(
                 hit(format!("chat-{id}"))
                     .flex_none()
                     .gap_2()
                     .px_2()
                     .py_2()
-                    .bg(rgb(if self.chat == Some(id) {
-                        colors.conversation_surface
-                    } else {
-                        colors.sidebar
-                    }))
-                    .hover(move |s| s.bg(rgb(colors.tint)))
                     .child(Icon::Chat.draw(15., colors.muted))
                     .child(
                         label(
@@ -682,7 +692,17 @@ impl Servers {
                         .truncate(),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| s.select_chat(id, cx))),
-            );
+                format!("chat-{id}"),
+                1.,
+                Glow::new(
+                    if self.chat == Some(id) {
+                        colors.conversation_surface
+                    } else {
+                        colors.sidebar
+                    },
+                    colors.tint,
+                ),
+            ));
         }
         side.child(chats)
             .child(
@@ -691,7 +711,7 @@ impl Servers {
                     .pt_2()
                     .border_t_1()
                     .border_color(rgb(colors.border))
-                    .child(
+                    .child(crate::motion::glowing_fill(
                         nav(
                             colors,
                             "mcp-servers",
@@ -699,8 +719,12 @@ impl Servers {
                             "MCP servers",
                             self.mcp.is_some(),
                         )
+                        .flex_1()
                         .on_click(cx.listener(|s, _, _, cx| s.show_mcp(cx))),
-                    ),
+                        "mcp-servers",
+                        1.,
+                        nav_glow(colors, self.mcp.is_some()),
+                    )),
             )
             .child(crate::theme::toggle_button(true, cx))
     }

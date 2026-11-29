@@ -120,7 +120,9 @@ impl Servers {
                         .font_weight(gpui::FontWeight::BOLD),
                 )
             });
+        let key = format!("{}-{}", file.artifact_id, file.revision);
         let card = row()
+            .id(format!("card-{key}"))
             .min_w_0()
             .flex_none()
             .gap_2()
@@ -129,8 +131,6 @@ impl Servers {
             .rounded_lg()
             .border_1()
             .border_color(rgb(colors.artifact_border))
-            .bg(rgb(colors.artifact_surface))
-            .hover(move |s| s.bg(rgb(colors.tint)))
             .child(crate::motion::pressable_fill(
                 hit(format!("view-{}-{}", file.artifact_id, file.revision))
                     .min_w_0()
@@ -166,7 +166,11 @@ impl Servers {
                 2.,
             ))
             .child(self.download_button(file, cx));
-        let key = format!("{}-{}", file.artifact_id, file.revision);
+        let card = crate::motion::hover_glow(
+            card,
+            format!("card-{key}"),
+            Glow::new(colors.artifact_surface, colors.tint),
+        );
         let mut body = column().flex_none().child(crate::motion::pop_in(
             card,
             format!("file-pop-{key}"),
@@ -188,12 +192,13 @@ impl Servers {
         let colors = crate::theme::palette(cx);
         let file = file.clone();
         let id = format!("Download-{}-{}", file.artifact_id, file.revision);
-        crate::motion::pressable(
+        crate::motion::glowing(
             icon_button(id.clone(), Icon::Download, "Download file", colors).on_click(
                 cx.listener(move |s, _, _, cx| s.transfer_artifact(file.clone(), false, cx)),
             ),
             id,
             2.,
+            Glow::clear(colors.tint),
         )
     }
     pub(super) fn artifact_library(&self, cx: &mut Context<Self>) -> Div {
@@ -265,15 +270,17 @@ impl Servers {
         &self,
         file: &ArtifactRevision,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> impl IntoElement {
         let file = file.clone();
-        icon_button(
+        let colors = crate::theme::palette(cx);
+        crate::motion::glowing(
+            icon_button("open-externally", Icon::External, "Open in app", colors).on_click(
+                cx.listener(move |s, _, _, cx| s.transfer_artifact(file.clone(), true, cx)),
+            ),
             "open-externally",
-            Icon::External,
-            "Open in app",
-            crate::theme::palette(cx),
+            2.,
+            Glow::clear(colors.tint),
         )
-        .on_click(cx.listener(move |s, _, _, cx| s.transfer_artifact(file.clone(), true, cx)))
     }
     pub(super) fn file_preview(
         &self,

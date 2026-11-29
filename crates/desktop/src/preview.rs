@@ -122,11 +122,14 @@ impl Desktop {
             .border_color(rgb(colors.border))
             .child(brand)
             .child(div().h(px(20.)).flex_none())
-            .child(
+            .child(crate::motion::glowing(
                 nav(colors, "new", Icon::New, "New chat", false)
                     .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
-            )
-            .child(
+                "new",
+                0.,
+                nav_glow(colors, false),
+            ))
+            .child(crate::motion::glowing(
                 nav(colors, "search", Icon::Search, "Search", self.searching).on_click(
                     cx.listener(|s, _, w, cx| {
                         s.searching = !s.searching;
@@ -136,8 +139,11 @@ impl Desktop {
                         cx.notify()
                     }),
                 ),
-            )
-            .child(
+                "search",
+                0.,
+                nav_glow(colors, self.searching),
+            ))
+            .child(crate::motion::glowing(
                 nav(colors, "history", Icon::History, "History", false).on_click(cx.listener(
                     |s, _, _, cx| {
                         s.library = false;
@@ -145,15 +151,21 @@ impl Desktop {
                         cx.notify()
                     },
                 )),
-            )
-            .child(
+                "history",
+                0.,
+                nav_glow(colors, false),
+            ))
+            .child(crate::motion::glowing(
                 nav(colors, "library", Icon::Library, "Artifacts", self.library).on_click(
                     cx.listener(|s, _, _, cx| {
                         s.library = true;
                         cx.notify()
                     }),
                 ),
-            );
+                "library",
+                0.,
+                nav_glow(colors, self.library),
+            ));
         if self.searching {
             rail = rail.child(
                 div()

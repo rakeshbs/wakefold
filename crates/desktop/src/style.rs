@@ -97,6 +97,8 @@ pub(crate) fn action(
         })
         .child(text)
 }
+/// A sidebar row. Wrap it in [`crate::motion::glowing`] with [`nav_glow`]
+/// so it lights up under the pointer.
 pub(crate) fn nav(
     colors: crate::theme::Palette,
     id: &'static str,
@@ -113,7 +115,6 @@ pub(crate) fn nav(
         } else {
             colors.sidebar
         }))
-        .hover(move |s| s.bg(rgb(colors.tint)))
         .child(icon.draw(16., colors.text))
         .child(label(text, text::UI, colors.text))
 }
@@ -127,6 +128,20 @@ pub(crate) fn tile(icon: Icon, tint: u32, ink: u32) -> Div {
         .child(icon.draw(17., ink))
 }
 
+/// The glow for a [`nav`] row.
+pub(crate) fn nav_glow(colors: crate::theme::Palette, selected: bool) -> crate::motion::Glow {
+    crate::motion::Glow::new(
+        if selected {
+            colors.tint
+        } else {
+            colors.sidebar
+        },
+        colors.tint,
+    )
+}
+
+/// A square icon control. Wrap it in [`crate::motion::glowing`] with
+/// `Glow::clear(colors.tint)` so it lights up under the pointer.
 pub(crate) fn icon_button(
     id: impl Into<SharedString>,
     icon: Icon,
@@ -137,7 +152,6 @@ pub(crate) fn icon_button(
         .size(px(height::ICON_BUTTON))
         .flex_none()
         .justify_center()
-        .hover(move |s| s.bg(rgb(colors.tint)))
         .child(icon.draw(16., colors.text))
         .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(title).build(w, cx))
 }

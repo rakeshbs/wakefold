@@ -567,7 +567,7 @@ impl Servers {
             for r in children {
                 let child_id = r.run_id;
                 cards =
-                    cards.child(
+                    cards.child(crate::motion::glowing(
                         hit(format!("child-{child_id}"))
                             .gap_2()
                             .px_2()
@@ -575,12 +575,6 @@ impl Servers {
                             .rounded_md()
                             .border_1()
                             .border_color(rgb(colors.border))
-                            .bg(rgb(if self.dock.active == Some(Panel::Child(child_id)) {
-                                colors.tint
-                            } else {
-                                colors.surface
-                            }))
-                            .hover(move |s| s.bg(rgb(colors.tint)))
                             .child(tile(Icon::Branch, colors.tint, colors.accent))
                             .child(
                                 column()
@@ -595,7 +589,17 @@ impl Servers {
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.open_panel(Panel::Child(child_id), cx)
                             })),
-                    );
+                        format!("child-{child_id}"),
+                        2.,
+                        Glow::new(
+                            if self.dock.active == Some(Panel::Child(child_id)) {
+                                colors.tint
+                            } else {
+                                colors.surface
+                            },
+                            colors.tint,
+                        ),
+                    ));
             }
             let key = format!("activity-{id}");
             body = body.child(crate::motion::slide_open(
@@ -935,9 +939,7 @@ impl Servers {
                 }))
                 .child(Icon::Arrow.draw(17., colors.on_accent));
             if self.can_send() {
-                send = send
-                    .hover(move |s| s.bg(rgb(colors.accent_hover)))
-                    .on_click(cx.listener(|s, _, _, cx| s.send_prompt(cx)));
+                send = send.on_click(cx.listener(|s, _, _, cx| s.send_prompt(cx)));
             }
             main = main.child(
                 column()
@@ -964,7 +966,7 @@ impl Servers {
                                         .min_w_0()
                                         .child(draft.input.clone()),
                                 )
-                                .child(crate::motion::pressable(
+                                .child(crate::motion::glowing(
                                     icon_button(
                                         "reference-artifact",
                                         Icon::Attach,
@@ -978,8 +980,18 @@ impl Servers {
                                     ),
                                     "reference-artifact",
                                     2.,
+                                    Glow::clear(colors.tint),
                                 ))
-                                .child(crate::motion::pressable(send, "send", 2.)),
+                                .child(crate::motion::glowing(
+                                    send,
+                                    "send",
+                                    2.,
+                                    if self.can_send() {
+                                        Glow::new(colors.accent, colors.accent_hover)
+                                    } else {
+                                        Glow::new(colors.muted, colors.muted)
+                                    },
+                                )),
                         ),
                     ),
             );
