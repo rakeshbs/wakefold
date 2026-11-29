@@ -1,9 +1,9 @@
 mod model;
 use crate::{
     SendMessage,
-    avatar::{Artwork, Character},
     icons::Icon,
     input::TextInput,
+    nori::{Action, Nori, Rig},
     style::*,
 };
 use gpui::component::scroll::ScrollableElement;
@@ -15,9 +15,8 @@ use gpui::{
 use gpui::{KeyBinding, size};
 use model::{Artifact, Chat, Publication, Tab, Turn};
 pub(crate) struct Desktop {
-    art: std::rc::Rc<Artwork>,
-    welcome: Entity<Character>,
-    portrait: Entity<Character>,
+    welcome: Entity<Nori>,
+    portrait: Entity<Nori>,
     chats: Vec<Chat>,
     current: usize,
     library: bool,
@@ -28,14 +27,13 @@ pub(crate) struct Desktop {
 impl Desktop {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         crate::theme::ensure_scrollbar_theme(cx);
-        let art = Artwork::load();
-        let welcome = cx.new(|_| Character::new(art.clone(), (224., 174.)));
-        let portrait = cx.new(|_| Character::new(art.clone(), (58., 50.)));
+        let rig = Rig::load();
+        let welcome = cx.new(|_| Nori::new(rig.clone(), (224., 174.), 0));
+        let portrait = cx.new(|_| Nori::new(rig, (58., 50.), 1));
         let search = cx.new(|cx| TextInput::with_placeholder("Search chats…", cx));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         let chats = model::examples(cx);
         Self {
-            art,
             welcome,
             portrait,
             chats,
@@ -53,9 +51,13 @@ impl Desktop {
         self.current = i;
         self.library = false;
         if self.chat().turns.is_empty() {
-            self.welcome.update(cx, |a, cx| a.play(0., 2.05, cx));
+            let id = format!("greet-{i}");
+            self.welcome
+                .update(cx, |n, cx| n.react(&id, Action::Greet, cx));
         } else {
-            self.portrait.update(cx, |a, cx| a.play(0., 2.05, cx));
+            let id = format!("greet-{i}");
+            self.portrait
+                .update(cx, |n, cx| n.react(&id, Action::Greet, cx));
         }
         cx.notify()
     }
@@ -99,7 +101,9 @@ impl Desktop {
             } else {
                 Publication::Declined
             };
-            self.portrait.update(cx, |a, cx| a.play(3.15, 6.05, cx));
+            let id = format!("decided-{}", self.current);
+            self.portrait
+                .update(cx, |n, cx| n.react(&id, Action::Celebrate, cx));
             cx.notify()
         }
     }
@@ -109,7 +113,7 @@ impl Desktop {
             .gap_2()
             .px_2()
             .h(px(height::HEADER))
-            .child(self.welcome.read(cx).still(40., 34.))
+            .child(self.welcome.read(cx).still(Default::default(), 40., 34.))
             .child(heading(colors, "Wakefold", 22.));
         let mut rail = column()
             .w(px(if narrow { 170. } else { 212. }))
@@ -451,7 +455,10 @@ impl Desktop {
             let figure = if latest_reply == Some(t) {
                 self.portrait.clone().into_any_element()
             } else {
-                self.art.picture(2.05, 58., 50.).into_any_element()
+                self.portrait
+                    .read(cx)
+                    .still(Default::default(), 58., 50.)
+                    .into_any_element()
             };
             group = group.child(div().flex().items_start().gap_2().child(figure).child(body));
         } else {

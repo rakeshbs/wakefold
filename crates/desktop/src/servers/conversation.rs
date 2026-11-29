@@ -664,7 +664,11 @@ impl Servers {
         let figure = if Some(id) == latest {
             self.portrait.clone().into_any_element()
         } else {
-            self.character.read(cx).still(40., 34.).into_any_element()
+            // Finished turns hold the pose their run ended in.
+            self.character
+                .read(cx)
+                .still(super::nori_intent(root, false), 40., 34.)
+                .into_any_element()
         };
         let arriving = self.conversation.arriving(format!("turn-{id}"));
         // Avatars sit on the first line of their message, not its middle.
@@ -1162,8 +1166,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_avatar_settles_while_running_and_wakes_when_done(cx: &mut TestAppContext) {
-        use crate::avatar::moves;
+    fn nori_works_through_a_run_and_celebrates_the_answer(cx: &mut TestAppContext) {
+        use crate::nori::{Action, Activity, Expression};
         let dir = tempfile::tempdir().unwrap();
         let (view, cx) = cx.add_window_view(|_, cx| {
             let path = dir.path().join("settings.json");
@@ -1178,19 +1182,45 @@ mod tests {
                 view.update(app, |s, cx| {
                     let mut second = run(2);
                     second.status = status.into();
-                    if status == "running" {
+                    if status == "runnable" {
                         second.outcome = None;
                     }
                     s.apply(snapshot(vec![run(1), second]), cx);
-                    s.portrait.read(cx).motion()
+                    let nori = s.portrait.read(cx);
+                    (
+                        nori.intent().activity,
+                        nori.intent().expression,
+                        nori.playing(),
+                    )
                 })
             })
         };
-        // Opening an idle chat is not a reaction.
-        let opened = cx.update(|_, app| view.read(app).portrait.read(app).motion());
-        assert_eq!(opened, (moves::WAKE, None));
-        assert_eq!(step(cx, "running"), (moves::SETTLE, Some(moves::BREATHE)));
-        assert_eq!(step(cx, "completed"), (moves::WAKE, None));
+        // Opening a finished chat sets Nori's mood without a reaction.
+        let opened = cx.update(|_, app| {
+            let nori = view.read(app).portrait.read(app);
+            (
+                nori.intent().activity,
+                nori.intent().expression,
+                nori.playing(),
+            )
+        });
+        assert_eq!(opened, (Activity::Stopped, Expression::Happy, None));
+        assert_eq!(
+            step(cx, "runnable"),
+            (
+                Activity::Working,
+                Expression::Neutral,
+                Some(Action::Acknowledge)
+            )
+        );
+        assert_eq!(
+            step(cx, "completed"),
+            (
+                Activity::Stopped,
+                Expression::Happy,
+                Some(Action::Celebrate)
+            )
+        );
     }
 
     #[test]

@@ -1,13 +1,13 @@
 //! Native desktop client for a local or remote Wakefold daemon.
 extern crate gpui_kit as gpui;
 
-mod avatar;
 mod connection;
 mod icons;
 mod input;
 mod local_daemon;
 mod markdown;
 mod motion;
+mod nori;
 mod preview;
 mod profiles;
 mod servers;

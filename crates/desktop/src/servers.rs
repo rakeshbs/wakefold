@@ -8,12 +8,12 @@ mod transcript;
 #[cfg(test)]
 mod workflow_test;
 use crate::{
-    avatar::{Artwork, Character},
     connection::{Approval, Daemon, Event, Run, SavedChat, Update},
     icons::Icon,
     input::TextInput,
     local_daemon,
     motion::Glow,
+    nori::{Nori, Rig},
     profiles::{ChatLocation, LOCAL, Profile, Profiles},
     style::*,
 };
@@ -74,8 +74,10 @@ pub(crate) struct Servers {
     approvals: Vec<Approval>,
     run: Option<i64>,
     events: VecDeque<Event>,
-    character: Entity<Character>,
-    portrait: Entity<Character>,
+    /// Nori on the welcome and empty-chat screens.
+    character: Entity<Nori>,
+    /// Nori beside the latest turn, living through its run.
+    portrait: Entity<Nori>,
     conversation: Conversation,
     dock: Dock,
     viewport: Option<gpui::Size<gpui::Pixels>>,
@@ -113,9 +115,9 @@ impl Servers {
             .find(|p| Some(&p.url) == profiles.selected.as_ref())
             .cloned()
             .unwrap_or_else(Profile::local);
-        let art = Artwork::load();
-        let portrait = cx.new(|_| Character::new(art.clone(), (40., 34.)));
-        let character = cx.new(|_| Character::new(art, (180., 140.)));
+        let rig = Rig::load();
+        let portrait = cx.new(|_| Nori::new(rig.clone(), (40., 34.), 1));
+        let character = cx.new(|_| Nori::new(rig, (180., 140.), 0));
         let mut view = Self {
             runtime,
             // Preserve a settings file that could not be read.
@@ -322,7 +324,6 @@ impl Servers {
                 }
                 let watching = self.conversation.is_loaded();
                 let published = watching && artifacts.len() > self.artifacts.revisions.len();
-                let asked = watching && approvals.len() > self.approvals.len();
                 self.chats = chats;
                 self.runs = runs;
                 self.approvals = approvals;
@@ -333,7 +334,7 @@ impl Servers {
                     self.reload_mcp(cx);
                 }
                 self.sync_conversation(cx);
-                self.react(published, asked, cx);
+                self.react(published, cx);
             }
             Update::Event(e) => {
                 // An explicit refresh can replay events already drawn for this run.
@@ -375,27 +376,40 @@ impl Servers {
             Update::Attention(e) => self.status = Status::Attention(e),
         }
     }
-    /// Let the avatar respond to what just changed in the open chat.
-    fn react(&mut self, published: bool, asked: bool, cx: &mut Context<Self>) {
-        use crate::avatar::moves;
+    /// Keep Nori living through the open chat's latest run, and let it
+    /// react to what just changed. Opening a chat sets its mood without a
+    /// reaction, since nothing new happened.
+    fn react(&mut self, published: bool, cx: &mut Context<Self>) {
+        use crate::nori::Action;
         let busy = self.busy();
         let change = self.busy_seen.replace(busy).map(|was| (was, busy));
-        let failed = self
-            .runs
-            .iter()
-            .rev()
-            .find(|r| r.parent_agent_id.is_none())
-            .is_some_and(|r| r.status == "failed");
-        self.portrait.update(cx, |avatar, cx| {
-            avatar.idle(busy.then_some(moves::BREATHE), cx);
-            if published {
-                avatar.perform(moves::CELEBRATE, cx);
-            } else if asked {
-                avatar.perform(moves::ATTENTION, cx);
+        let root = self.runs.iter().rev().find(|r| r.parent_agent_id.is_none());
+        let asking = root.is_some_and(|r| {
+            self.approvals.iter().any(|a| {
+                a.agent_id == r.agent_id || self.runs.iter().any(|c| c.agent_id == a.agent_id)
+            })
+        });
+        let intent = root.map_or_else(Default::default, |r| nori_intent(r, asking));
+        let id = root.map_or(0, |r| r.run_id);
+        let failed = root.is_some_and(|r| r.status == "failed");
+        let file = self
+            .artifacts
+            .revisions
+            .last()
+            .map(|f| format!("file-{}-{}", f.artifact_id, f.revision));
+        self.portrait.update(cx, |nori, cx| {
+            nori.set_intent(intent, cx);
+            if let (true, Some(file)) = (published, file) {
+                nori.react(&file, Action::Peek, cx);
             } else if change == Some((false, true)) {
-                avatar.perform(moves::SETTLE, cx);
-            } else if change == Some((true, false)) && !failed {
-                avatar.perform(moves::WAKE, cx);
+                nori.react(&format!("start-{id}"), Action::Acknowledge, cx);
+            } else if change == Some((true, false)) {
+                let action = if failed {
+                    Action::Concern
+                } else {
+                    Action::Celebrate
+                };
+                nori.react(&format!("end-{id}"), action, cx);
             }
         });
     }
@@ -548,7 +562,7 @@ impl Servers {
                 .child(crate::motion::glowing(
                     hit("expand-sidebar")
                         .p_2()
-                        .child(self.character.read(cx).still(40., 34.))
+                        .child(self.character.read(cx).still(Default::default(), 40., 34.))
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.sidebar_expanded = Some(true);
                             cx.notify();
@@ -913,6 +927,49 @@ impl Servers {
         )
     }
 }
+/// What Nori is doing during `run`, following the Statement avatar's
+/// mapping: it works while the run works, turns curious and attentive while
+/// it waits on the person, and holds a happy or concerned pose once done.
+pub(crate) fn nori_intent(run: &Run, asking: bool) -> crate::nori::Intent {
+    use crate::nori::{Activity, Expression, Intent, Work};
+    let work = || {
+        Some(Work {
+            identity: run.run_id.to_string(),
+            // Any new kind of event counts as progress.
+            progress: run
+                .latest_event
+                .bytes()
+                .fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b))),
+        })
+    };
+    match run.status.as_str() {
+        "completed" => Intent {
+            activity: Activity::Stopped,
+            expression: Expression::Happy,
+            frozen: true,
+            ..Intent::default()
+        },
+        "failed" => Intent {
+            activity: Activity::Stopped,
+            expression: Expression::Concerned,
+            frozen: true,
+            ..Intent::default()
+        },
+        "waiting" if asking => Intent {
+            activity: Activity::Waiting,
+            expression: Expression::Curious,
+            attentive: true,
+            ..Intent::default()
+        },
+        _ => Intent {
+            activity: Activity::Working,
+            tool: run.latest_event == "tool_call_started",
+            work: work(),
+            ..Intent::default()
+        },
+    }
+}
+
 impl Render for Servers {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = crate::theme::palette(cx);
