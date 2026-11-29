@@ -104,6 +104,12 @@ impl PdfReader {
                     add_reference(page, &format!(" “{quote}”"), win, cx)
                 }));
             }
+            // The viewer's scroll area cannot shrink below its page, so a fit
+            // computed against a page wider than the pane only narrows by a
+            // few points per frame, which shows as a slow zoom out. Starting
+            // from the smallest zoom keeps the page narrower than any pane,
+            // so the first fit lands at once.
+            view.set_zoom(0.5, cx);
             view.fit_width(cx);
             view
         });
