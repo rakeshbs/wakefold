@@ -38,6 +38,30 @@ pub(crate) mod space {
 /// Horizontal padding inside every sidebar row and section label, so their
 /// icons and text share one left edge.
 pub(crate) const ROW_INSET: f32 = 10.;
+/// The widest a page of settings or forms grows, for comfortable reading.
+pub(crate) const PAGE_WIDTH: f32 = 720.;
+
+/// A settings or form page: a title, then sections spaced apart, inside the
+/// page margin and no wider than [`PAGE_WIDTH`].
+pub(crate) fn page(colors: crate::theme::Palette, title: impl Into<SharedString>) -> Div {
+    column()
+        .w_full()
+        .max_w(px(PAGE_WIDTH))
+        .p(px(space::XL))
+        .gap(px(space::LG))
+        .child(heading(colors, title, text::DISPLAY))
+}
+/// Scroll a [`page`] within the space below the header.
+pub(crate) fn page_scroll(id: &'static str, page: Div) -> impl IntoElement {
+    use gpui::component::scroll::ScrollableElement;
+    column()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .overflow_y_scrollbar()
+        .child(page)
+}
 
 pub(crate) fn column() -> Div {
     div().flex().flex_col()

@@ -757,19 +757,16 @@ impl Servers {
     }
     fn form(&self, form: &AddServer, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
-        let mut card = column().gap_3().max_w(px(480.)).w_full().child(heading(
-            colors,
-            "Add server",
-            text::DISPLAY,
-        ));
+        let mut card = page(colors, "Add server");
         for (title, field) in [("Name", &form.name), ("Server URL", &form.url)] {
             card = card.child(
                 column()
-                    .gap_1()
+                    .gap(px(space::XS))
                     .child(label(title, text::SMALL, colors.muted))
                     .child(
                         div()
-                            .p_1()
+                            .px(px(space::XS))
+                            .py(px(space::XS))
                             .bg(rgb(colors.surface))
                             .rounded_md()
                             .border_1()
@@ -778,46 +775,50 @@ impl Servers {
                     ),
             );
         }
-        card = card
-            .child(label("Access token", text::SMALL, colors.muted))
-            .child(
-                row()
-                    .gap_2()
-                    .child(
-                        action(colors, "paste-token", "Paste token", false).on_click(cx.listener(
-                            |s, _, _, cx| {
-                                if let Some(f) = &mut s.form
-                                    && !f.saving
-                                {
-                                    f.token = cx
-                                        .read_from_clipboard()
-                                        .and_then(|c| c.text())
-                                        .map(|s| s.trim().to_owned())
-                                        .filter(|s| !s.is_empty());
-                                    f.error = f.token.is_none().then(|| {
-                                        "Copy the access token, then paste it here.".into()
-                                    });
-                                    cx.notify();
-                                }
+        card = card.child(
+            column()
+                .gap(px(space::XS))
+                .child(label("Access token", text::SMALL, colors.muted))
+                .child(
+                    row()
+                        .gap(px(space::MD))
+                        .child(
+                            action(colors, "paste-token", "Paste token", false).on_click(
+                                cx.listener(|s, _, _, cx| {
+                                    if let Some(f) = &mut s.form
+                                        && !f.saving
+                                    {
+                                        f.token = cx
+                                            .read_from_clipboard()
+                                            .and_then(|c| c.text())
+                                            .map(|s| s.trim().to_owned())
+                                            .filter(|s| !s.is_empty());
+                                        f.error = f.token.is_none().then(|| {
+                                            "Copy the access token, then paste it here.".into()
+                                        });
+                                        cx.notify();
+                                    }
+                                }),
+                            ),
+                        )
+                        .child(label(
+                            if form.token.is_some() {
+                                "Token supplied"
+                            } else {
+                                "Saved to your OS credential store"
                             },
+                            text::SMALL,
+                            colors.muted,
                         )),
-                    )
-                    .child(label(
-                        if form.token.is_some() {
-                            "Token supplied"
-                        } else {
-                            "Saved to your OS credential store"
-                        },
-                        text::SMALL,
-                        colors.muted,
-                    )),
-            );
+                ),
+        );
         if let Some(e) = &form.error {
             card = card.child(label(e.clone(), text::UI, colors.warning));
         }
         card.child(
             row()
-                .gap_2()
+                .mt(px(space::SM))
+                .gap(px(space::SM))
                 .child(
                     action(
                         colors,
@@ -848,18 +849,18 @@ impl Servers {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .p_5()
-            .gap_3()
+            .p(px(space::XL))
+            .gap(px(space::MD))
             .id("run-list")
             .overflow_y_scrollbar();
         if let Some(form) = &self.form {
-            return column().flex_1().child(body.child(self.form(form, cx)));
+            return column()
+                .flex_1()
+                .min_h_0()
+                .child(page_scroll("server-form", self.form(form, cx)));
         }
         if let Status::NeedsLocalKey(error) = &self.status {
-            let mut setup = column()
-                .gap_3()
-                .max_w(px(480.))
-                .child(heading(colors, "Start the local daemon", text::DISPLAY))
+            let mut setup = page(colors, "Start the local daemon")
                 .child(label(
                     "Copy your OpenAI API key, then save it to this computer’s credential store.",
                     text::BODY,
@@ -874,7 +875,10 @@ impl Servers {
             if !error.is_empty() {
                 setup = setup.child(label(error.clone(), text::UI, colors.warning));
             }
-            return column().flex_1().child(body.child(setup));
+            return column()
+                .flex_1()
+                .min_h_0()
+                .child(page_scroll("local-setup", setup));
         }
         if let Some(mcp) = &self.mcp {
             return self.mcp_view(mcp, cx);

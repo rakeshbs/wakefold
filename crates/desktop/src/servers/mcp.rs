@@ -318,7 +318,7 @@ impl Servers {
     }
     fn mcp_editor(&self, e: &Editor, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
-        let mut form = column().gap_3().w_full().max_w(px(760.));
+        let mut form = column().gap(px(space::LG)).w_full();
         form = if e.expected.is_some() {
             form.child(heading(
                 colors,
@@ -496,13 +496,7 @@ impl Servers {
     }
     pub(super) fn mcp_view(&self, m: &McpView, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
-        let mut content = column()
-            .id("mcp-content")
-            .overflow_y_scrollbar()
-            .flex_1()
-            .min_h_0()
-            .p_4()
-            .gap_3();
+        let mut content = page(colors, "MCP servers");
         if let Status::Reconnecting(reason) | Status::Attention(reason) = &self.status {
             content = content.child(label(reason.clone(), text::UI, colors.warning));
         }
@@ -551,9 +545,8 @@ impl Servers {
                         .rounded_lg()
                         .border_1()
                         .border_color(rgb(colors.border))
-                        .p_3()
-                        .gap_2()
-                        .max_w(px(760.))
+                        .p(px(space::LG))
+                        .gap(px(space::SM))
                         .child(top);
                     if server.restart_required {
                         card =
@@ -583,8 +576,7 @@ impl Servers {
         column()
             .flex_1()
             .min_h_0()
-            .child(heading(colors, "MCP servers", text::DISPLAY).px_4().py_3())
-            .child(content)
+            .child(page_scroll("mcp-content", content))
     }
 }
 fn action_for(colors: crate::theme::Palette, id: String, name: &str) -> gpui::Stateful<Div> {
