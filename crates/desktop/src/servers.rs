@@ -84,6 +84,9 @@ pub(crate) struct Servers {
     opened_files: Vec<tempfile::TempDir>,
     mcp: Option<mcp::McpView>,
     moving_window: bool,
+    /// Whether the open chat was running at the last snapshot, so the avatar
+    /// reacts to a run starting or ending rather than to opening a chat.
+    busy_seen: Option<bool>,
 }
 impl Servers {
     pub(crate) fn new(runtime: Runtime, cx: &mut Context<Self>) -> Self {
@@ -143,6 +146,7 @@ impl Servers {
             opened_files: Vec::new(),
             mcp: None,
             moving_window: false,
+            busy_seen: None,
         };
         view.connect(view.active.clone(), cx);
         view
@@ -193,6 +197,7 @@ impl Servers {
         self.approvals.clear();
         self.chat = self.profiles.locations.get(&profile.url).map(|l| l.chat_id);
         self.run = None;
+        self.busy_seen = None;
         self.conversation.reset_view();
         self.dock.clear();
         self.active = profile.clone();
@@ -314,6 +319,9 @@ impl Servers {
                         self.approvals != approvals || self.artifacts.revisions != artifacts,
                     );
                 }
+                let watching = self.conversation.is_loaded();
+                let published = watching && artifacts.len() > self.artifacts.revisions.len();
+                let asked = watching && approvals.len() > self.approvals.len();
                 self.chats = chats;
                 self.runs = runs;
                 self.approvals = approvals;
@@ -324,6 +332,7 @@ impl Servers {
                     self.reload_mcp(cx);
                 }
                 self.sync_conversation(cx);
+                self.react(published, asked, cx);
             }
             Update::Event(e) => {
                 // An explicit refresh can replay events already drawn for this run.
@@ -365,6 +374,30 @@ impl Servers {
             Update::Attention(e) => self.status = Status::Attention(e),
         }
     }
+    /// Let the avatar respond to what just changed in the open chat.
+    fn react(&mut self, published: bool, asked: bool, cx: &mut Context<Self>) {
+        use crate::avatar::moves;
+        let busy = self.busy();
+        let change = self.busy_seen.replace(busy).map(|was| (was, busy));
+        let failed = self
+            .runs
+            .iter()
+            .rev()
+            .find(|r| r.parent_agent_id.is_none())
+            .is_some_and(|r| r.status == "failed");
+        self.portrait.update(cx, |avatar, cx| {
+            avatar.idle(busy.then_some(moves::BREATHE), cx);
+            if published {
+                avatar.perform(moves::CELEBRATE, cx);
+            } else if asked {
+                avatar.perform(moves::ATTENTION, cx);
+            } else if change == Some((false, true)) {
+                avatar.perform(moves::SETTLE, cx);
+            } else if change == Some((true, false)) && !failed {
+                avatar.perform(moves::WAKE, cx);
+            }
+        });
+    }
     fn select_chat(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.mcp = None;
 
@@ -375,6 +408,7 @@ impl Servers {
             self.run = None;
             self.runs.clear();
             self.events.clear();
+            self.busy_seen = None;
             self.conversation.reset_view();
             self.remember_chat(None);
             self.watch(cx);

@@ -47,6 +47,11 @@ impl Conversation {
         self.transcript = Default::default();
     }
 
+    /// Whether the open chat's first snapshot has arrived.
+    pub(super) fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+
     /// Whether `key` appeared recently enough to still be popping in.
     pub(super) fn arriving(&self, key: String) -> bool {
         let now = std::time::Instant::now();
@@ -205,7 +210,7 @@ impl Servers {
             }
         }
     }
-    fn busy(&self) -> bool {
+    pub(super) fn busy(&self) -> bool {
         let root = self
             .chats
             .iter()
@@ -1070,6 +1075,38 @@ mod tests {
         let from = point(code.left() + px(13.), code.center().y);
         let to = point(code.right() - px(8.), code.center().y);
         assert_eq!(copy_drag(&mut view, from, to), "    return value;");
+    }
+
+    #[gpui::test]
+    fn the_avatar_settles_while_running_and_wakes_when_done(cx: &mut TestAppContext) {
+        use crate::avatar::moves;
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let path = dir.path().join("settings.json");
+            let mut server = Servers::with_settings(Runtime::new().unwrap(), Some(path), cx);
+            server.load = None;
+            server.chat = Some(Uuid::new_v4());
+            server.apply(snapshot(vec![run(1)]), cx);
+            server
+        });
+        let step = |cx: &mut VisualTestContext, status: &str| {
+            cx.update(|_, app| {
+                view.update(app, |s, cx| {
+                    let mut second = run(2);
+                    second.status = status.into();
+                    if status == "running" {
+                        second.outcome = None;
+                    }
+                    s.apply(snapshot(vec![run(1), second]), cx);
+                    s.portrait.read(cx).motion()
+                })
+            })
+        };
+        // Opening an idle chat is not a reaction.
+        let opened = cx.update(|_, app| view.read(app).portrait.read(app).motion());
+        assert_eq!(opened, (moves::WAKE, None));
+        assert_eq!(step(cx, "running"), (moves::SETTLE, Some(moves::BREATHE)));
+        assert_eq!(step(cx, "completed"), (moves::WAKE, None));
     }
 
     #[test]

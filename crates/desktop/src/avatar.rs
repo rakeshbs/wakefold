@@ -124,16 +124,34 @@ impl Artwork {
     }
 }
 
+/// Named stretches of the artwork's 8.8 s timeline. Times past the end wrap
+/// to the start, so a move can run through the rest pose into waking up.
+pub(crate) mod moves {
+    /// A span of the timeline, in seconds.
+    pub(crate) type Move = (f32, f32);
+    /// Unfold from rest into the awake pose.
+    pub(crate) const WAKE: Move = (0., 2.05);
+    /// Lean back from awake and fold down to think.
+    pub(crate) const SETTLE: Move = (2.05, 3.1);
+    /// Unfold wide, glide tall, land and wake again.
+    pub(crate) const CELEBRATE: Move = (3.1, 10.85);
+    /// Stretch up from rest to ask for attention, then settle.
+    pub(crate) const ATTENTION: Move = (0.9, 3.1);
+    /// The rest pose's slow breathing, which loops seamlessly.
+    pub(crate) const BREATHE: Move = (7.9, 9.7);
+}
+
 pub struct Character {
     art: Rc<Artwork>,
     size: (f32, f32),
     start: Instant,
-    from: f32,
-    until: f32,
+    current: moves::Move,
+    /// Loops after the current move ends, until cleared.
+    idle: Option<moves::Move>,
 }
 impl Character {
     pub fn still(&self, width: f32, height: f32) -> impl IntoElement + use<> {
-        self.art.picture(2.05, width, height)
+        self.art.picture(moves::WAKE.1, width, height)
     }
 
     pub fn new(art: Rc<Artwork>, size: (f32, f32)) -> Self {
@@ -141,21 +159,43 @@ impl Character {
             art,
             size,
             start: Instant::now(),
-            from: 0.,
-            until: 2.05,
+            current: moves::WAKE,
+            idle: None,
         }
     }
     pub fn play(&mut self, from: f32, until: f32, cx: &mut Context<Self>) {
+        self.perform((from, until), cx);
+    }
+    /// Start `motion` now, interrupting whatever was playing.
+    pub(crate) fn perform(&mut self, motion: moves::Move, cx: &mut Context<Self>) {
         self.start = Instant::now();
-        self.from = from;
-        self.until = until;
+        self.current = motion;
         cx.notify();
+    }
+    /// Loop `motion` once the current move ends, or stop looping with `None`.
+    pub(crate) fn idle(&mut self, motion: Option<moves::Move>, cx: &mut Context<Self>) {
+        if self.idle != motion {
+            self.idle = motion;
+            cx.notify();
+        }
+    }
+    /// The timeline position to draw, and whether it is still moving.
+    fn time(&self, reduce_motion: bool) -> (f32, bool) {
+        let (from, until) = self.current;
+        let elapsed = self.start.elapsed().as_secs_f32();
+        let t = from + elapsed;
+        match self.idle {
+            _ if t < until && !reduce_motion => (t, true),
+            Some((a, b)) if !reduce_motion => (a + (t - until) % (b - a), true),
+            Some((a, _)) => (a, false),
+            None => (until, false),
+        }
     }
 }
 impl Render for Character {
     fn render(&mut self, win: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.from + self.start.elapsed().as_secs_f32();
-        if t < self.until {
+        let (t, moving) = self.time(cx.reduce_motion());
+        if moving {
             win.request_animation_frame();
         }
         div()
@@ -163,8 +203,41 @@ impl Render for Character {
             .cursor_pointer()
             .child(
                 self.art
-                    .picture(t.min(self.until), self.size.0, self.size.1),
+                    .picture(t % self.art.seconds, self.size.0, self.size.1),
             )
-            .on_click(cx.listener(|this, _, _, cx| this.play(0., 8.8, cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.perform(moves::CELEBRATE, cx)))
+    }
+}
+
+#[cfg(test)]
+impl Character {
+    pub(crate) fn motion(&self) -> (moves::Move, Option<moves::Move>) {
+        (self.current, self.idle)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn moves_wrap_past_the_end_and_idle_loops_follow_them() {
+        let mut avatar = Character::new(Artwork::load(), (40., 34.));
+        let at = |avatar: &mut Character, seconds: f32| {
+            avatar.start = Instant::now() - Duration::from_secs_f32(seconds);
+        };
+        avatar.current = moves::CELEBRATE;
+        at(&mut avatar, 6.);
+        let (t, moving) = avatar.time(false);
+        assert!(moving && (t % avatar.art.seconds - 0.3).abs() < 0.05, "{t}");
+        at(&mut avatar, 60.);
+        assert_eq!(avatar.time(false), (moves::CELEBRATE.1, false));
+
+        avatar.idle = Some(moves::BREATHE);
+        let (t, moving) = avatar.time(false);
+        assert!(moving && (moves::BREATHE.0..moves::BREATHE.1).contains(&t));
+        // Reduce Motion holds a pose instead of looping.
+        assert_eq!(avatar.time(true), (moves::BREATHE.0, false));
     }
 }
