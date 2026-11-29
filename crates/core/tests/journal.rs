@@ -216,3 +216,46 @@ fn opening_an_old_database_requires_a_fresh_directory() {
         1
     );
 }
+
+#[test]
+fn written_chat_titles_replace_the_first_request_and_survive_a_v2_upgrade() {
+    let state = tempfile::tempdir().unwrap();
+    let mut store = WorkspaceStore::open(state.path()).unwrap();
+    store.open_run_workspace(CHAT, "job").unwrap();
+    store
+        .open_journal(CHAT, "job")
+        .unwrap()
+        .append(0, &[RunEvent::RunStarted("genearate a report".into())])
+        .unwrap();
+    drop(store);
+    // A chat root in a database written before titles existed.
+    let db = rusqlite::Connection::open(state.path().join("wakefold.sqlite3")).unwrap();
+    db.execute_batch(
+        "UPDATE agent_sessions SET is_chat_root=1;
+         ALTER TABLE agent_sessions DROP COLUMN title; PRAGMA user_version = 2",
+    )
+    .unwrap();
+    drop(db);
+
+    let store = WorkspaceStore::open(state.path()).unwrap();
+    let limit = std::num::NonZeroUsize::new(10).unwrap();
+    let titles = |store: &WorkspaceStore| {
+        store
+            .saved_chats(None, limit)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.title)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&store), [Some("genearate a report".to_owned())]);
+    assert_eq!(
+        store.untitled_chats(limit).unwrap(),
+        [wakefold::UntitledChat {
+            chat_id: CHAT,
+            request: "genearate a report".into()
+        }]
+    );
+    store.set_chat_title(CHAT, "Generate a report").unwrap();
+    assert_eq!(titles(&store), [Some("Generate a report".to_owned())]);
+    assert!(store.untitled_chats(limit).unwrap().is_empty());
+}

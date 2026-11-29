@@ -6,6 +6,7 @@ CREATE TABLE agent_sessions (
     spawned_by_run_id INTEGER,
     time_zone         TEXT,
     settings_json     TEXT CHECK (settings_json IS NULL OR json_valid(settings_json)),
+    title             TEXT,
 
     UNIQUE (chat_id, agent_id),
     FOREIGN KEY (chat_id, parent_agent_id) REFERENCES agent_sessions(chat_id, agent_id),

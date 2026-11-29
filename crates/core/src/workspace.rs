@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::ChatId;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// A failure to open workspace metadata or materialize a directory.
 #[derive(Debug, Error)]
@@ -61,8 +61,17 @@ pub struct WorkspaceStore {
 pub struct SavedChat {
     pub chat_id: ChatId,
     pub root_agent_id: i64,
-    /// First user request, shortened for display. Empty chats have no title yet.
+    /// A model-written title, or the first user request shortened for display
+    /// until one is written. Empty chats have no title yet.
     pub title: Option<String>,
+}
+
+/// A chat whose first request has arrived but which has no written title.
+#[derive(Debug, PartialEq, Eq)]
+pub struct UntitledChat {
+    pub chat_id: ChatId,
+    /// The request that started the chat.
+    pub request: String,
 }
 
 impl WorkspaceStore {
@@ -73,11 +82,11 @@ impl WorkspaceStore {
         limit: std::num::NonZeroUsize,
     ) -> Result<Vec<SavedChat>, WorkspaceError> {
         let mut query = self.connection.prepare(
-            "SELECT s.chat_id, s.agent_id,
+            "SELECT s.chat_id, s.agent_id, COALESCE(s.title,
                 (SELECT substr(json_extract(e.event_json, '$.data'), 1, 96)
                  FROM run_events e WHERE e.agent_id=s.agent_id
                  AND json_extract(e.event_json, '$.kind')='run_started'
-                 ORDER BY e.sequence LIMIT 1)
+                 ORDER BY e.sequence LIMIT 1))
              FROM agent_sessions s WHERE s.is_chat_root=1 AND (?1 IS NULL OR s.agent_id < ?1)
              ORDER BY s.agent_id DESC LIMIT ?2",
         )?;
@@ -89,6 +98,40 @@ impl WorkspaceStore {
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Read up to `limit` chats that have started but have no written title,
+    /// newest first.
+    pub fn untitled_chats(
+        &self,
+        limit: std::num::NonZeroUsize,
+    ) -> Result<Vec<UntitledChat>, WorkspaceError> {
+        let mut query = self.connection.prepare(
+            "SELECT chat_id, request FROM (
+                SELECT s.chat_id, s.agent_id,
+                    (SELECT json_extract(e.event_json, '$.data')
+                     FROM run_events e WHERE e.agent_id=s.agent_id
+                     AND json_extract(e.event_json, '$.kind')='run_started'
+                     ORDER BY e.sequence LIMIT 1) AS request
+                FROM agent_sessions s WHERE s.is_chat_root=1 AND s.title IS NULL)
+             WHERE request IS NOT NULL ORDER BY agent_id DESC LIMIT ?1",
+        )?;
+        let rows = query.query_map(params![limit.get()], |r| {
+            Ok(UntitledChat {
+                chat_id: r.get(0)?,
+                request: r.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Save the title shown for a chat in the saved chat list.
+    pub fn set_chat_title(&self, chat_id: ChatId, title: &str) -> Result<(), WorkspaceError> {
+        self.connection.execute(
+            "UPDATE agent_sessions SET title=?2 WHERE chat_id=?1 AND is_chat_root=1",
+            params![chat_id, title],
+        )?;
+        Ok(())
     }
 
     /// Open the runtime state directory, initializing its metadata if necessary.
@@ -218,6 +261,7 @@ fn initialize_schema(db: &mut Connection, state: &Path) -> Result<(), WorkspaceE
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match schema_version(&tx)? {
         SCHEMA_VERSION => {}
+        2 => tx.execute_batch("ALTER TABLE agent_sessions ADD COLUMN title TEXT")?,
         1 => {
             tx.execute_batch(include_str!("workspace/upgrade_v1.sql"))?;
             tx.execute_batch(include_str!("workspace/schema.sql"))?;
