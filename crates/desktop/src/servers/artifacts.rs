@@ -203,7 +203,9 @@ impl Servers {
     }
     pub(super) fn artifact_library(&self, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
-        let mut list = column().gap_2().p_4();
+        // Each file and its reference link form one group, spaced apart
+        // from the next.
+        let mut list = column().gap(px(space::LG)).p(px(space::LG));
         if self.artifacts.revisions.is_empty() {
             list = list.child(label(
                 "This chat has no published files yet.",
@@ -217,20 +219,26 @@ impl Servers {
                 file.filename, file.artifact_id, file.revision
             );
             list = list.child(
-                column().gap_1().child(self.artifact_card(file, cx)).child(
-                    hit(format!("reference-{}-{}", file.artifact_id, file.revision))
-                        .px_2()
-                        .gap_2()
-                        .child(Icon::Attach.draw(13., colors.muted))
-                        .child(label("Reference in chat", text::SMALL, colors.muted))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            if let Some(draft) = s.current_draft() {
-                                draft.input.update(cx, |input, cx| {
-                                    input.append_reference(&reference, w, cx)
-                                });
-                            }
-                        })),
-                ),
+                column()
+                    .gap(px(space::XS))
+                    .child(self.artifact_card(file, cx))
+                    .child(
+                        hit(format!("reference-{}-{}", file.artifact_id, file.revision))
+                            .self_start()
+                            .h(px(height::ICON_BUTTON))
+                            // Lines the link up with the card's file icon.
+                            .px(px(space::MD))
+                            .gap(px(space::SM))
+                            .child(Icon::Attach.draw(13., colors.muted))
+                            .child(label("Reference in chat", text::SMALL, colors.muted))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if let Some(draft) = s.current_draft() {
+                                    draft.input.update(cx, |input, cx| {
+                                        input.append_reference(&reference, w, cx)
+                                    });
+                                }
+                            })),
+                    ),
             );
         }
         list

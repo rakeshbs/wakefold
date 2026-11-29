@@ -223,6 +223,8 @@ impl Servers {
             .min_w_0()
             .overflow_x_scroll()
             .track_scroll(&self.dock.tab_scroll)
+            // Tab labels start on the pane's 16 pt content edge.
+            .pl(px(space::SM))
             .border_b_1()
             .border_color(rgb(colors.border));
         for t in &self.dock.tabs {
