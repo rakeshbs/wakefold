@@ -25,6 +25,8 @@ pub(crate) const FACE: Settings = settings(1., 310., 30.);
 pub(crate) const PAPER: Settings = settings(0.9, 100., 16.);
 /// A poke's dent, springing back out.
 pub(crate) const CONTACT: Settings = settings(0.8, 210., 20.);
+/// Critically damped, so the entrance lands with one crisp stop.
+pub(crate) const ENTRANCE_BODY: Settings = settings(1., 420., 41.);
 pub(crate) const BLINK_CLOSE: Settings = settings(1., 1800., 76.);
 pub(crate) const BLINK_OPEN: Settings = settings(1., 800., 50.);
 

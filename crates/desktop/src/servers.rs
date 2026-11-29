@@ -393,8 +393,19 @@ impl Servers {
                     ..Intent::default()
                 }
             });
-        self.character
-            .update(cx, |nori, cx| nori.set_intent(intent, cx));
+        // Each empty chat opens with Nori peeking in to greet the person.
+        let welcome = self
+            .chat
+            .filter(|_| {
+                self.conversation.is_loaded() && self.conversation.transcript.turns.is_empty()
+            })
+            .map(|chat| format!("welcome-{chat}"));
+        self.character.update(cx, |nori, cx| {
+            nori.set_intent(intent, cx);
+            if let Some(id) = welcome {
+                nori.enter(&id, cx);
+            }
+        });
     }
     /// Keep Nori living through the open chat's latest run, and let it
     /// react to what just changed. Opening a chat sets its mood without a

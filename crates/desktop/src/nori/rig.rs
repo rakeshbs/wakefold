@@ -5,10 +5,11 @@
 //! the awake pose Nori normally holds, the folded rest pose it sinks into
 //! asleep, and the wide pose it opens toward with joy. Everything else (the
 //! float, lean, squash, bend, blink, gaze and smile) is drawn procedurally.
-use gpui::{Bounds, PathBuilder, Pixels, Point, Rgba, Window, point, px, rgb};
+use gpui::{Bounds, ContentMask, PathBuilder, Pixels, Point, Rgba, Window, point, px, rgb};
 use roxmltree::{Document, Node};
 use svgtypes::{PathParser, PathSegment};
 
+use super::entrance::EDGE;
 use super::motion::Motion;
 
 /// Seconds into the SVG's 8.8 s timeline for each pose used.
@@ -313,7 +314,31 @@ impl Rig {
         window: &mut Window,
     ) {
         let (scale, origin) = Self::fit(bounds);
-        let screen = |p: P| origin + point(px(p.x * scale), px(p.y * scale));
+        if pose.occluded {
+            // Nori hides behind an edge just below where its sheet ends.
+            let edge = origin.y + px((TOP + (EDGE - 25.15) * K) * scale);
+            let above = Bounds::from_corners(
+                point(bounds.left() - px(1000.), bounds.top() - px(1000.)),
+                point(bounds.right() + px(1000.), edge),
+            );
+            window.with_content_mask(Some(ContentMask { bounds: above }), |window| {
+                self.paint_posed(pose, scale, origin, dark, window)
+            });
+        } else {
+            self.paint_posed(pose, scale, origin, dark, window);
+        }
+    }
+
+    fn paint_posed(
+        &self,
+        pose: &Snapshot,
+        scale: f32,
+        origin: Point<Pixels>,
+        dark: bool,
+        window: &mut Window,
+    ) {
+        let feed = pose.feed * K;
+        let screen = |p: P| origin + point(px(p.x * scale), px((p.y + feed) * scale));
         let (sin, cos) = pose.rotation.to_radians().sin_cos();
         let body = |p: P| {
             let d = p.sub(PIVOT);
@@ -451,7 +476,14 @@ impl Rig {
             }),
         );
         if let Ok(path) = builder.build() {
-            window.paint_path(path, shade(ink, dark));
+            let ink = shade(ink, dark);
+            window.paint_path(
+                path,
+                Rgba {
+                    a: ink.a * pose.mouth,
+                    ..ink
+                },
+            );
         }
     }
 }
@@ -532,6 +564,10 @@ pub(crate) struct Snapshot {
     cheeks: f32,
     smirk: f32,
     unfold: f32,
+    /// How far below its place the entrance holds Nori, in sheet units.
+    feed: f32,
+    occluded: bool,
+    mouth: f32,
 }
 
 impl Snapshot {
@@ -541,6 +577,7 @@ impl Snapshot {
         let f = &motion.face;
         let sleep = f.sleep.position.clamp(0., 1.);
         let blink = ((1. - motion.blink.position) / 0.92).clamp(0., 1.);
+        let entrance = motion.entrance();
         Self {
             x: pose.x,
             y: pose.y,
@@ -565,6 +602,9 @@ impl Snapshot {
             cheeks: f.cheeks.position.clamp(0., 1.),
             smirk: f.smirk.position,
             unfold: f.unfold.position.clamp(0., 1.),
+            feed: entrance.map_or(0., |e| e.feed),
+            occluded: entrance.is_some_and(|e| e.occluded),
+            mouth: entrance.map_or(1., |e| e.mouth),
         }
     }
 }

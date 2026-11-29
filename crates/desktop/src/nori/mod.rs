@@ -5,6 +5,7 @@
 //! does the rest: floating while it waits, swaying while it thinks, blinking,
 //! glancing where it is pointed, and answering pokes.
 mod blink;
+mod entrance;
 mod gestures;
 mod motion;
 mod rig;
@@ -63,6 +64,13 @@ impl Nori {
     /// React once to the event `id`; repeats of the same id are ignored.
     pub(crate) fn react(&mut self, id: &str, action: Action, cx: &mut Context<Self>) {
         if self.motion.react(id, action, 1.) {
+            cx.notify();
+        }
+    }
+
+    /// Play the welcome entrance once for `id`.
+    pub(crate) fn enter(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.motion.enter(id) {
             cx.notify();
         }
     }

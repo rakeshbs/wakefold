@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 
 use super::blink::BlinkSchedule;
+use super::entrance::{self, Entrance};
 use super::gestures::{Action, Pose};
 use super::spring::{self, Spring};
 use super::working::{Work, WorkingBeats};
@@ -176,6 +177,8 @@ pub(crate) struct Motion {
     happy_strength: f32,
     rng: Rng,
     beats: WorkingBeats,
+    /// When the welcome entrance started, while it plays.
+    entered_at: Option<f32>,
 }
 
 const SUBSTEPS_PER_SECOND: f32 = 240.;
@@ -211,6 +214,7 @@ impl Motion {
             happy_strength: 0.,
             rng,
             beats: WorkingBeats::default(),
+            entered_at: None,
         };
         motion.settle();
         motion
@@ -273,6 +277,23 @@ impl Motion {
         true
     }
 
+    /// Play the welcome entrance once for `id`, peeking over an edge before
+    /// springing into view. Repeated ids are ignored.
+    pub(crate) fn enter(&mut self, id: &str) -> bool {
+        let key = format!("enter:{id}");
+        if self.seen.iter().any(|s| *s == key) || self.reduced {
+            return false;
+        }
+        self.seen.push_back(key);
+        self.entered_at = Some(self.time);
+        true
+    }
+
+    /// The entrance pose, while the entrance plays.
+    pub(crate) fn entrance(&self) -> Option<Entrance> {
+        self.entered_at.map(|at| entrance::pose(self.time - at))
+    }
+
     /// React to a poke at a point on the sheet: the paper dents and Nori
     /// answers with the move for that zone. Returns that move.
     pub(crate) fn poke(&mut self, x: f32, y: f32) -> Action {
@@ -332,6 +353,7 @@ impl Motion {
         self.reduced = reduced;
         if reduced {
             self.touch_attention_until = 0.;
+            self.entered_at = None;
             self.blinks.reset();
             self.end_cue(false);
             self.settle();
@@ -459,6 +481,10 @@ impl Motion {
         };
         let reading = self.reading();
         let gaze_x = intent.looking_at.x.clamp(-1., 1.);
+        let entrance = self.entrance();
+        let awake = entrance.map_or(1., |e| e.awaken);
+        let weight = entrance.map_or(1., |e| e.gesture_weight);
+        let head = entrance.map_or(0., |e| e.head);
         let rest_y = if self.sleeping() {
             5.
         } else if curious {
@@ -483,33 +509,39 @@ impl Motion {
         } else {
             0.
         };
-        let rotation = lean
-            + consider * 3.2 * (1. - reading) * quiet
-            + float * 0.9 * quiet
-            + action.rotation * gesture_direction;
+        let rotation = (lean + consider * 3.2 * (1. - reading) * quiet + float * 0.9 * quiet)
+            * awake
+            + action.rotation * weight * gesture_direction
+            + entrance.map_or(0., |e| e.tilt)
+            + head * 9.;
         Pose {
-            x: (if moving {
+            x: ((if moving {
                 (t * 0.73 + p).sin() * 0.9
             } else {
                 0.
-            }) + reading * gaze_x * 3.
-                + action.x * gesture_direction,
-            y: float * if work { 3.4 } else { 2.6 }
+            }) + reading * gaze_x * 3.)
+                * awake
+                + action.x * weight * gesture_direction
+                + entrance.map_or(0., |e| e.sway)
+                + head * 4.5,
+            y: (float * if work { 3.4 } else { 2.6 }
                 + rest_y
                 + if intent.attentive {
                     -2. + reading * 6.
                 } else {
                     0.
-                }
-                + action.y,
+                })
+                * awake
+                + action.y * weight
+                + entrance.map_or(0., |e| e.lift),
             rotation: if work {
                 rotation.clamp(-8., 8.)
             } else {
                 rotation
             },
-            sx: action.sx,
-            sy: action.sy,
-            joy: action.joy,
+            sx: (1. + (action.sx - 1.) * weight) * entrance.map_or(1., |e| e.sx),
+            sy: (1. + (action.sy - 1.) * weight) * entrance.map_or(1., |e| e.sy),
+            joy: action.joy * (0.45 + weight * 0.55) + entrance.map_or(0., |e| e.joy),
         }
     }
 
@@ -561,6 +593,7 @@ impl Motion {
         };
         let joy = pose.joy.max(retained);
         let cheerful = !concerned && !sleeping;
+        let entrance = self.entrance().unwrap_or_default();
         let (ax, ay) = (attention.x.clamp(-1., 1.), attention.y.clamp(-1., 1.));
         FaceTargets([
             // x: where the face sits on the sheet
@@ -576,7 +609,8 @@ impl Motion {
                         * if gesture.is_some() { 0.25 } else { 1. }
                 } else {
                     0.
-                },
+                }
+                + entrance.head * 2.6,
             // y
             ay * 4.
                 + if sleeping {
@@ -589,11 +623,11 @@ impl Motion {
                     0.
                 },
             // gaze x: the eyes within the face
-            ax * 3. * reading + (scan + tilt * 0.75) * (1. - reading),
+            ax * 3. * reading + (scan + tilt * 0.75) * (1. - reading) + entrance.gaze * 6.2,
             // gaze y
             ay * 2.4 * reading + nod * 0.9 * (1. - reading),
             // eye width
-            if curious { 1.08 } else { 1. } + joy * 0.13,
+            if curious { 1.08 } else { 1. } + joy * 0.13 + entrance.surprise * 0.1,
             // eye height
             (if sleeping {
                 0.12
@@ -607,7 +641,7 @@ impl Motion {
                 1.
             }) * (1. - joy * 0.65)
                 * (1. - reading * 0.08)
-                * (1. + tilt.abs() * 0.1),
+                * (1. + tilt.abs() * 0.1 + entrance.surprise * 0.22),
             // smile
             if sleeping {
                 0.25
@@ -640,7 +674,8 @@ impl Motion {
             } else {
                 0.
             }) * direction
-                + tilt * 0.45,
+                + tilt * 0.45
+                + entrance.gaze * 0.6,
             if intent.tool { 1. } else { 0. },
             if sleeping { 1. } else { 0. },
             // cheeks
@@ -699,15 +734,26 @@ impl Motion {
             {
                 self.end_cue(true);
             }
-            let busy = self.cue.is_some() || self.lingering_happy();
+            if self
+                .entered_at
+                .is_some_and(|at| self.time - at >= entrance::DURATION)
+            {
+                self.entered_at = None;
+            }
+            let busy = self.cue.is_some() || self.lingering_happy() || self.entered_at.is_some();
             if let Some((id, action)) = self.beats.next(self.time, busy) {
                 self.react(&id, action, 1.);
             }
             let target = self.targets();
+            let carry = if self.entered_at.is_some() {
+                spring::ENTRANCE_BODY
+            } else {
+                spring::BODY
+            };
             let body = &mut self.body;
-            body.x.step(target.x, dt, spring::BODY);
-            body.y.step(target.y, dt, spring::BODY);
-            body.rotation.step(target.rotation, dt, spring::BODY);
+            body.x.step(target.x, dt, carry);
+            body.y.step(target.y, dt, carry);
+            body.rotation.step(target.rotation, dt, carry);
             body.sx.step(target.sx, dt, spring::STRETCH);
             body.sy.step(target.sy, dt, spring::STRETCH);
             let (bend, curl) = self.paper_targets();
@@ -764,6 +810,7 @@ impl Motion {
             return false;
         }
         if self.time < self.touch_attention_until
+            || self.entered_at.is_some()
             || self.cue.is_some()
             || self.lingering_happy()
             || self.moving()
@@ -885,6 +932,19 @@ mod tests {
         assert_eq!(Zone::at(70., 115.), Zone::Edge);
         assert_eq!(Zone::at(100., 80.), Zone::Side);
         assert_eq!(Zone::at(70., 90.), Zone::Middle);
+    }
+
+    #[test]
+    fn the_welcome_entrance_plays_once_and_wakes_into_the_idle_float() {
+        let mut motion = Motion::new(Intent::default(), 0);
+        assert!(motion.enter("chat-1"));
+        assert!(!motion.enter("chat-1"));
+        run(&mut motion, 2.);
+        let peeking = motion.entrance().unwrap();
+        assert!(peeking.occluded && peeking.feed > 40.);
+        run(&mut motion, 3.5);
+        assert!(motion.entrance().is_none());
+        assert!(motion.enter("chat-2"), "a new empty chat greets again");
     }
 
     #[test]
