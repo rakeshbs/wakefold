@@ -117,7 +117,7 @@ impl Servers {
             .unwrap_or_else(Profile::local);
         let rig = Rig::load();
         let portrait = cx.new(|_| Nori::new(rig.clone(), (40., 34.), 1));
-        let character = cx.new(|_| Nori::new(rig, (180., 140.), 0));
+        let character = cx.new(|_| Nori::new(rig, (220., 210.), 0));
         let mut view = Self {
             runtime,
             // Preserve a settings file that could not be read.

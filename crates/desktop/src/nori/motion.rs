@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use super::blink::BlinkSchedule;
 use super::entrance::{self, Entrance};
 use super::gestures::{Action, Pose};
+use super::paper::{self, Fold, Paper, Place};
 use super::spring::{self, Spring};
 use super::working::{Work, WorkingBeats};
 
@@ -55,31 +56,6 @@ pub(crate) struct Intent {
     /// Holding still, as on a turn that has finished.
     pub frozen: bool,
     pub work: Option<Work>,
-}
-
-/// The four flaps folded around the square sheet, each hinged on the edge
-/// it shares with the sheet. Openness runs from 0, folded flat onto the
-/// sheet, through edge-on at 0.5, to 1, opened flat beside it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Flap {
-    /// Stands open above the sheet like a crest; folds down over the face.
-    Top = 0,
-    /// Tucked behind the sheet; opens out as a wing.
-    Left = 1,
-    Right = 2,
-    /// Folded up in front of the sheet's lower edge.
-    Bottom = 3,
-}
-
-impl Flap {
-    pub(crate) const ALL: [Flap; 4] = [Flap::Top, Flap::Left, Flap::Right, Flap::Bottom];
-    /// How far each flap opens back past flat, and how it rests awake.
-    fn range(self) -> (f32, f32) {
-        match self {
-            Flap::Top => (0., 1.12),
-            _ => (0., 1.),
-        }
-    }
 }
 
 /// One part of the sheet a poke can land on.
@@ -199,15 +175,23 @@ pub(crate) struct Motion {
     happy_strength: f32,
     rng: Rng,
     beats: WorkingBeats,
-    /// How open each [`Flap`] is.
-    pub flaps: [Spring; 4],
-    /// The body's velocity a substep ago, so flaps can lag its changes.
-    last_velocity: (f32, f32),
+    /// The sheet's folds as they move.
+    paper: Paper,
+    /// The folds the sheet has taken a fancy to, and when it next changes its mind.
+    whim: Vec<Fold>,
+    whim_until: f32,
     /// When the welcome entrance started, while it plays.
     entered_at: Option<f32>,
 }
 
 const SUBSTEPS_PER_SECOND: f32 = 240.;
+/// How restless the paper is: higher folds into new shapes more often.
+const WANDER: f32 = 0.85;
+
+/// The sheet folded in half, its left half laid over its right; `open` 1 is flat.
+fn half_fold(open: f32) -> Fold {
+    Fold::strip(Place::Left, paper::HALF_WIDTH, 0., open, 1.)
+}
 /// The longest frame gap integrated; longer pauses resume without a jump.
 const MAX_FRAME: f32 = 0.06;
 
@@ -240,13 +224,9 @@ impl Motion {
             happy_strength: 0.,
             rng,
             beats: WorkingBeats::default(),
-            flaps: [
-                Spring::at(1.),
-                Spring::default(),
-                Spring::default(),
-                Spring::default(),
-            ],
-            last_velocity: (0., 0.),
+            paper: Paper::default(),
+            whim: Vec::new(),
+            whim_until: 2.5,
             entered_at: None,
         };
         motion.settle();
@@ -310,8 +290,8 @@ impl Motion {
         true
     }
 
-    /// Play the welcome entrance once for `id`, peeking over an edge before
-    /// springing into view. Repeated ids are ignored.
+    /// Play the welcome entrance once for `id`: the sheet drifts down folded
+    /// in half, opens, and wakes. Repeated ids are ignored.
     pub(crate) fn enter(&mut self, id: &str) -> bool {
         let key = format!("enter:{id}");
         if self.seen.iter().any(|s| *s == key) || self.reduced {
@@ -319,7 +299,110 @@ impl Motion {
         }
         self.seen.push_back(key);
         self.entered_at = Some(self.time);
+        self.whim.clear();
+        self.paper.hold(half_fold(0.));
         true
+    }
+
+    /// The sheet's folds as they are now.
+    pub(crate) fn folds(&self) -> Vec<Fold> {
+        self.paper.folds()
+    }
+
+    /// Fold the corner nearest a click, or open it again.
+    fn toggle_corner(&mut self, place: Place) {
+        if self.whim.iter().any(|f| f.place == place) {
+            self.whim.retain(|f| f.place != place);
+        } else {
+            self.whim.retain(|f| Place::CORNERS.contains(&f.place));
+            self.whim.push(Fold::corner(place, 22., 22., 0.08, 1.));
+        }
+        self.whim_until = self.time + 5.;
+    }
+
+    /// The sheet's whims: a fresh fold somewhere, a while to enjoy it, then
+    /// flat again before the next.
+    fn wander(&mut self) {
+        if !self.moving()
+            || self.cue.is_some()
+            || self.entered_at.is_some()
+            || self.time < self.whim_until
+        {
+            return;
+        }
+        let working = self.intent.activity == Activity::Working;
+        let flat = self.whim.is_empty();
+        self.whim = if flat {
+            let rng = &mut self.rng;
+            paper::whim(&mut || rng.next(), working)
+        } else {
+            Vec::new()
+        };
+        let stay = match (flat, working) {
+            (true, true) => 3.5,
+            (true, false) => 6.,
+            (false, true) => 1.8,
+            (false, false) => 2.6,
+        };
+        self.whim_until = self.time + (stay + self.rng.next() * stay * 0.6) / WANDER;
+    }
+
+    /// The folds the sheet should take now: its whim, bent by mood and moment.
+    fn fold_plan(&self, pose: &Pose) -> Vec<Fold> {
+        let intent = &self.intent;
+        let want = if let Some(e) = self.entrance() {
+            if e.unfolded < 0.97 {
+                vec![half_fold(e.unfolded)]
+            } else {
+                Vec::new()
+            }
+        } else if self.sleeping() {
+            // A little nightcap folded over the brow.
+            vec![Fold::strip(Place::Top, 15., 2.5, 0.08, 1.)]
+        } else if intent.activity == Activity::Stopped && intent.expression == Expression::Happy {
+            Vec::new()
+        } else if intent.expression == Expression::Concerned {
+            vec![
+                Fold::corner(Place::TopLeft, 18., 18., 0.45, 1.),
+                Fold::corner(Place::TopRight, 18., 18., 0.45, 1.),
+            ]
+        } else if intent.expression == Expression::Curious || intent.attentive {
+            let low = intent.looking_at.y > 0.3;
+            let place = match (self.attention_direction() > 0., low) {
+                (true, true) => Place::BottomRight,
+                (true, false) => Place::TopRight,
+                (false, true) => Place::BottomLeft,
+                (false, false) => Place::TopLeft,
+            };
+            vec![Fold::corner(place, 22., 22., 0.5, 1.)]
+        } else {
+            self.whim.clone()
+        };
+        let acknowledge = self
+            .cue
+            .as_ref()
+            .filter(|c| c.action == Action::Acknowledge)
+            .map_or(0., |c| (self.progress(c) * std::f32::consts::PI).sin());
+        let joy = pose
+            .joy
+            .max(0.)
+            .max(if self.lingering_happy() { 0.6 } else { 0. });
+        let entering = self.entered_at.is_some();
+        want.into_iter()
+            .map(|mut f| {
+                if f.open < 1. {
+                    f.open -= 0.1 * acknowledge;
+                }
+                // Joy springs every fold open.
+                f.open += (1. - f.open) * joy;
+                // Paper remembers being flat: a fold relaxes open a few degrees and breathes.
+                if f.side > 0. && f.open < 0.1 && !entering {
+                    f.open = 0.08 + 0.015 * (self.time * 1.3 + self.phase).sin();
+                }
+                f.open = f.open.clamp(0., 1.);
+                f
+            })
+            .collect()
     }
 
     /// The entrance pose, while the entrance plays.
@@ -353,17 +436,15 @@ impl Motion {
             self.contact.x.velocity += bend * side * strength;
             self.contact.y.velocity += curl * side * strength;
             self.contact.rotation.velocity += rotation * side * strength;
-            // The nearest flap flips and springs back, like a flicked corner.
-            let (flap, kick) = match zone {
-                Zone::Face => (Flap::Top, -6.),
-                Zone::Middle => (Flap::Bottom, 5.),
-                Zone::Edge => (Flap::Bottom, 7.),
-                Zone::Side if x < 70. => (Flap::Left, 9.),
-                Zone::Side => (Flap::Right, 9.),
-                Zone::Corner if y < 70. => (Flap::Top, -6.),
-                Zone::Corner => (Flap::Bottom, 7.),
-            };
-            self.flaps[flap as usize].velocity += kick * strength;
+            // Clicking a corner folds it, or opens it again.
+            if zone == Zone::Corner {
+                self.toggle_corner(match (y < 75., x < 70.) {
+                    (true, true) => Place::TopLeft,
+                    (true, false) => Place::TopRight,
+                    (false, true) => Place::BottomLeft,
+                    (false, false) => Place::BottomRight,
+                });
+            }
             if zone == Zone::Face {
                 self.blinks.close_until(self.time + 0.14);
             }
@@ -466,7 +547,7 @@ impl Motion {
     }
 
     /// Where attention is: a recent poke, or wherever the app points Nori.
-    fn attention(&self) -> Gaze {
+    pub(crate) fn attention(&self) -> Gaze {
         if self.time < self.touch_attention_until {
             Gaze {
                 x: ((self.contact_point.0 - 70.) / 38.).clamp(-1., 1.),
@@ -528,7 +609,7 @@ impl Motion {
         let entrance = self.entrance();
         let awake = entrance.map_or(1., |e| e.awaken);
         let weight = entrance.map_or(1., |e| e.gesture_weight);
-        let head = entrance.map_or(0., |e| e.head);
+        let head = 0.;
         let rest_y = if self.sleeping() {
             5.
         } else if curious {
@@ -576,8 +657,7 @@ impl Motion {
                     0.
                 })
                 * awake
-                + action.y * weight
-                + entrance.map_or(0., |e| e.lift),
+                + action.y * weight,
             rotation: if work {
                 rotation.clamp(-8., 8.)
             } else {
@@ -637,7 +717,6 @@ impl Motion {
         };
         let joy = pose.joy.max(retained);
         let cheerful = !concerned && !sleeping;
-        let entrance = self.entrance().unwrap_or_default();
         let (ax, ay) = (attention.x.clamp(-1., 1.), attention.y.clamp(-1., 1.));
         FaceTargets([
             // x: where the face sits on the sheet
@@ -653,8 +732,7 @@ impl Motion {
                         * if gesture.is_some() { 0.25 } else { 1. }
                 } else {
                     0.
-                }
-                + entrance.head * 2.6,
+                },
             // y
             ay * 4.
                 + if sleeping {
@@ -667,11 +745,11 @@ impl Motion {
                     0.
                 },
             // gaze x: the eyes within the face
-            ax * 3. * reading + (scan + tilt * 0.75) * (1. - reading) + entrance.gaze * 6.2,
+            ax * 3. * reading + (scan + tilt * 0.75) * (1. - reading),
             // gaze y
             ay * 2.4 * reading + nod * 0.9 * (1. - reading),
             // eye width
-            if curious { 1.08 } else { 1. } + joy * 0.13 + entrance.surprise * 0.1,
+            if curious { 1.08 } else { 1. } + joy * 0.13,
             // eye height
             (if sleeping {
                 0.12
@@ -685,7 +763,7 @@ impl Motion {
                 1.
             }) * (1. - joy * 0.65)
                 * (1. - reading * 0.08)
-                * (1. + tilt.abs() * 0.1 + entrance.surprise * 0.22),
+                * (1. + tilt.abs() * 0.1),
             // smile
             if sleeping {
                 0.25
@@ -718,8 +796,7 @@ impl Motion {
             } else {
                 0.
             }) * direction
-                + tilt * 0.45
-                + entrance.gaze * 0.6,
+                + tilt * 0.45,
             if intent.tool { 1. } else { 0. },
             if sleeping { 1. } else { 0. },
             // cheeks
@@ -731,56 +808,6 @@ impl Motion {
             // smirk
             if cheerful { joy * 0.55 * direction } else { 0. },
         ])
-    }
-
-    /// Where each flap wants to be: the crest breathes with the float, each
-    /// move adds its paper accent, joy opens the wings, and a bending sheet
-    /// gives first at its creases.
-    fn flap_targets(&self, pose: &Pose) -> [f32; 4] {
-        if self.sleeping() {
-            // Folded shut: the crest closes down over the face.
-            return [0.; 4];
-        }
-        let moving = self.moving();
-        let (t, p) = (self.time, self.phase * 0.47);
-        let breathe = if moving {
-            ((t * 1.3 + p).sin() + 1.) * 0.5
-        } else {
-            0.
-        };
-        let cue = self.cue.as_ref().map(|c| (c.action, self.progress(c)));
-        let accent = |action: Action| {
-            cue.filter(|(a, _)| *a == action)
-                .map_or(0., |(_, progress)| (progress * std::f32::consts::PI).sin())
-        };
-        let joy = pose.joy.max(0.);
-        let mut top = 1.
-            - 0.07 * breathe
-            - 0.3 * accent(Action::Nod)
-            - 0.25 * accent(Action::Acknowledge)
-            - 0.2 * accent(Action::Settle);
-        let mut wings = joy * 0.85 + 0.6 * accent(Action::Greet);
-        let mut bottom = 0.04 * breathe + joy * 0.45 + 0.35 * accent(Action::Acknowledge);
-        if moving && self.intent.activity == Activity::Working {
-            bottom += 0.035 * (t * 2.6 + p).sin().abs();
-        }
-        match self.intent.expression {
-            Expression::Concerned => {
-                top = top.min(0.62);
-                bottom += 0.2;
-            }
-            Expression::Curious => top -= 0.06,
-            _ => {}
-        }
-        bottom += (self.bend.position.abs() * 0.015).min(0.18);
-        top -= (self.curl.position.abs() * 0.03).min(0.15);
-        if let Some(e) = self.entrance() {
-            // Nori peeks in tucked up and unfolds as it springs out.
-            top = 0.7 + (top - 0.7) * e.unfolded;
-            wings *= e.unfolded;
-            bottom *= e.unfolded;
-        }
-        [top, wings, wings, bottom]
     }
 
     fn paper_targets(&self) -> (f32, f32) {
@@ -851,26 +878,12 @@ impl Motion {
             let (bend, curl) = self.paper_targets();
             self.bend.step(bend, dt, spring::PAPER);
             self.curl.step(curl, dt, spring::PAPER);
-            // Follow-through: light flaps lag every change in the body's speed.
-            let (vy, vr) = (self.body.y.velocity, self.body.rotation.velocity);
-            let (dy, dr) = (vy - self.last_velocity.0, vr - self.last_velocity.1);
-            self.last_velocity = (vy, vr);
-            let goals = self.flap_targets(&target);
-            for flap in Flap::ALL {
-                let spring = &mut self.flaps[flap as usize];
-                spring.velocity += match flap {
-                    Flap::Top => dy * 0.035,
-                    Flap::Bottom => -dy * 0.035,
-                    Flap::Left => dr * 0.01,
-                    Flap::Right => -dr * 0.01,
-                };
-                spring.step(goals[flap as usize], dt, spring::FLAP);
-                // Paper cannot fold through itself: it seats with a crisp tap.
-                let (lo, hi) = flap.range();
-                if spring.position < lo || spring.position > hi {
-                    spring.position = spring.position.clamp(lo, hi);
-                    spring.velocity *= -0.35;
-                }
+            self.wander();
+            let plan = self.fold_plan(&target);
+            match self.entrance() {
+                // The entrance's unfolding follows its own timing exactly.
+                Some(e) if e.unfolded < 0.97 => self.paper.hold(half_fold(e.unfolded)),
+                _ => self.paper.step(&plan, dt),
             }
             let face = self.face_targets(&target);
             for (spring, goal) in self.face.springs().into_iter().zip(face.0) {
@@ -915,11 +928,8 @@ impl Motion {
         }
         self.blink.settle(1.);
         self.contact = Body::default();
-        let goals = self.flap_targets(&target);
-        for (spring, goal) in self.flaps.iter_mut().zip(goals) {
-            spring.settle(goal);
-        }
-        self.last_velocity = (0., 0.);
+        let plan = self.fold_plan(&target);
+        self.paper.settle(&plan);
     }
 
     /// Whether anything is still moving, so the view keeps drawing frames.
@@ -952,11 +962,7 @@ impl Motion {
                 .zip(goals.0)
                 .any(|(spring, goal)| !spring.near(goal, 0.025))
             || !self.blink.near(1., 0.025)
-            || self
-                .flaps
-                .iter()
-                .zip(self.flap_targets(&target))
-                .any(|(spring, goal)| !spring.near(goal, 0.005))
+            || self.paper.moving()
             || [self.contact.x, self.contact.y, self.contact.rotation]
                 .iter()
                 .any(|dent| !dent.near(0., 0.002))
@@ -1062,12 +1068,38 @@ mod tests {
         let mut motion = Motion::new(Intent::default(), 0);
         assert!(motion.enter("chat-1"));
         assert!(!motion.enter("chat-1"));
-        run(&mut motion, 2.);
-        let peeking = motion.entrance().unwrap();
-        assert!(peeking.occluded && peeking.feed > 15.);
-        run(&mut motion, 3.5);
+        run(&mut motion, 0.6);
+        let falling = motion.entrance().unwrap();
+        assert!(falling.height > 5. && falling.unfolded == 0.);
+        assert_eq!(motion.folds().len(), 1, "it falls folded in half");
+        run(&mut motion, 3.4);
         assert!(motion.entrance().is_none());
         assert!(motion.enter("chat-2"), "a new empty chat greets again");
+    }
+
+    #[test]
+    fn moods_are_folds_and_a_clicked_corner_stays_folded() {
+        let mut motion = Motion::new(Intent::default(), 0);
+        motion.set_intent(Intent {
+            expression: Expression::Asleep,
+            ..Intent::default()
+        });
+        run(&mut motion, 2.);
+        assert_eq!(
+            motion.folds()[0].place,
+            Place::Top,
+            "asleep wears a nightcap fold"
+        );
+        let mut motion = Motion::new(Intent::default(), 0);
+        motion.poke(104., 28.);
+        run(&mut motion, 2.);
+        let folds = motion.folds();
+        assert!(
+            folds
+                .iter()
+                .any(|f| f.place == Place::TopRight && f.open < 0.2),
+            "{folds:?}"
+        );
     }
 
     #[test]

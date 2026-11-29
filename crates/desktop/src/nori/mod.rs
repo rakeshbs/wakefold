@@ -1,13 +1,16 @@
 //! Nori, the assistant character that lives in the interface.
 //!
-//! The app says what Nori is doing and how it feels ([`Intent`]) and tells it
-//! about events worth a reaction ([`Nori::react`]); Nori's own simulation
-//! does the rest: floating while it waits, swaying while it thinks, blinking,
-//! glancing where it is pointed, and answering pokes.
+//! Nori is a single sheet of origami paper with a face, which folds itself
+//! into new shapes as it goes. The app says what Nori is doing and how it
+//! feels ([`Intent`]) and tells it about events worth a reaction
+//! ([`Nori::react`]); Nori's own simulation does the rest: floating while it
+//! waits, swaying while it thinks, blinking, glancing where it is pointed,
+//! folding with its moods, and answering pokes.
 mod blink;
 mod entrance;
 mod gestures;
 mod motion;
+mod paper;
 mod rig;
 mod spring;
 mod working;
@@ -25,7 +28,7 @@ pub use rig::Rig;
 pub(crate) use working::Work;
 
 use motion::Motion;
-use rig::Snapshot;
+use rig::{Framing, Snapshot};
 
 pub struct Nori {
     rig: Rc<Rig>,
@@ -96,12 +99,22 @@ impl Nori {
     }
 }
 
+/// Small slots frame the sheet snugly, so the face stays readable.
+fn framing_for(height: f32) -> Framing {
+    if height < 60. {
+        Framing::Portrait
+    } else {
+        Framing::Stage
+    }
+}
+
 fn picture(
     rig: Rc<Rig>,
     snapshot: Snapshot,
     (width, height): (f32, f32),
     bounds: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
 ) -> impl IntoElement {
+    let framing = framing_for(height);
     canvas(
         move |b, _, _| {
             if let Some(cell) = &bounds {
@@ -110,7 +123,7 @@ fn picture(
         },
         move |b, _, window, cx| {
             let dark = crate::theme::current(cx) == crate::theme::Theme::Dark;
-            rig.paint(&snapshot, b, dark, window);
+            rig.paint(&snapshot, b, dark, framing, window);
         },
     )
     .w(px(width))
@@ -144,7 +157,9 @@ impl Render for Nori {
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, _, cx| {
                     if let Some(bounds) = this.bounds.get() {
-                        let (x, y) = Rig::sheet_point(bounds, e.position);
+                        let body = Snapshot::of(&this.motion).body();
+                        let (x, y) =
+                            Rig::sheet_point(bounds, framing_for(this.size.1), e.position, body);
                         this.motion.poke(x, y);
                         cx.notify();
                     }

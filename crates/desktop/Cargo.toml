@@ -12,7 +12,6 @@ futures-util = { version = "0.3", features = ["sink"] }
 gpui-kit = "=0.11.0"
 gpui-pdf = { version = "0.8.3", features = ["markup"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-roxmltree = "0.20"
 rustls = "0.23"
 rustls-platform-verifier = "0.7"
 serde = { version = "1", features = ["derive"] }

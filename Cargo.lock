@@ -10029,7 +10029,6 @@ dependencies = [
  "gpui-kit",
  "gpui-pdf",
  "reqwest",
- "roxmltree 0.20.0",
  "rustls",
  "rustls-platform-verifier",
  "serde",

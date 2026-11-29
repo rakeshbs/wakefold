@@ -27,8 +27,6 @@ pub(crate) const PAPER: Settings = settings(0.9, 100., 16.);
 pub(crate) const CONTACT: Settings = settings(0.8, 210., 20.);
 /// Critically damped, so the entrance lands with one crisp stop.
 pub(crate) const ENTRANCE_BODY: Settings = settings(1., 420., 41.);
-/// Light paper flaps: quick and loose, so they lag the body and flutter.
-pub(crate) const FLAP: Settings = settings(0.6, 260., 9.);
 pub(crate) const BLINK_CLOSE: Settings = settings(1., 1800., 76.);
 pub(crate) const BLINK_OPEN: Settings = settings(1., 800., 50.);
 
