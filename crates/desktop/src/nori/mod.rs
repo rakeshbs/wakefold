@@ -19,7 +19,7 @@ use gpui::{
 };
 
 pub(crate) use gestures::Action;
-pub(crate) use motion::{Activity, Expression, Intent};
+pub(crate) use motion::{Activity, Expression, Gaze, Intent};
 pub use rig::Rig;
 pub(crate) use working::Work;
 

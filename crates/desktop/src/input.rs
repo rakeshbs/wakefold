@@ -723,6 +723,21 @@ impl TextInput {
         self.focus_handle(cx).focus(window, cx);
     }
 
+    /// Where the caret sits in the composer, for Nori's gaze: x from -1 at
+    /// the left edge to 1 at the right, and y from 0.65 on the first line to
+    /// 1 on the last, since the composer is below Nori.
+    pub fn caret_gaze(&self) -> Option<(f32, f32)> {
+        let layout = self.multiline.as_ref()?.layout.as_ref()?;
+        let caret = layout.position_for_index(self.cursor_offset())?;
+        let bounds = layout.bounds();
+        let line = f32::from(layout.line_height()).max(1.);
+        let width = f32::from(bounds.size.width).max(1.);
+        let x = (f32::from(caret.x - bounds.left()) / width).clamp(0., 1.);
+        let height = (f32::from(bounds.size.height) - line).max(line);
+        let y = (f32::from(caret.y - bounds.top()) / height).clamp(0., 1.);
+        Some((x * 2. - 1., 0.65 + y * 0.35))
+    }
+
     pub fn text(&self) -> &str {
         self.content.as_ref()
     }

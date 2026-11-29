@@ -376,6 +376,26 @@ impl Servers {
             Update::Attention(e) => self.status = Status::Attention(e),
         }
     }
+    /// While the person types to start a chat, Nori pays attention and its
+    /// eyes follow the caret across the composer.
+    fn follow_composer(&mut self, window: &Window, cx: &mut Context<Self>) {
+        use crate::nori::{Gaze, Intent};
+        let intent = self
+            .current_draft()
+            .filter(|_| self.conversation.transcript.turns.is_empty())
+            .map(|d| d.input.read(cx))
+            .filter(|input| input.focus_handle(cx).is_focused(window))
+            .map_or_else(Intent::default, |input| {
+                let (x, y) = input.caret_gaze().unwrap_or((0., 1.));
+                Intent {
+                    attentive: true,
+                    looking_at: Gaze { x, y },
+                    ..Intent::default()
+                }
+            });
+        self.character
+            .update(cx, |nori, cx| nori.set_intent(intent, cx));
+    }
     /// Keep Nori living through the open chat's latest run, and let it
     /// react to what just changed. Opening a chat sets its mood without a
     /// reaction, since nothing new happened.
@@ -1042,6 +1062,7 @@ impl Render for Servers {
                 ),
             )
             .child(buttons);
+        self.follow_composer(window, cx);
         let main = column()
             .flex_1()
             .h_full()

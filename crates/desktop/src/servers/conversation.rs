@@ -1223,6 +1223,40 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn nori_reads_along_as_the_person_types_a_first_message(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let path = dir.path().join("settings.json");
+            let mut server = Servers::with_settings(Runtime::new().unwrap(), Some(path), cx);
+            server.load = None;
+            server.chat = Some(Uuid::new_v4());
+            server.apply(snapshot(vec![]), cx);
+            server
+        });
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        cx.run_until_parked();
+        let gaze = |cx: &mut VisualTestContext| {
+            cx.update(|_, app| {
+                let intent = view.read(app).character.read(app).intent().clone();
+                (intent.attentive, intent.looking_at.x)
+            })
+        };
+        assert_eq!(gaze(cx), (false, 0.));
+        let composer = cx.debug_bounds("composer").unwrap();
+        cx.simulate_click(composer.center(), Default::default());
+        cx.run_until_parked();
+        let (attentive, start) = gaze(cx);
+        assert!(attentive);
+        cx.simulate_input("Plan a three day trip to Kyoto in spring");
+        cx.run_until_parked();
+        let (_, end) = gaze(cx);
+        assert!(
+            end > start + 0.2,
+            "the eyes follow the caret: {start} -> {end}"
+        );
+    }
+
     #[test]
     fn only_content_that_arrives_after_opening_pops_in() {
         let mut conversation = Conversation::default();
