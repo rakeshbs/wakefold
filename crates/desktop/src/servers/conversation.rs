@@ -21,6 +21,9 @@ pub(super) struct Conversation {
     loaded: bool,
     pub(super) transcript: super::transcript::Transcript,
 }
+/// Turns and the composer share a readable line length on wide windows.
+const CHAT_WIDTH: f32 = 760.;
+
 pub(super) fn follow_if_near_bottom(scroll: &gpui::ScrollHandle) {
     if scroll.max_offset().y + scroll.offset().y < px(100.) {
         scroll.scroll_to_bottom();
@@ -734,7 +737,7 @@ impl Servers {
                                 .id(("turn", root.run_id as u64))
                                 .w_full()
                                 .min_w_0()
-                                .max_w(px(1120.))
+                                .max_w(px(CHAT_WIDTH))
                                 .child(server.turn(
                                     root,
                                     &children,
@@ -791,7 +794,7 @@ impl Servers {
             } else {
                 ""
             };
-            let mut footer = column().w_full().max_w(px(1120.)).min_w_0().gap_1();
+            let mut footer = column().w_full().max_w(px(CHAT_WIDTH)).min_w_0().gap_1();
             if let Some(error) = self.config_error.as_ref().or(draft.error.as_ref()) {
                 footer = footer.child(label(error.clone(), text::SMALL, colors.warning));
             }
