@@ -206,6 +206,7 @@ impl Servers {
         self.events.clear();
         self.approvals.clear();
         self.chat = self.profiles.locations.get(&profile.url).map(|l| l.chat_id);
+        self.welcomed = None;
         self.run = None;
         self.busy_seen = None;
         self.conversation.reset_view();
@@ -340,6 +341,12 @@ impl Servers {
                 if reconnected && self.mcp.as_ref().is_some_and(|m| m.editor.is_none()) {
                     self.reload_mcp(cx);
                 }
+                if self.chat.is_none() {
+                    // Reserve a local draft. The daemon creates the chat on its first send.
+                    self.chat = Some(Uuid::new_v4());
+                    self.remember_chat(None);
+                    self.watch(cx);
+                }
                 self.sync_conversation(cx);
                 self.react(published, cx);
             }
@@ -388,8 +395,18 @@ impl Servers {
     }
     /// While the person types to start a chat, Nori pays attention and its
     /// eyes follow the caret across the composer.
-    fn follow_composer(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn follow_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::nori::{Gaze, Intent};
+        let loaded = self.conversation.is_loaded();
+        let empty = self.conversation.transcript.turns.is_empty();
+        if loaded
+            && empty
+            && self.welcomed != self.chat
+            && self.dock.active.is_none()
+            && let Some(draft) = self.current_draft()
+        {
+            window.focus(&draft.input.focus_handle(cx), cx);
+        }
         let intent = self
             .current_draft()
             .filter(|_| self.conversation.transcript.turns.is_empty())
@@ -406,9 +423,7 @@ impl Servers {
         // Each empty chat opens with Nori peeking in to greet the person.
         let welcome = self
             .chat
-            .filter(|_| {
-                self.conversation.is_loaded() && self.conversation.transcript.turns.is_empty()
-            })
+            .filter(|_| loaded && empty)
             .map(|chat| format!("welcome-{chat}"));
         self.character.update(cx, |nori, cx| {
             nori.set_intent(intent, cx);
@@ -418,8 +433,6 @@ impl Servers {
         });
         // When the first turn of a welcomed chat appears, Nori hops from the
         // welcome into that turn, as the reply's own avatar.
-        let loaded = self.conversation.is_loaded();
-        let empty = self.conversation.transcript.turns.is_empty();
         if loaded && empty && self.chat.is_some() {
             self.welcomed = self.chat;
         } else if loaded && !empty && self.welcomed.is_some() {
@@ -521,6 +534,7 @@ impl Servers {
             self.artifacts = Default::default();
             self.dock.clear();
             self.chat = Some(id);
+            self.welcomed = None;
             self.run = None;
             self.runs.clear();
             self.events.clear();
@@ -1015,8 +1029,7 @@ impl Servers {
             body = body.child(label(error.clone(), text::UI, colors.warning));
         }
         let message = match self.status {
-            Status::Connected if self.chats.is_empty() => "Start a new chat",
-            Status::Connected => "Choose a saved chat or start a new one",
+            Status::Connected => self.status.label(),
             Status::Connecting => "Connecting to the daemon…",
             Status::Reconnecting(_) => "Waiting for the daemon",
             Status::Attention(_) => "Check your server connection",
@@ -1150,7 +1163,9 @@ impl Render for Servers {
                 ),
             )
             .child(buttons);
-        self.follow_composer(window, cx);
+        if chat_visible {
+            self.follow_composer(window, cx);
+        }
         let main = column()
             .flex_1()
             .h_full()

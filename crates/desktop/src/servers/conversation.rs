@@ -949,183 +949,191 @@ impl Servers {
             .min_h_0()
             .min_w_0();
         let transcript = &self.conversation.transcript;
-        let feed = if transcript.turns.is_empty() {
+        let composer = self.composer(cx);
+        if transcript.turns.is_empty() {
             use gpui::component::scroll::ScrollableElement;
-            viewport
-                .overflow_y_scrollbar()
-                .items_center()
-                .justify_center()
-                .gap(px(30.))
-                .child(self.character.clone())
-                .child(heading(
-                    colors,
-                    if self.conversation.loaded {
-                        "What would you like to work on?"
-                    } else {
-                        "Opening chat…"
-                    },
-                    text::DISPLAY,
-                ))
-                .into_any_element()
-        } else {
-            transcript.apply_follow();
-            let view = cx.entity().downgrade();
-            let list = gpui::list(transcript.list.clone(), move |index, _, app| {
-                view.update(app, |server, cx| {
-                    let rows = &server.conversation.transcript.turns;
-                    let row = &rows[index];
-                    let root = &server.runs[row.root];
-                    let children: Vec<_> = row.children.iter().map(|i| &server.runs[*i]).collect();
+            return column().flex_1().min_h_0().min_w_0().child(
+                viewport.overflow_y_scrollbar().child(
                     column()
+                        .my_auto()
                         .w_full()
-                        .px(px(space::XL))
+                        .flex_none()
                         .items_center()
-                        .when(index == 0, |e| e.pt(px(space::XL)))
-                        .pb(px(if index + 1 == rows.len() {
-                            space::XL
-                        } else {
-                            space::XXL
-                        }))
-                        .child(
-                            column()
-                                .id(("turn", root.run_id as u64))
-                                .w_full()
-                                .min_w_0()
-                                .max_w(px(CHAT_WIDTH))
-                                .child(server.turn(
-                                    root,
-                                    &children,
-                                    rows.last().map(|row| server.runs[row.root].run_id),
-                                    cx,
-                                )),
-                        )
-                        .into_any_element()
-                })
-                .unwrap_or_else(|_| div().into_any_element())
+                        .py(px(space::LG))
+                        .gap(px(space::LG))
+                        .child(self.character.clone())
+                        .child(heading(
+                            colors,
+                            if self.conversation.loaded {
+                                "What would you like to work on?"
+                            } else {
+                                "Opening chat…"
+                            },
+                            text::DISPLAY,
+                        ))
+                        .children(composer),
+                ),
+            );
+        }
+
+        transcript.apply_follow();
+        let view = cx.entity().downgrade();
+        let list = gpui::list(transcript.list.clone(), move |index, _, app| {
+            view.update(app, |server, cx| {
+                let rows = &server.conversation.transcript.turns;
+                let row = &rows[index];
+                let root = &server.runs[row.root];
+                let children: Vec<_> = row.children.iter().map(|i| &server.runs[*i]).collect();
+                column()
+                    .w_full()
+                    .px(px(space::XL))
+                    .items_center()
+                    .when(index == 0, |e| e.pt(px(space::XL)))
+                    .pb(px(if index + 1 == rows.len() {
+                        space::XL
+                    } else {
+                        space::XXL
+                    }))
+                    .child(
+                        column()
+                            .id(("turn", root.run_id as u64))
+                            .w_full()
+                            .min_w_0()
+                            .max_w(px(CHAT_WIDTH))
+                            .child(server.turn(
+                                root,
+                                &children,
+                                rows.last().map(|row| server.runs[row.root].run_id),
+                                cx,
+                            )),
+                    )
+                    .into_any_element()
             })
-            .size_full();
-            let state = transcript.list.clone();
-            // Reflow wrapped turns when pane width changes so the scrollbar stays accurate.
-            let measure_width = gpui::canvas(
-                move |bounds, _, _| {
-                    if state.viewport_bounds().size.width != bounds.size.width {
-                        state.clone().measure_all();
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0();
-            scroll_pane(
-                "chat-scrollbar",
-                viewport
-                    .relative()
-                    .overflow_hidden()
-                    .child(measure_width)
-                    .child(list),
-                &transcript.list,
-            )
-            .into_any_element()
-        };
-        let mut main = column()
+            .unwrap_or_else(|_| div().into_any_element())
+        })
+        .size_full();
+        let state = transcript.list.clone();
+        // Reflow wrapped turns when pane width changes so the scrollbar stays accurate.
+        let measure_width = gpui::canvas(
+            move |bounds, _, _| {
+                if state.viewport_bounds().size.width != bounds.size.width {
+                    state.clone().measure_all();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        let feed = scroll_pane(
+            "chat-scrollbar",
+            viewport
+                .relative()
+                .overflow_hidden()
+                .child(measure_width)
+                .child(list),
+            &transcript.list,
+        );
+        column()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .overflow_hidden()
-            .child(feed);
-        if let Some(draft) = self.current_draft() {
-            let status = if draft.sending {
-                "Sending…"
-            } else if self.busy() {
-                "Run in progress"
-            } else if !self.conversation.loaded {
-                "Loading chat…"
-            } else if self
-                .chat
-                .is_some_and(|chat| self.pending_request(&self.active.url, chat).is_some())
-            {
-                "Previous send unconfirmed. Send the same message to retry."
-            } else {
-                ""
-            };
-            let mut footer = column().w_full().max_w(px(CHAT_WIDTH)).min_w_0().gap_1();
-            if let Some(error) = self.config_error.as_ref().or(draft.error.as_ref()) {
-                footer = footer.child(label(error.clone(), text::SMALL, colors.warning));
-            }
-            if let Status::Reconnecting(e) | Status::Attention(e) = &self.status {
-                footer = footer.child(label(e.clone(), text::SMALL, colors.warning));
-            }
-            if !status.is_empty() {
-                footer = footer.child(label(status, text::SMALL, colors.muted));
-            }
-            let mut send = hit("send")
-                .size(px(33.))
-                .justify_center()
-                .bg(rgb(if self.can_send() {
-                    colors.accent
-                } else {
-                    colors.muted
-                }))
-                .child(Icon::Arrow.draw(17., colors.on_accent));
-            if self.can_send() {
-                send = send.on_click(cx.listener(|s, _, _, cx| s.send_prompt(cx)));
-            }
-            main = main.child(
-                column()
-                    .items_center()
-                    .flex_none()
-                    .px(px(space::XL))
-                    .pt(px(space::SM))
-                    .pb(px(space::LG))
-                    .child(
-                        footer.child(
-                            row()
-                                .min_h(px(54.))
-                                .gap_2()
-                                .p_2()
-                                .rounded_xl()
-                                .border_1()
-                                .border_color(rgb(colors.border))
-                                .bg(rgb(colors.surface))
-                                .child(
-                                    div()
-                                        .id("composer")
-                                        .debug_selector(|| "composer".into())
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(draft.input.clone()),
-                                )
-                                .child(crate::motion::glowing(
-                                    icon_button(
-                                        "reference-artifact",
-                                        Icon::Attach,
-                                        "Reference a chat artifact",
-                                        colors,
-                                    )
-                                    .on_click(
-                                        cx.listener(|s, _, _, cx| {
-                                            s.open_panel(Panel::Artifacts, cx)
-                                        }),
-                                    ),
-                                    "reference-artifact",
-                                    2.,
-                                    Glow::clear(colors.tint),
-                                ))
-                                .child(crate::motion::glowing(
-                                    send,
-                                    "send",
-                                    2.,
-                                    if self.can_send() {
-                                        Glow::new(colors.accent, colors.accent_hover)
-                                    } else {
-                                        Glow::new(colors.muted, colors.muted)
-                                    },
-                                )),
-                        ),
-                    ),
-            );
+            .child(feed)
+            .children(composer)
+    }
+
+    fn composer(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let draft = self.current_draft()?;
+        let colors = crate::theme::palette(cx);
+        let status = if draft.sending {
+            "Sending…"
+        } else if self.busy() {
+            "Run in progress"
+        } else if !self.conversation.loaded {
+            "Loading chat…"
+        } else if self
+            .chat
+            .is_some_and(|chat| self.pending_request(&self.active.url, chat).is_some())
+        {
+            "Previous send unconfirmed. Send the same message to retry."
+        } else {
+            ""
+        };
+        let mut footer = column().w_full().max_w(px(CHAT_WIDTH)).min_w_0().gap_1();
+        if let Some(error) = self.config_error.as_ref().or(draft.error.as_ref()) {
+            footer = footer.child(label(error.clone(), text::SMALL, colors.warning));
         }
-        main
+        if let Status::Reconnecting(e) | Status::Attention(e) = &self.status {
+            footer = footer.child(label(e.clone(), text::SMALL, colors.warning));
+        }
+        if !status.is_empty() {
+            footer = footer.child(label(status, text::SMALL, colors.muted));
+        }
+        let mut send = hit("send")
+            .size(px(33.))
+            .justify_center()
+            .bg(rgb(if self.can_send() {
+                colors.accent
+            } else {
+                colors.muted
+            }))
+            .child(Icon::Arrow.draw(17., colors.on_accent));
+        if self.can_send() {
+            send = send.on_click(cx.listener(|s, _, _, cx| s.send_prompt(cx)));
+        }
+        Some(
+            column()
+                .w_full()
+                .items_center()
+                .flex_none()
+                .px(px(space::XL))
+                .pt(px(space::SM))
+                .pb(px(space::LG))
+                .child(
+                    footer.child(
+                        row()
+                            .min_h(px(54.))
+                            .gap_2()
+                            .p_2()
+                            .rounded_xl()
+                            .border_1()
+                            .border_color(rgb(colors.border))
+                            .bg(rgb(colors.surface))
+                            .child(
+                                div()
+                                    .id("composer")
+                                    .debug_selector(|| "composer".into())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(draft.input.clone()),
+                            )
+                            .child(crate::motion::glowing(
+                                icon_button(
+                                    "reference-artifact",
+                                    Icon::Attach,
+                                    "Reference a chat artifact",
+                                    colors,
+                                )
+                                .on_click(
+                                    cx.listener(|s, _, _, cx| s.open_panel(Panel::Artifacts, cx)),
+                                ),
+                                "reference-artifact",
+                                2.,
+                                Glow::clear(colors.tint),
+                            ))
+                            .child(crate::motion::glowing(
+                                send,
+                                "send",
+                                2.,
+                                if self.can_send() {
+                                    Glow::new(colors.accent, colors.accent_hover)
+                                } else {
+                                    Glow::new(colors.muted, colors.muted)
+                                },
+                            )),
+                    ),
+                ),
+        )
     }
 }
 
@@ -1411,7 +1419,6 @@ mod tests {
             let path = dir.path().join("settings.json");
             let mut server = Servers::with_settings(Runtime::new().unwrap(), Some(path), cx);
             server.load = None;
-            server.chat = Some(Uuid::new_v4());
             server.apply(snapshot(vec![]), cx);
             server
         });
@@ -1423,10 +1430,7 @@ mod tests {
                 (intent.attentive, intent.looking_at.x)
             })
         };
-        assert_eq!(gaze(cx), (false, 0.));
-        let composer = cx.debug_bounds("composer").unwrap();
-        cx.simulate_click(composer.center(), Default::default());
-        cx.run_until_parked();
+        // The first snapshot opens a draft with focus, even before a sidebar click.
         let (attentive, start) = gaze(cx);
         assert!(attentive);
         cx.simulate_input("Plan a three day trip to Kyoto in spring");

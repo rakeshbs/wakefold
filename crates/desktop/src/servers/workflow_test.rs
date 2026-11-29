@@ -73,7 +73,7 @@ fn reopen_chat_and_restart_daemon() -> Result<()> {
     fs::write(d.join("token"), TOKEN)?;
     let mut settings = json!({"state_directory":"state","bind":"127.0.0.1:0",
         "remote":{"certificate_chain":"leaf.pem","private_key":"server.key","token_file":"token"},
-        "defaults":{"model":"scripted-workflow-provider","max_model_turns":15,"token_budget":1000,
+        "chat_titles":false,"defaults":{"model":"scripted-workflow-provider","max_model_turns":15,"token_budget":1000,
                     "tool_grants":{"orders.review":"require_approval"}}});
     fs::write(d.join("daemon.json"), serde_json::to_vec(&settings)?)?;
     let mut first_daemon = daemon_for(d, "tests::http_workflow_survives_daemon_restart")?;
@@ -198,7 +198,11 @@ fn chat_window(cx: &mut TestAppContext) {
         matches!(s.status, Status::Connected)
     });
     if phase == "start" {
-        send_in_new_chat(&v, cx, FIRST);
+        let welcome = cx.debug_bounds("composer").unwrap();
+        cx.update(|_, app| assert!(v.read(app).chats.is_empty()));
+        cx.simulate_input(FIRST);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("enter");
         wait(&v, cx, "two delegated children and an approval", |s| {
             s.runs.len() == 3
                 && s.approvals.len() == 1
@@ -206,8 +210,21 @@ fn chat_window(cx: &mut TestAppContext) {
                     .iter()
                     .any(|r| r.outcome.as_deref() == Some("350 cents"))
         });
-        let child = cx.update(|_, app| {
-            v.read(app)
+        let footer = cx.debug_bounds("composer").unwrap();
+        assert!(footer.top() > welcome.bottom());
+        assert!(footer.top() >= cx.debug_bounds("conversation").unwrap().bottom());
+        let child = cx.update(|window, app| {
+            let server = v.read(app);
+            assert_eq!(server.chats.len(), 1);
+            assert!(
+                server
+                    .current_draft()
+                    .unwrap()
+                    .input
+                    .focus_handle(app)
+                    .is_focused(window)
+            );
+            server
                 .runs
                 .iter()
                 .find(|r| r.task == "Read the price.")
@@ -337,6 +354,8 @@ fn connected_window<'a>(
     profiles.remember(profile.clone());
     profiles.save(&d.join("servers.json")).unwrap();
     cx.update(|app| {
+        // These artifact workflows click the pane as soon as it opens.
+        app.set_reduce_motion(true);
         crate::input::bind(app);
         app.bind_keys([KeyBinding::new(
             "enter",
@@ -370,7 +389,7 @@ fn manage_mcp_and_download_revisions(cx: &mut TestAppContext) {
     .unwrap();
     let config = json!({"state_directory":"state","allow_mcp_configuration":true,"bind":"127.0.0.1:0",
         "remote":{"certificate_chain":"leaf.pem","private_key":"server.key","token_file":"token"},
-        "defaults":{"model":"scripted","max_model_turns":20,"token_budget":300}});
+        "chat_titles":false,"defaults":{"model":"scripted","max_model_turns":20,"token_budget":300}});
     fs::write(d.join("daemon.json"), config.to_string()).unwrap();
     let fixture = "tests::artifacts::artifact_publication_survives_daemon_crash";
     let mut process = daemon_for(d, fixture).unwrap();
@@ -561,7 +580,7 @@ fn read_and_revise_a_pdf_after_restart(cx: &mut TestAppContext) {
     fs::write(d.join("token"), TOKEN).unwrap();
     let mut config = json!({"state_directory":"state","bind":"127.0.0.1:0",
         "remote":{"certificate_chain":"leaf.pem","private_key":"server.key","token_file":"token"},
-        "defaults":{"model":"report-test","max_model_turns":8,"token_budget":100}});
+        "chat_titles":false,"defaults":{"model":"report-test","max_model_turns":8,"token_budget":100}});
     let settings = d.join("daemon.json");
     fs::write(&settings, config.to_string()).unwrap();
     let fixture = "tests::pdf::published_reports_survive_restart_and_targeted_edits";

@@ -126,7 +126,7 @@ async fn scenario() -> Result<()> {
             "state_directory":"state","bind":"127.0.0.1:0",
             "remote":{"certificate_chain":"leaf.pem","private_key":"server.key","token_file":"token"},
             "skills":{"notices":{"description":"Wait for a notice","tools":[{"kind":"timer_wait"},{"kind":"wait_for_message"}]}},
-            "defaults":{"model":"scripted-workflow-provider","max_model_turns":6,"token_budget":30,"tool_grants":{"notices.wait":"require_approval"}}
+            "chat_titles":false,"defaults":{"model":"scripted-workflow-provider","max_model_turns":6,"token_budget":30,"tool_grants":{"notices.wait":"require_approval"}}
         }))?,
     )?;
     let executable =

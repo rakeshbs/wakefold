@@ -510,28 +510,6 @@ impl Desktop {
             .track_scroll(&chat.scroll)
             .items_center()
             .px(px(pad));
-        if chat.turns.is_empty() {
-            feed = feed.justify_center().child(
-                column()
-                    .items_center()
-                    .gap_2()
-                    .child(self.welcome.clone())
-                    .child(heading(colors, "What would you like to work on?", 25.)),
-            );
-        } else {
-            let latest = chat.turns.iter().rposition(|t| t.reply.is_some());
-            let mut turns = column()
-                .w_full()
-                .max_w(px(758.))
-                .pt_6()
-                .pb_5()
-                .gap_6()
-                .flex_none();
-            for t in 0..chat.turns.len() {
-                turns = turns.child(self.turn(t, latest, compact, cx));
-            }
-            feed = feed.child(turns);
-        }
         let composer = row()
             .gap_2()
             .w_full()
@@ -564,6 +542,7 @@ impl Desktop {
             "Ready"
         };
         let footer = column()
+            .w_full()
             .px(px(pad))
             .pt_2()
             .pb_4()
@@ -592,12 +571,34 @@ impl Desktop {
                             .child(label("Return to send", text::CAPTION, colors.secondary)),
                     ),
             );
-        column()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(header)
-            .child(scroll_pane("preview-chat-scrollbar", feed, &chat.scroll))
+        let main = column().flex_1().min_w_0().h_full().child(header);
+        if chat.turns.is_empty() {
+            feed = feed.child(
+                column()
+                    .my_auto()
+                    .w_full()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .child(self.welcome.clone())
+                    .child(heading(colors, "What would you like to work on?", 25.))
+                    .child(footer),
+            );
+            return main.child(scroll_pane("preview-chat-scrollbar", feed, &chat.scroll));
+        }
+        let latest = chat.turns.iter().rposition(|t| t.reply.is_some());
+        let mut turns = column()
+            .w_full()
+            .max_w(px(758.))
+            .pt_6()
+            .pb_5()
+            .gap_6()
+            .flex_none();
+        for t in 0..chat.turns.len() {
+            turns = turns.child(self.turn(t, latest, compact, cx));
+        }
+        feed = feed.child(turns);
+        main.child(scroll_pane("preview-chat-scrollbar", feed, &chat.scroll))
             .child(footer)
     }
     fn library(&self, cx: &mut Context<Self>) -> Div {
