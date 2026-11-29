@@ -343,6 +343,9 @@ impl Servers {
                 self.sync_conversation(cx);
                 self.react(published, cx);
             }
+            Update::ChatDeleted(chat) => {
+                self.remove_deleted_chat(&self.active.url.clone(), chat, cx)
+            }
             Update::Event(e) => {
                 // An explicit refresh can replay events already drawn for this run.
                 if self.run != Some(e.run_id)
@@ -367,9 +370,7 @@ impl Servers {
                                 "failed"
                             }
                             .into();
-                            if !run.reply_deleted {
-                                run.outcome = e.event.data.as_str().map(str::to_owned);
-                            }
+                            run.outcome = e.event.data.as_str().map(str::to_owned);
                         }
                     }
                     let root_id = run.spawned_by_run_id.unwrap_or(run.run_id);
@@ -811,21 +812,16 @@ impl Servers {
             .overflow_y_scrollbar();
         for c in &self.chats {
             let id = c.chat_id;
-            chats = chats.child(crate::motion::glowing(
+            let title = c.title.as_deref().unwrap_or("Empty chat");
+            let mut entry = row().flex_none().child(crate::motion::glowing_fill(
                 hit(format!("chat-{id}"))
-                    .flex_none()
+                    .flex_1()
+                    .min_w_0()
                     .h(px(height::ROW))
                     .gap(px(space::ICON_GAP))
                     .px(px(ROW_INSET))
                     .child(Icon::Chat.draw(16., colors.muted))
-                    .child(
-                        label(
-                            c.title.as_deref().unwrap_or("Empty chat").to_owned(),
-                            text::UI,
-                            colors.text,
-                        )
-                        .truncate(),
-                    )
+                    .child(label(title.to_owned(), text::UI, colors.text).truncate())
                     .on_click(cx.listener(move |s, _, _, cx| s.select_chat(id, cx))),
                 format!("chat-{id}"),
                 1.,
@@ -838,6 +834,18 @@ impl Servers {
                     colors.tint,
                 ),
             ));
+            if self.can_delete_chat(id) {
+                let button = format!("delete-chat-{id}");
+                entry = entry.child(
+                    icon_button(button.clone(), Icon::Trash, "Delete conversation", colors)
+                        .size(px(height::ROW))
+                        .debug_selector(move || button)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.confirm_chat_deletion(id, w, cx);
+                        })),
+                );
+            }
+            chats = chats.child(entry);
         }
         side.child(chats).child(
             column()

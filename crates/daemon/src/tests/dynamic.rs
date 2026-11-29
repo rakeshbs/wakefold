@@ -190,6 +190,15 @@ async fn parent_and_children_resume_after_restart() {
         .as_i64()
         .unwrap();
     let tree = wait_for_tree(&client, address, chat, "wait_started").await;
+    assert_eq!(
+        client
+            .delete(format!("http://{address}/chats/{chat}"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
     assert!(
         tree.iter()
             .all(|r| r["status"] == "waiting" && r.get("outcome") == Some(&Value::Null))
@@ -203,7 +212,7 @@ async fn parent_and_children_resume_after_restart() {
     drop(process);
     config["defaults"]["model"] = json!("updated");
     std::fs::write(&path, config.to_string()).unwrap();
-    let (_process, address) = launch(&path, TEST).await;
+    let (process, address) = launch(&path, TEST).await;
     assert_eq!(
         wait_for_tree(&client, address, chat, "wait_started").await,
         tree
@@ -279,6 +288,52 @@ async fn parent_and_children_resume_after_restart() {
             .collect();
         assert_eq!(receipts, [&outcome["received_event_sequence"]]);
     }
+    assert_eq!(
+        client
+            .delete(format!("http://{address}/chats/{chat}"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    drop(process);
+    let (_process, address) = launch(&path, TEST).await;
+    for (resource, status) in [
+        ("runs", StatusCode::GONE),
+        ("history", StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(
+            client
+                .get(format!("http://{address}/chats/{chat}/{resource}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            status
+        );
+    }
+    let chats: Vec<Value> = client
+        .get(format!("http://{address}/chats"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(chats.is_empty());
+    assert_eq!(
+        client
+            .post(format!("http://{address}/runs"))
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::GONE
+    );
 }
 
 async fn wait_for_tree(

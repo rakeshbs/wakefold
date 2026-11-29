@@ -152,7 +152,7 @@ fn interrupted_batch_rolls_back_all_its_entries() {
 }
 
 #[test]
-fn fresh_schema_has_six_tables_and_reopens_reserved_workspaces() {
+fn fresh_schema_reopens_reserved_workspaces() {
     let state = tempfile::tempdir().unwrap();
     let run = WorkspaceStore::open(state.path())
         .unwrap()
@@ -176,6 +176,7 @@ fn fresh_schema_has_six_tables_and_reopens_reserved_workspaces() {
             "agent_sessions",
             "artifact_revisions",
             "artifacts",
+            "deleted_chats",
             "mailbox_messages",
             "run_events"
         ]
@@ -230,6 +231,7 @@ fn written_chat_titles_replace_the_first_request_and_survive_a_v2_upgrade() {
     drop(store);
     // A chat root in a database written before titles existed.
     let db = rusqlite::Connection::open(state.path().join("wakefold.sqlite3")).unwrap();
+    restore_schema_before_conversation_deletion(&db);
     db.execute_batch(
         "UPDATE agent_sessions SET is_chat_root=1;
          ALTER TABLE agent_sessions DROP COLUMN title;
@@ -263,8 +265,19 @@ fn written_chat_titles_replace_the_first_request_and_survive_a_v2_upgrade() {
     assert!(store.untitled_chats(limit).unwrap().is_empty());
 }
 
+fn restore_schema_before_conversation_deletion(db: &rusqlite::Connection) {
+    db.execute_batch(
+        "DROP TRIGGER run_events_no_delete;
+         DROP TABLE deleted_chats;
+         CREATE TRIGGER run_events_no_delete BEFORE DELETE ON run_events
+             BEGIN SELECT RAISE(ABORT, 'run events are append-only'); END;
+         PRAGMA user_version = 4",
+    )
+    .unwrap();
+}
+
 #[test]
-fn deleting_the_first_prompt_updates_the_fallback_title_after_a_v3_upgrade() {
+fn deleting_a_saved_chat_retires_its_identity_after_a_v4_upgrade() {
     let state = tempfile::tempdir().unwrap();
     let mut store = WorkspaceStore::open(state.path()).unwrap();
     let settings = serde_json::from_value(json!({
@@ -273,7 +286,8 @@ fn deleting_the_first_prompt_updates_the_fallback_title_after_a_v3_upgrade() {
         "token_budget": 100
     }))
     .unwrap();
-    let (_, first) = store
+    let other = store.create_chat().unwrap();
+    let (agent, run) = store
         .queue_chat_turn(CHAT, "first", "First request", &settings, None)
         .unwrap();
     store
@@ -281,37 +295,50 @@ fn deleting_the_first_prompt_updates_the_fallback_title_after_a_v3_upgrade() {
         .unwrap()
         .append(2, &[RunEvent::RunFinished("First reply".into())])
         .unwrap();
-    store
-        .queue_chat_turn(CHAT, "second", "Second request", &settings, None)
-        .unwrap();
+    let folder = state.path().join("workspaces").join(CHAT.to_string());
+    std::fs::write(folder.join("note"), "keep this file").unwrap();
     drop(store);
 
     let db = rusqlite::Connection::open(state.path().join("wakefold.sqlite3")).unwrap();
-    db.execute_batch(
-        "ALTER TABLE agent_runs DROP COLUMN prompt_deleted;
-         ALTER TABLE agent_runs DROP COLUMN reply_deleted;
-         PRAGMA user_version = 3",
+    restore_schema_before_conversation_deletion(&db);
+    db.execute(
+        "UPDATE agent_runs SET prompt_deleted=1 WHERE run_id=?1",
+        [run],
     )
     .unwrap();
     drop(db);
 
-    let store = WorkspaceStore::open(state.path()).unwrap();
+    let mut store = WorkspaceStore::open(state.path()).unwrap();
+    assert_eq!(store.chat_runs(CHAT).unwrap()[0]["prompt_deleted"], true);
+    store.delete_chat(CHAT).unwrap();
+    drop(store);
+
+    let mut store = WorkspaceStore::open(state.path()).unwrap();
+    store.delete_chat(CHAT).unwrap();
     let limit = std::num::NonZeroUsize::MIN;
+    assert_eq!(store.saved_chats(None, limit).unwrap()[0].chat_id, other);
+    assert!(store.chat_history(CHAT, 0, limit).unwrap().is_none());
+    assert!(store.run_event_page(run, 0, limit).unwrap().is_none());
+    assert!(matches!(
+        store.open_journal(CHAT, "first"),
+        Err(wakefold::WorkspaceError::ChatDeleted)
+    ));
+    assert!(matches!(
+        store.queue_chat_turn(CHAT, "first", "First request", &settings, None),
+        Err(wakefold::QueueRunError::Deleted)
+    ));
+    let (next, _) = store
+        .queue_chat_turn(
+            store.create_chat().unwrap(),
+            "first",
+            "New request",
+            &settings,
+            None,
+        )
+        .unwrap();
+    assert!(next > agent);
     assert_eq!(
-        store.saved_chats(None, limit).unwrap()[0].title.as_deref(),
-        Some("First request")
-    );
-    assert!(
-        store
-            .delete_chat_message(CHAT, first, wakefold::ChatMessage::Prompt)
-            .unwrap()
-    );
-    assert_eq!(
-        store.saved_chats(None, limit).unwrap()[0].title.as_deref(),
-        Some("Second request")
-    );
-    assert_eq!(
-        store.untitled_chats(limit).unwrap()[0].request,
-        "Second request"
+        std::fs::read_to_string(folder.join("note")).unwrap(),
+        "keep this file"
     );
 }

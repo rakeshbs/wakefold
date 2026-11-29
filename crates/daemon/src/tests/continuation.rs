@@ -171,35 +171,12 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
         );
         let earlier = history(&client, address, chat).await;
 
-        let other_chat = wakefold::ChatId::new_v4();
-        assert_eq!(
-            delete_message(&client, address, other_chat, first_id, "prompt").await,
-            StatusCode::NOT_FOUND
-        );
-        assert_eq!(
-            delete_message(&client, address, chat, first_id, "prompt").await,
-            StatusCode::NO_CONTENT
-        );
-        let first_run = &runs(&client, address, chat).await[0];
-        assert_eq!(first_run["task"], "");
-        assert_eq!(first_run["prompt_deleted"], true);
-        assert_eq!(first_run["outcome"], FIRST_ANSWER);
-        assert_eq!(
-            delete_message(&client, address, chat, first_id, "reply").await,
-            StatusCode::NO_CONTENT
-        );
-        assert_eq!(submit(&client, address, &first).await, started);
-
         let second = json!({"chat_id":chat,"run_key":"edit","prompt":SECOND});
         let continued = submit(&client, address, &second).await;
         assert_eq!(continued["agent_id"], started["agent_id"]);
         let second_id = continued["run_id"].as_i64().unwrap();
         assert_ne!(first_id, second_id);
         let waiting = until_event(address, second_id, "wait_started").await;
-        assert_eq!(
-            delete_message(&client, address, chat, second_id, "reply").await,
-            StatusCode::NOT_FOUND
-        );
         let busy = client
             .post(format!("http://{address}/runs"))
             .json(&json!({
@@ -213,17 +190,6 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
         drop(daemon);
 
         let (_daemon, address) = launch(&config, TEST).await;
-        let current = runs(&client, address, chat).await;
-        assert_eq!(current[0]["task"], "");
-        assert_eq!(current[0]["prompt_deleted"], true);
-        assert_eq!(current[0]["outcome"], Value::Null);
-        assert_eq!(current[0]["reply_deleted"], true);
-        assert_eq!(current[1]["task"], SECOND);
-        assert_eq!(current[1]["reply_deleted"], false);
-        assert_eq!(
-            delete_message(&client, address, chat, first_id, "reply").await,
-            StatusCode::NO_CONTENT
-        );
         assert_eq!(submit(&client, address, &second).await, continued);
         assert_eq!(
             until_event(address, second_id, "wait_started").await,
@@ -291,36 +257,6 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
     })
     .await
     .expect("both turns finish across the restart");
-}
-
-async fn delete_message(
-    client: &Client,
-    address: SocketAddr,
-    chat: wakefold::ChatId,
-    run: i64,
-    message: &str,
-) -> StatusCode {
-    client
-        .delete(format!(
-            "http://{address}/chats/{chat}/runs/{run}/messages/{message}"
-        ))
-        .send()
-        .await
-        .unwrap()
-        .status()
-}
-
-async fn runs(client: &Client, address: SocketAddr, chat: wakefold::ChatId) -> Vec<Value> {
-    client
-        .get(format!("http://{address}/chats/{chat}/runs"))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
 }
 
 async fn submit(client: &Client, address: SocketAddr, request: &Value) -> Value {

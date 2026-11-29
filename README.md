@@ -75,9 +75,9 @@ Drag the divider to resize the panel. Each tab keeps its scroll position,
 and the message box stays available. The chat follows new replies while you
 are near the bottom and lets you scroll back to read earlier turns.
 
-Use the trash button beside your message or Nori’s reply to remove it from the
-chat. Wakefold keeps the message in the run journal. The agent may still use it
-as context.
+Use the trash button beside a saved chat in the sidebar to delete the whole
+conversation and its saved history. The daemon requires its runs to finish
+before deletion. Workspace files and downloads stay on disk.
 
 PDF revisions open in a scrollable reader beside the conversation. Zoom or jump to
 a page in the reader. Select text with the pen, or drag a box with the area tool,
@@ -138,11 +138,10 @@ use it in their first run request. Wakefold stores the chat's working files in
 `workspaces/<chat_id>/agents/<agent_id>/` under the daemon's state directory.
 The same IDs reopen the workspace after a restart.
 
-The runtime uses the [six-table SQLite schema](crates/core/src/workspace/schema.sql).
-It upgrades the previous seven-table schema in place. If a previous chat has
-several independent roots, the newest active root becomes the continuing
-agent. If all roots have finished, the newest root becomes the continuing
-agent. Each earlier root keeps its own journal and workspace.
+The runtime upgrades its [SQLite schema](crates/core/src/workspace/schema.sql)
+in place. If a previous chat has several independent roots, the newest active
+root becomes the continuing agent. If all roots have finished, the newest root
+becomes the continuing agent. Each earlier root keeps its own journal and workspace.
 
 ## Dynamic agents
 
@@ -189,13 +188,14 @@ roots can load the spawning skill. Agents can load `mailbox` and use:
 chats. Pass the last `root_agent_id` as `before` to read the next page.
 
 `GET /chats/{chat_id}/runs` lists the root's requests and child runs.
-`DELETE /chats/{chat_id}/runs/{run_id}/messages/{message}` removes a root run’s
-`prompt` or `reply` from the transcript and returns `204 No Content`. A deleted
-prompt has an empty `task` and `prompt_deleted: true`. A deleted reply has
-`outcome: null` and `reply_deleted: true`.
 `GET /chats/{chat_id}/history?after=<sequence>` reads the root's journal across
 requests. `GET /runs/{run_id}/events` streams events for one request over
 WebSocket. History and run events use the agent's journal sequence numbers.
+
+`DELETE /chats/{chat_id}` removes a saved conversation, its runs, and its
+artifact catalog entries. It returns `204 No Content`, including on retries,
+or `409 Conflict` while a root or child run is unfinished. The deleted chat ID
+returns `410 Gone` when a client requests its runs or tries to send a prompt.
 
 `GET /runs/{run_id}/messages` returns up to 128 incoming messages. Pass the last
 `arrival_order` as `after` for the next page.

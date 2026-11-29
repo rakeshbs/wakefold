@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::io::ReaderStream;
 use wakefold::{
-    ArtifactRevision, CancellationToken, ChatId, ChatMessage, ClientMessageError, PendingWait,
+    ArtifactRevision, CancellationToken, ChatId, ClientMessageError, DeleteChatError, PendingWait,
     QueueRunError, RunEvent, RunEventPage, WakeEvent, WorkspaceStore,
 };
 
@@ -86,10 +86,7 @@ pub(crate) fn router(
         .route("/runs/{run_id}/events", get(events))
         .route("/runs/{run_id}/messages", post(post_message).get(messages))
         .route("/chats/{chat_id}/runs", get(chat_runs))
-        .route(
-            "/chats/{chat_id}/runs/{run_id}/messages/{message}",
-            delete(delete_chat_message),
-        )
+        .route("/chats/{chat_id}", delete(delete_chat))
         .route("/chats/{chat_id}/history", get(chat_history))
         .route("/approvals", get(pending_approvals))
         .route("/approvals/{wait_id}", post(resolve_approval))
@@ -378,6 +375,9 @@ async fn start_run(
                         StatusCode::CONFLICT,
                         "the conversation has an unfinished run",
                     ),
+                    QueueRunError::Deleted => {
+                        ApiError(StatusCode::GONE, "conversation was deleted")
+                    }
                     _ => ApiError::internal(error),
                 })
         })
@@ -393,26 +393,32 @@ async fn chat_runs(
     Path(chat): Path<ChatId>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     state
-        .database(move |s| s.chat_runs(chat).map(Json).map_err(ApiError::internal))
+        .database(move |s| {
+            if s.chat_is_deleted(chat).map_err(ApiError::internal)? {
+                return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
+            }
+            s.chat_runs(chat).map(Json).map_err(ApiError::internal)
+        })
         .await
 }
 
-async fn delete_chat_message(
+async fn delete_chat(
     State(state): State<AppState>,
-    Path((chat, run, message)): Path<(ChatId, i64, ChatMessage)>,
+    Path(chat): Path<ChatId>,
 ) -> Result<StatusCode, ApiError> {
-    let deleted = state
+    state
         .database(move |store| {
-            store
-                .delete_chat_message(chat, run, message)
-                .map_err(ApiError::internal)
+            store.delete_chat(chat).map_err(|error| match error {
+                DeleteChatError::Unknown => ApiError(StatusCode::NOT_FOUND, "unknown conversation"),
+                DeleteChatError::Busy => ApiError(
+                    StatusCode::CONFLICT,
+                    "the conversation has an unfinished run",
+                ),
+                _ => ApiError::internal(error),
+            })
         })
         .await?;
-    if deleted {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError(StatusCode::NOT_FOUND, "unknown chat message"))
-    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn chat_history(

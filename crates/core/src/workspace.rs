@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::ChatId;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// A failure to open workspace metadata or materialize a directory.
 #[derive(Debug, Error)]
@@ -23,6 +23,24 @@ pub enum WorkspaceError {
     /// A workspace directory could not be accessed.
     #[error("workspace filesystem: {0}")]
     Filesystem(#[from] std::io::Error),
+    /// The requested chat was deleted and cannot be reopened.
+    #[error("conversation was deleted")]
+    ChatDeleted,
+}
+
+/// A saved conversation could not be deleted.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum DeleteChatError {
+    /// No conversation exists with this identity.
+    #[error("unknown conversation")]
+    Unknown,
+    /// A root or child agent is still running or waiting.
+    #[error("the conversation has an unfinished run")]
+    Busy,
+    /// SQLite could not complete the deletion.
+    #[error("workspace metadata: {0}")]
+    Database(#[from] rusqlite::Error),
 }
 
 /// Native paths available to trusted host tools for one agent run.
@@ -182,6 +200,65 @@ impl WorkspaceStore {
         Ok(chat_id)
     }
 
+    /// Delete a conversation and its saved history in one transaction.
+    ///
+    /// Repeating a successful deletion succeeds. Workspace files are retained.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown chat, unfinished runs, or a database failure.
+    pub fn delete_chat(&mut self, chat: ChatId) -> Result<(), DeleteChatError> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if chat_deleted(&tx, chat)? {
+            return Ok(());
+        }
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE chat_id=?1 AND is_chat_root=1)",
+            [chat],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(DeleteChatError::Unknown);
+        }
+        let busy: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE chat_id=?1 AND status IN ('runnable','waiting'))",
+            [chat],
+            |row| row.get(0),
+        )?;
+        if busy {
+            return Err(DeleteChatError::Busy);
+        }
+        // Child sessions reference their spawning run, and runs reference sessions.
+        tx.pragma_update(None, "defer_foreign_keys", true)?;
+        tx.execute(
+            "INSERT INTO deleted_chats(chat_id, last_identity)
+             SELECT ?1, MAX((SELECT MAX(agent_id) FROM agent_sessions WHERE chat_id=?1),
+                            (SELECT COALESCE(MAX(run_id), 0) FROM agent_runs WHERE chat_id=?1))",
+            [chat],
+        )?;
+        for sql in [
+            "DELETE FROM artifact_revisions WHERE chat_id=?1",
+            "DELETE FROM artifacts WHERE chat_id=?1",
+            "DELETE FROM mailbox_messages WHERE chat_id=?1",
+            "DELETE FROM run_events WHERE agent_id IN (SELECT agent_id FROM agent_sessions WHERE chat_id=?1)",
+            "DELETE FROM agent_runs WHERE chat_id=?1",
+            "DELETE FROM agent_sessions WHERE chat_id=?1",
+        ] {
+            tx.execute(sql, [chat])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Return whether a conversation was deleted and its identity retired.
+    ///
+    /// # Errors
+    /// Returns an error if the deletion record cannot be read.
+    pub fn chat_is_deleted(&self, chat: ChatId) -> Result<bool, WorkspaceError> {
+        Ok(chat_deleted(&self.connection, chat)?)
+    }
+
     /// Open the journal for a chat and run, creating their metadata on first use.
     ///
     /// # Errors
@@ -232,6 +309,9 @@ impl WorkspaceStore {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if chat_deleted(&tx, chat_id)? {
+            return Err(WorkspaceError::ChatDeleted);
+        }
         let (run_id, agent_id) = if let Some(run) = find_run(&tx, chat_id, run_key)? {
             run
         } else {
@@ -264,6 +344,7 @@ fn initialize_schema(db: &mut Connection, state: &Path) -> Result<(), WorkspaceE
     let version = schema_version(&tx)?;
     match version {
         SCHEMA_VERSION => {}
+        4 => {}
         2 | 3 => {
             if version == 2 {
                 tx.execute_batch("ALTER TABLE agent_sessions ADD COLUMN title TEXT")?;
@@ -289,6 +370,9 @@ fn initialize_schema(db: &mut Connection, state: &Path) -> Result<(), WorkspaceE
             tx.execute_batch(include_str!("workspace/schema.sql"))?
         }
         _ => return Err(WorkspaceError::IncompatibleDatabase(state.to_owned())),
+    }
+    if version != SCHEMA_VERSION {
+        tx.execute_batch(include_str!("workspace/delete_chats.sql"))?;
     }
     let invalid: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
@@ -321,8 +405,17 @@ pub(crate) fn find_run(
 fn next_id(db: &Connection) -> rusqlite::Result<i64> {
     db.query_row(
         "SELECT MAX((SELECT COALESCE(MAX(agent_id),0) FROM agent_sessions),
-                    (SELECT COALESCE(MAX(run_id),0) FROM agent_runs)) + 1",
+                    (SELECT COALESCE(MAX(run_id),0) FROM agent_runs),
+                    (SELECT COALESCE(MAX(last_identity),0) FROM deleted_chats)) + 1",
         [],
+        |row| row.get(0),
+    )
+}
+
+pub(crate) fn chat_deleted(db: &Connection, chat: ChatId) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM deleted_chats WHERE chat_id=?1)",
+        [chat],
         |row| row.get(0),
     )
 }
@@ -351,7 +444,8 @@ pub(crate) fn create_session(
     db.query_row(
         "INSERT INTO agent_sessions(agent_id,chat_id,is_chat_root,parent_agent_id,spawned_by_run_id)
          SELECT MAX((SELECT COALESCE(MAX(agent_id),0) FROM agent_sessions),
-                    (SELECT COALESCE(MAX(run_id),0) FROM agent_runs)) + 1, ?1,?2,?3,?4
+                    (SELECT COALESCE(MAX(run_id),0) FROM agent_runs),
+                    (SELECT COALESCE(MAX(last_identity),0) FROM deleted_chats)) + 1, ?1,?2,?3,?4
          RETURNING agent_id",
         params![chat, is_root, parent.map(|p| p.0), parent.map(|p| p.1)],
         |row| row.get(0),

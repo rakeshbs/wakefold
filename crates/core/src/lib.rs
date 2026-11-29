@@ -5,7 +5,7 @@ mod artifact;
 mod context;
 mod dynamic;
 pub use chrono_tz::Tz as ChatTimeZone;
-pub use dynamic::{AgentSettings, ChatMessage, QueueRunError, SpawnAgent};
+pub use dynamic::{AgentSettings, QueueRunError, SpawnAgent};
 mod journal;
 mod mailbox;
 mod provider;
@@ -58,4 +58,6 @@ pub use uuid::Uuid as ChatId;
 pub use wait::{PendingWait, TimerWait, WaitOn, WakeEvent};
 #[cfg(feature = "derive")]
 pub use wakefold_macros::ToolInput;
-pub use workspace::{RunWorkspace, SavedChat, UntitledChat, WorkspaceError, WorkspaceStore};
+pub use workspace::{
+    DeleteChatError, RunWorkspace, SavedChat, UntitledChat, WorkspaceError, WorkspaceStore,
+};

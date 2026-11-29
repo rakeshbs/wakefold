@@ -446,6 +446,18 @@ async fn artifact_publication_survives_daemon_crash() {
                 expected
             );
         }
+        let deleted = client
+            .delete(format!("http://{address}/chats/{chat_id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        assert!(catalog(&client, address, chat_id).await.is_empty());
+        assert_eq!(
+            download(&client, address, chat_id, artifact_id, 2).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert!(workspace.join(path).is_file());
     })
     .await
     .expect("the artifact workflow must finish");

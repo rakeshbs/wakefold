@@ -45,23 +45,6 @@ pub struct Run {
     pub status: String,
     #[serde(default)]
     pub prompt_deleted: bool,
-    #[serde(default)]
-    pub reply_deleted: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum ChatMessage {
-    Prompt,
-    Reply,
-}
-
-impl ChatMessage {
-    pub(crate) fn path(self) -> &'static str {
-        match self {
-            Self::Prompt => "prompt",
-            Self::Reply => "reply",
-        }
-    }
 }
 impl Run {
     pub fn finished(&self) -> bool {
@@ -107,6 +90,7 @@ pub enum Update {
         approvals: Vec<Approval>,
         artifacts: Vec<ArtifactRevision>,
     },
+    ChatDeleted(Uuid),
     Event(Event),
     Reconnecting(String),
     Attention(String),
@@ -297,13 +281,8 @@ impl Daemon {
         }
         Ok(response)
     }
-    pub(crate) async fn delete_chat_message(
-        &self,
-        chat: Uuid,
-        run: i64,
-        message: ChatMessage,
-    ) -> Result<()> {
-        let path = format!("chats/{chat}/runs/{run}/messages/{}", message.path());
+    pub(crate) async fn delete_chat(&self, chat: Uuid) -> Result<()> {
+        let path = format!("chats/{chat}");
         self.mutate(self.http.delete(self.url.join(&path)?)).await?;
         Ok(())
     }
@@ -398,6 +377,15 @@ impl Daemon {
                 .await;
             let Err(error) = result else { return };
             if updates.is_closed() {
+                return;
+            }
+            if let Some(chat) = chat
+                && error
+                    .downcast_ref::<reqwest::Error>()
+                    .and_then(reqwest::Error::status)
+                    == Some(reqwest::StatusCode::GONE)
+            {
+                let _ = updates.send(Update::ChatDeleted(chat)).await;
                 return;
             }
             if rejected(&error) {

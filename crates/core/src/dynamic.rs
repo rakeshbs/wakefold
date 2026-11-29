@@ -25,6 +25,9 @@ pub enum QueueRunError {
     /// The agent already has an unfinished request.
     #[error("the conversation has an unfinished run")]
     Busy,
+    /// The conversation was deleted and its ID cannot be reused.
+    #[error("the conversation was deleted")]
+    Deleted,
     /// The journal could not save or verify the request.
     #[error(transparent)]
     Journal(#[from] JournalError),
@@ -34,16 +37,6 @@ impl From<rusqlite::Error> for QueueRunError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Journal(error.into())
     }
-}
-
-/// Identifies a visible chat message within a root run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChatMessage {
-    /// The user's request.
-    Prompt,
-    /// The agent's final answer or failure message.
-    Reply,
 }
 
 /// Resolved configuration saved when admitting a root and inherited by its children.
@@ -92,6 +85,9 @@ impl WorkspaceStore {
         time_zone: Option<chrono_tz::Tz>,
     ) -> Result<(i64, i64), QueueRunError> {
         let tx = JournalTransaction::begin(&mut self.connection)?;
+        if crate::workspace::chat_deleted(tx.sql(), chat_id)? {
+            return Err(QueueRunError::Deleted);
+        }
         let existing = crate::workspace::find_run(tx.sql(), chat_id, run_key)?;
         let root = crate::workspace::ensure_root(tx.sql(), chat_id)?;
         if let Some((run, agent)) = existing {
@@ -150,30 +146,6 @@ impl WorkspaceStore {
         stmt.query_map([], |r| r.get::<_, String>(0))?
             .map(|s| Ok(serde_json::from_str(&s?)?))
             .collect()
-    }
-
-    /// Delete a prompt or reply from the chat transcript while retaining its journal events.
-    ///
-    /// Returns `false` when the chat has no such message. Repeated deletes succeed.
-    ///
-    /// # Errors
-    /// Returns a journal error if the transcript could not be updated.
-    pub fn delete_chat_message(
-        &self,
-        chat: ChatId,
-        run: i64,
-        message: ChatMessage,
-    ) -> Result<bool, JournalError> {
-        let prompt = message == ChatMessage::Prompt;
-        Ok(self.connection.execute(
-            "UPDATE agent_runs AS r
-             SET prompt_deleted=prompt_deleted OR ?3, reply_deleted=reply_deleted OR NOT ?3
-             WHERE chat_id=?1 AND run_id=?2 AND status<>'reserved'
-               AND (?3 OR status IN ('completed','failed'))
-               AND EXISTS (SELECT 1 FROM agent_sessions s
-                           WHERE s.agent_id=r.agent_id AND s.parent_agent_id IS NULL)",
-            params![chat, run, prompt],
-        )? != 0)
     }
 
     /// List each run and its visible messages, along with flags for deleted messages.
