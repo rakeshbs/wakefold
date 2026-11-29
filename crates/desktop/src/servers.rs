@@ -25,6 +25,9 @@ use std::{collections::VecDeque, path::PathBuf};
 use tokio::{runtime::Runtime, sync::mpsc};
 use uuid::Uuid;
 
+const SIDEBAR_WIDTH: f32 = 232.;
+const SERVER_ROW_HEIGHT: f32 = 34.;
+
 enum Status {
     Connecting,
     Connected,
@@ -105,7 +108,7 @@ impl Servers {
             .cloned()
             .unwrap_or_else(Profile::local);
         let art = Artwork::load();
-        let portrait = cx.new(|_| Character::new(art.clone(), (54., 46.)));
+        let portrait = cx.new(|_| Character::new(art.clone(), (40., 34.)));
         let character = cx.new(|_| Character::new(art, (180., 140.)));
         let mut view = Self {
             runtime,
@@ -493,7 +496,7 @@ impl Servers {
                 .child(crate::theme::toggle_button(false, cx));
         }
         let mut side = column()
-            .w(px(260.))
+            .w(px(SIDEBAR_WIDTH))
             .flex_none()
             .h_full()
             .p_3()
@@ -504,9 +507,9 @@ impl Servers {
             .child(
                 row()
                     .gap_2()
-                    .h(px(52.))
+                    .h(px(44.))
                     .child(self.character.read(cx).still(40., 34.))
-                    .child(heading(colors, "Wakefold", 21.).flex_1())
+                    .child(heading(colors, "Wakefold", 19.).flex_1())
                     .child(
                         hit("collapse-sidebar")
                             .p_2()
@@ -517,10 +520,29 @@ impl Servers {
                             })),
                     ),
             )
-            .child(label("Servers", 12., colors.muted).mt_3().mb_1());
+            .child(
+                nav(colors, "new-chat", Icon::Plus, "New chat", false)
+                    .border_1()
+                    .border_color(rgb(colors.artifact_border))
+                    .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
+            )
+            .child(
+                row()
+                    .mt_3()
+                    .px_1()
+                    .justify_between()
+                    .child(label("Servers", 12., colors.muted))
+                    .child(
+                        icon_button("add-server", Icon::Plus, "Add server", colors)
+                            .on_click(cx.listener(|s, _, _, cx| s.show_form(cx))),
+                    ),
+            );
+        // Show the actual rows, with scrolling once the list reaches five servers.
+        let visible_servers = (1 + self.profiles.servers.len()).min(5);
         let mut servers = column()
             .id("server-list")
-            .max_h(px(175.))
+            .h(px(visible_servers as f32 * SERVER_ROW_HEIGHT))
+            .flex_none()
             .overflow_y_scrollbar();
         for (i, p) in std::iter::once(Profile::local())
             .chain(self.profiles.servers.clone())
@@ -530,46 +552,36 @@ impl Servers {
                 hit(format!("profile-{i}"))
                     .gap_2()
                     .px_3()
-                    .py_2()
+                    .h(px(SERVER_ROW_HEIGHT))
+                    .flex_none()
                     .bg(rgb(if self.active.url == p.url {
                         colors.tint
                     } else {
                         colors.sidebar
                     }))
                     .hover(move |s| s.bg(rgb(colors.tint)))
-                    .child(Icon::Plug.draw(15., colors.accent))
+                    .when(self.active.url == p.url, |row| {
+                        row.child(dot(if matches!(self.status, Status::Connected) {
+                            colors.accent
+                        } else {
+                            colors.warning
+                        }))
+                    })
+                    .child(
+                        if p.url == LOCAL {
+                            Icon::Computer
+                        } else {
+                            Icon::Plug
+                        }
+                        .draw(16., colors.text),
+                    )
                     .child(label(p.name.clone(), 13., colors.text).truncate())
                     .on_click(cx.listener(move |s, _, _, cx| s.connect(p.clone(), cx))),
             );
         }
         side = side
             .child(servers)
-            .child(
-                nav(
-                    colors,
-                    "add-server",
-                    Icon::New,
-                    "Add server",
-                    self.form.is_some(),
-                )
-                .on_click(cx.listener(|s, _, _, cx| s.show_form(cx))),
-            )
-            .child(
-                nav(colors, "new-chat", Icon::New, "New chat", false)
-                    .mt_3()
-                    .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
-            )
-            .child(
-                nav(
-                    colors,
-                    "mcp-servers",
-                    Icon::Plug,
-                    "MCP servers",
-                    self.mcp.is_some(),
-                )
-                .on_click(cx.listener(|s, _, _, cx| s.show_mcp(cx))),
-            )
-            .child(label("Saved chats", 12., colors.muted).mt_3().mb_1());
+            .child(label("Saved chats", 12., colors.muted).px_1().mt_4().mb_1());
         let mut chats = column()
             .id("saved-chats")
             .flex_1()
@@ -589,11 +601,7 @@ impl Servers {
                         colors.sidebar
                     }))
                     .hover(move |s| s.bg(rgb(colors.tint)))
-                    .child(dot(if self.chat == Some(id) {
-                        colors.accent
-                    } else {
-                        colors.secondary
-                    }))
+                    .child(Icon::Chat.draw(15., colors.muted))
                     .child(
                         label(
                             c.title.as_deref().unwrap_or("Empty chat").to_owned(),
@@ -606,6 +614,23 @@ impl Servers {
             );
         }
         side.child(chats)
+            .child(
+                column()
+                    .flex_none()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(colors.border))
+                    .child(
+                        nav(
+                            colors,
+                            "mcp-servers",
+                            Icon::Plug,
+                            "MCP servers",
+                            self.mcp.is_some(),
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| s.show_mcp(cx))),
+                    ),
+            )
             .child(crate::theme::toggle_button(true, cx))
     }
     fn form(&self, form: &AddServer, cx: &mut Context<Self>) -> Div {
@@ -806,7 +831,7 @@ impl Render for Servers {
             .justify_between()
             .gap_3()
             .px_5()
-            .h(px(64.))
+            .h(px(48.))
             .flex_none()
             .border_b_1()
             .border_color(rgb(colors.border))
@@ -815,18 +840,9 @@ impl Render for Servers {
                     .min_w_0()
                     .flex_1()
                     .child(heading(colors, title, 17.).truncate())
-                    .child(
-                        label(
-                            if chat_visible {
-                                self.active.name.clone()
-                            } else {
-                                self.active.url.clone()
-                            },
-                            12.,
-                            colors.muted,
-                        )
-                        .truncate(),
-                    ),
+                    .when(!chat_visible, |c| {
+                        c.child(label(self.active.url.clone(), 12., colors.muted).truncate())
+                    }),
             )
             .child(buttons);
         let main = column()
@@ -839,7 +855,7 @@ impl Render for Servers {
             .child(self.content(cx));
         let expanded = self.sidebar_expanded.unwrap_or(width > 860.);
         let workspace = if chat_visible {
-            self.split_workspace(main, width - if expanded { 260. } else { 68. }, cx)
+            self.split_workspace(main, width - if expanded { SIDEBAR_WIDTH } else { 68. }, cx)
         } else {
             main
         };
@@ -856,7 +872,7 @@ impl Render for Servers {
             .size_full()
             .bg(rgb(colors.background))
             .text_color(rgb(colors.text))
-            .font_family("Inter")
+            .font_family(".SystemUIFont")
             .overflow_hidden()
             .child(self.sidebar(expanded, cx))
             .child(workspace)

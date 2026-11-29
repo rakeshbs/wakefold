@@ -25,11 +25,22 @@ impl Servers {
         );
         let download = self.runtime.spawn(async move {
             let directory = tempfile::tempdir()?;
-            let path = directory.path().join(format!(
-                "artifact-{}-r{}.pdf",
-                file.artifact_id, file.revision
-            ));
+            let path = directory.path().join("document.pdf");
             client.download_revision(chat, &file, &path).await?;
+            // The reader shows the cache file's basename. Keep the fallback for
+            // published names the local filesystem cannot represent.
+            let name = std::path::Path::new(&file.filename);
+            let path = if name.file_name() == Some(name.as_os_str())
+                && !file.filename.contains(['/', '\\', ':'])
+            {
+                let named = directory.path().join(name);
+                match std::fs::rename(&path, &named) {
+                    Ok(()) => named,
+                    Err(_) => path,
+                }
+            } else {
+                path
+            };
             Ok::<_, anyhow::Error>((directory, path))
         });
         cx.spawn(async move |servers, cx| {

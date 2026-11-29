@@ -15,7 +15,7 @@ pub(super) struct Draft {
 pub(super) struct Conversation {
     drafts: BTreeMap<(String, Uuid), Draft>,
     decisions: BTreeSet<(String, String)>,
-    collapsed: BTreeSet<i64>,
+    activity_expanded: BTreeMap<i64, bool>,
     show_events: bool,
     tool_detail: Option<(i64, u64)>,
     loaded: bool,
@@ -33,7 +33,7 @@ impl Conversation {
     }
 
     pub(super) fn reset_view(&mut self) {
-        self.collapsed.clear();
+        self.activity_expanded.clear();
         self.show_events = false;
         self.tool_detail = None;
         self.loaded = false;
@@ -418,30 +418,38 @@ impl Servers {
         #[cfg(test)]
         TURNS_RENDERED.with(|count| count.set(count.get() + 1));
         let id = root.run_id;
-        let expanded = !self.conversation.collapsed.contains(&id);
+        let expanded = self
+            .conversation
+            .activity_expanded
+            .get(&id)
+            .copied()
+            .unwrap_or(!root.finished() || !children.is_empty());
         let count = children.len();
-        let mut body = column().gap_2().flex_1().min_w_0().child(
-            hit(format!("activity-{id}"))
-                .gap_2()
-                .py_1()
-                .child(if expanded { Icon::Down } else { Icon::Right }.draw(13., colors.muted))
-                .child(heading(colors, "Activity", 12.))
-                .child(label(
-                    match count {
-                        0 => root.status.clone(),
-                        1 => "1 child agent".into(),
-                        n => format!("{n} child agents"),
-                    },
-                    12.,
-                    colors.muted,
-                ))
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    if !s.conversation.collapsed.remove(&id) {
-                        s.conversation.collapsed.insert(id);
-                    }
-                    cx.notify()
-                })),
-        );
+        let mut body = column()
+            .gap_2()
+            .flex_1()
+            .min_w_0()
+            .child(heading(colors, "Wakefold", 15.))
+            .child(
+                hit(format!("activity-{id}"))
+                    .gap_2()
+                    .py_1()
+                    .child(if expanded { Icon::Down } else { Icon::Right }.draw(13., colors.muted))
+                    .child(heading(colors, "Activity", 12.))
+                    .child(label(
+                        match count {
+                            0 => root.status.clone(),
+                            1 => "1 child agent".into(),
+                            n => format!("{n} child agents"),
+                        },
+                        12.,
+                        colors.muted,
+                    ))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.conversation.activity_expanded.insert(id, !expanded);
+                        cx.notify()
+                    })),
+            );
         if expanded {
             let mut cards = row().flex_wrap().gap_2();
             for r in children {
@@ -514,39 +522,50 @@ impl Servers {
         let figure = if Some(id) == latest {
             self.portrait.clone().into_any_element()
         } else {
-            self.character.read(cx).still(54., 46.).into_any_element()
+            self.character.read(cx).still(40., 34.).into_any_element()
         };
         column()
             .w_full()
             .min_w_0()
-            .gap(px(30.))
+            .gap(px(20.))
             .flex_none()
             .child(
-                row().justify_end().child(
-                    div()
-                        .child(crate::markdown::markdown(
-                            colors,
-                            format!("prompt-{id}"),
-                            &root.task,
-                        ))
-                        .max_w(gpui::relative(0.75))
-                        .min_w_0()
-                        .rounded_xl()
-                        .rounded_br_sm()
-                        .p_3()
-                        .bg(rgb(colors.conversation_surface))
-                        .line_height(px(22.)),
-                ),
+                row()
+                    .gap(px(12.))
+                    .child(
+                        row()
+                            .size(px(32.))
+                            .flex_none()
+                            .rounded_full()
+                            .justify_center()
+                            .bg(rgb(colors.tint))
+                            .child(Icon::Person.draw(17., colors.text)),
+                    )
+                    .child(
+                        div()
+                            .child(crate::markdown::markdown(
+                                colors,
+                                format!("prompt-{id}"),
+                                &root.task,
+                            ))
+                            .max_w(gpui::relative(0.75))
+                            .min_w_0()
+                            .rounded_xl()
+                            .px_3()
+                            .py_2()
+                            .bg(rgb(colors.conversation_surface))
+                            .line_height(px(22.)),
+                    ),
             )
             .child(
                 div()
                     .flex()
                     .min_w_0()
                     .items_start()
-                    .gap(px(14.))
+                    .gap(px(12.))
                     .child(
                         div()
-                            .size(px(46.))
+                            .size(px(32.))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -702,9 +721,9 @@ impl Servers {
                     let children: Vec<_> = row.children.iter().map(|i| &server.runs[*i]).collect();
                     column()
                         .w_full()
-                        .px(px(24.))
+                        .px(px(18.))
                         .items_center()
-                        .when(index == 0, |e| e.pt(px(36.)))
+                        .when(index == 0, |e| e.pt(px(28.)))
                         .pb(px(if index + 1 == rows.len() { 24. } else { 30. }))
                         .child(
                             column()
@@ -796,7 +815,7 @@ impl Servers {
                 column()
                     .items_center()
                     .flex_none()
-                    .px(px(24.))
+                    .px(px(18.))
                     .pt_2()
                     .pb_4()
                     .child(
@@ -816,6 +835,19 @@ impl Servers {
                                         .flex_1()
                                         .min_w_0()
                                         .child(draft.input.clone()),
+                                )
+                                .child(
+                                    icon_button(
+                                        "reference-artifact",
+                                        Icon::Attach,
+                                        "Reference a chat artifact",
+                                        colors,
+                                    )
+                                    .on_click(
+                                        cx.listener(|s, _, _, cx| {
+                                            s.open_panel(Panel::Artifacts, cx)
+                                        }),
+                                    ),
                                 )
                                 .child(send),
                         ),

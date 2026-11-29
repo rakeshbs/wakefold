@@ -39,7 +39,7 @@ impl Default for Dock {
         Self {
             tabs: vec![],
             active: None,
-            width: 440.,
+            width: 480.,
             tab_scroll: ScrollHandle::new(),
         }
     }
@@ -255,6 +255,15 @@ impl Servers {
                     )
                     .child(
                         hit(format!("close-tab-{}", panel.id()))
+                            .when(selected, |button| {
+                                button.debug_selector(move || {
+                                    if matches!(active, Panel::Child(_)) {
+                                        "close-child".into()
+                                    } else {
+                                        "close-panel".into()
+                                    }
+                                })
+                            })
                             .p_1()
                             .child(Icon::Close.draw(12., colors.muted))
                             .on_click(cx.listener(move |s, _, _, cx| s.close_panel(panel, cx))),
@@ -270,11 +279,6 @@ impl Servers {
                 .find(|r| r.run_id == id)
                 .map(|r| self.child_panel(r, cx))
                 .unwrap_or_else(|| label("Loading agent…", 14., colors.muted)),
-        };
-        let close_id = if matches!(active, Panel::Child(_)) {
-            "close-child"
-        } else {
-            "close-panel"
         };
         let overlay = width < 720.;
         let pane_width = if overlay {
@@ -293,27 +297,26 @@ impl Servers {
             .bg(rgb(colors.surface))
             .border_l_1()
             .border_color(rgb(colors.border))
-            .child(strip)
             .child(
                 row()
-                    .h(px(48.))
-                    .px_4()
-                    .gap_2()
+                    .min_w_0()
                     .flex_none()
-                    .border_b_1()
-                    .border_color(rgb(colors.border))
-                    .child(
-                        heading(colors, tab.title.clone(), 15.)
-                            .truncate()
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .child(
-                        hit(close_id)
-                            .p_2()
-                            .child(Icon::Close.draw(16., colors.muted))
-                            .on_click(cx.listener(move |s, _, _, cx| s.close_panel(active, cx))),
-                    ),
+                    .bg(rgb(colors.background))
+                    .child(strip.flex_1())
+                    .when(matches!(tab.preview, Some(Preview::Pdf(_))), |r| {
+                        if let Panel::File(id, rev) = active
+                            && let Some(file) = self
+                                .artifacts
+                                .revisions
+                                .iter()
+                                .find(|f| (f.artifact_id, f.revision) == (id, rev))
+                        {
+                            r.child(self.download_button(file, cx))
+                                .child(self.open_external_button(file, cx))
+                        } else {
+                            r
+                        }
+                    }),
             )
             .child(if matches!(&tab.preview, Some(Preview::Pdf(_))) {
                 body.into_any_element()

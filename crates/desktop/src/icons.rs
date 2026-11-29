@@ -4,6 +4,13 @@ use svgtypes::{PathParser, PathSegment};
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    Plus,
+    Chat,
+    Computer,
+    Person,
+    Download,
+    External,
+    Attach,
     Sidebar,
     Search,
     New,
@@ -12,6 +19,7 @@ pub enum Icon {
     Folder,
     Branch,
     File,
+    Pdf,
     Down,
     Right,
     Close,
@@ -27,6 +35,17 @@ pub enum Icon {
 impl Icon {
     fn path(self) -> &'static str {
         match self {
+            Self::Plus => "M12 4 L12 20 M4 12 L20 12",
+            Self::Chat => "M3 4 L21 4 L21 17 L8 17 L3 21 Z",
+            Self::Computer => "M5 4 L19 4 L19 16 L5 16 Z M2 20 L22 20 L19 16 M2 20 L5 16",
+            Self::Person => {
+                "M16 8 C16 13 8 13 8 8 C8 3 16 3 16 8 Z M4 21 L4 19 Q4 15 9 15 L15 15 Q20 15 20 19 L20 21 Z"
+            }
+            Self::Download => "M12 3 L12 16 M6 10 L12 16 L18 10 M4 20 L20 20",
+            Self::External => "M13 3 L21 3 L21 11 M21 3 L11 13 M10 5 L4 5 L4 20 L19 20 L19 14",
+            Self::Attach => {
+                "M8 14 L15 7 Q18 4 20 7 Q21 9 19 11 L10 20 Q6 24 3 20 Q1 17 5 13 L15 3 Q18 0 21 3"
+            }
             Self::Sidebar => "M3 4 L21 4 L21 20 L3 20 Z M9 4 L9 20",
             Self::Search => {
                 "M16 16 L21 21 M18 10.5 C18 14.65 14.65 18 10.5 18 C6.35 18 3 14.65 3 10.5 C3 6.35 6.35 3 10.5 3 C14.65 3 18 6.35 18 10.5 Z"
@@ -49,6 +68,7 @@ impl Icon {
             Self::File => {
                 "M5 3 L14 3 L19 8 L19 21 L5 21 Z M14 3 L14 8 L19 8 M8 12 L16 12 M8 15.5 L14 15.5"
             }
+            Self::Pdf => "M3 1.5 L15 1.5 L21 7.5 L21 22.5 L3 22.5 Z M15 1.5 L15 7.5 L21 7.5",
             Self::Down => "M6 9 L12 15 L18 9",
             Self::Right => "M9 6 L15 12 L9 18",
             Self::Close => "M6 6 L18 18 M18 6 L6 18",

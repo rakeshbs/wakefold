@@ -97,7 +97,7 @@ pub(crate) fn nav(
             colors.sidebar
         }))
         .hover(move |s| s.bg(rgb(colors.tint)))
-        .child(icon.draw(16., colors.accent))
+        .child(icon.draw(16., colors.text))
         .child(label(text, 13., colors.text))
 }
 pub(crate) fn tile(icon: Icon, tint: u32, ink: u32) -> Div {
@@ -108,4 +108,19 @@ pub(crate) fn tile(icon: Icon, tint: u32, ink: u32) -> Div {
         .bg(rgb(tint))
         .flex_none()
         .child(icon.draw(17., ink))
+}
+
+pub(crate) fn icon_button(
+    id: impl Into<SharedString>,
+    icon: Icon,
+    title: &'static str,
+    colors: crate::theme::Palette,
+) -> Stateful<Div> {
+    hit(id)
+        .size(px(28.))
+        .flex_none()
+        .justify_center()
+        .hover(move |s| s.bg(rgb(colors.tint)))
+        .child(icon.draw(16., colors.text))
+        .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(title).build(w, cx))
 }

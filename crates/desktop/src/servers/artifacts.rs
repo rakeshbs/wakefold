@@ -103,6 +103,23 @@ impl Servers {
     pub(super) fn artifact_card(&self, file: &ArtifactRevision, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
         let panel = Panel::File(file.artifact_id, file.revision);
+        let is_pdf = Path::new(&file.filename)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+        let file_icon = row()
+            .relative()
+            .size(px(35.))
+            .justify_center()
+            .flex_none()
+            .child(if is_pdf { Icon::Pdf } else { Icon::File }.draw(35., colors.file_icon))
+            .when(is_pdf, |icon| {
+                icon.child(
+                    label("PDF", 9., colors.file_icon)
+                        .absolute()
+                        .top(px(14.))
+                        .font_weight(gpui::FontWeight::BOLD),
+                )
+            });
         let card = row()
             .min_w_0()
             .flex_none()
@@ -118,7 +135,7 @@ impl Servers {
                     .min_w_0()
                     .flex_1()
                     .gap_2()
-                    .child(tile(Icon::File, colors.surface, colors.artifact))
+                    .child(file_icon)
                     .child(
                         column()
                             .min_w_0()
@@ -128,12 +145,21 @@ impl Servers {
                                 label(
                                     format!("{} · Revision {}", file.filename, file.revision),
                                     12.,
-                                    colors.artifact,
+                                    colors.muted,
                                 )
                                 .truncate(),
                             ),
                     )
-                    .child(Icon::Right.draw(14., colors.artifact))
+                    .child(
+                        row()
+                            .rounded_full()
+                            .flex_none()
+                            .h(px(28.))
+                            .px_3()
+                            .items_center()
+                            .bg(rgb(colors.accent))
+                            .child(label("Open", 13., colors.on_accent)),
+                    )
                     .on_click(cx.listener(move |s, _, _, cx| s.open_panel(panel, cx))),
             )
             .child(self.download_button(file, cx));
@@ -145,17 +171,20 @@ impl Servers {
         }
         body
     }
-    fn download_button(
+    pub(super) fn download_button(
         &self,
         file: &ArtifactRevision,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let colors = crate::theme::palette(cx);
         let file = file.clone();
-        hit(format!("Download-{}-{}", file.artifact_id, file.revision))
-            .p_1()
-            .child(label("Download", 12., colors.artifact))
-            .on_click(cx.listener(move |s, _, _, cx| s.transfer_artifact(file.clone(), false, cx)))
+        icon_button(
+            format!("Download-{}-{}", file.artifact_id, file.revision),
+            Icon::Download,
+            "Download file",
+            colors,
+        )
+        .on_click(cx.listener(move |s, _, _, cx| s.transfer_artifact(file.clone(), false, cx)))
     }
     pub(super) fn artifact_library(&self, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
@@ -168,7 +197,26 @@ impl Servers {
             ));
         }
         for file in &self.artifacts.revisions {
-            list = list.child(self.artifact_card(file, cx));
+            let reference = format!(
+                "[{} (artifact {}, revision {})]",
+                file.filename, file.artifact_id, file.revision
+            );
+            list = list.child(
+                column().gap_1().child(self.artifact_card(file, cx)).child(
+                    hit(format!("reference-{}-{}", file.artifact_id, file.revision))
+                        .px_2()
+                        .gap_2()
+                        .child(Icon::Attach.draw(13., colors.muted))
+                        .child(label("Reference in chat", 12., colors.muted))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if let Some(draft) = s.current_draft() {
+                                draft.input.update(cx, |input, cx| {
+                                    input.append_reference(&reference, w, cx)
+                                });
+                            }
+                        })),
+                ),
+            );
         }
         list
     }
@@ -203,6 +251,20 @@ impl Servers {
         })
         .detach();
     }
+    pub(super) fn open_external_button(
+        &self,
+        file: &ArtifactRevision,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let file = file.clone();
+        icon_button(
+            "open-externally",
+            Icon::External,
+            "Open in app",
+            crate::theme::palette(cx),
+        )
+        .on_click(cx.listener(move |s, _, _, cx| s.transfer_artifact(file.clone(), true, cx)))
+    }
     pub(super) fn file_preview(
         &self,
         id: i64,
@@ -219,27 +281,26 @@ impl Servers {
         else {
             return label("Loading revision…", 14., colors.muted);
         };
-        let mut actions = row()
-            .flex_wrap()
-            .gap_2()
-            .child(self.download_button(file, cx));
-        if document_extension(&file.filename).is_some() {
-            let file = file.clone();
-            actions = actions.child(
-                hit("open-externally")
-                    .p_1()
-                    .child(label("Open in app", 12., colors.artifact))
-                    .on_click(
-                        cx.listener(move |s, _, _, cx| s.transfer_artifact(file.clone(), true, cx)),
-                    ),
+        let pdf = matches!(preview, Some(Preview::Pdf(_)));
+        let mut body = column().min_w_0();
+        if !pdf {
+            let actions = row()
+                .gap_1()
+                .child(self.download_button(file, cx))
+                .when(document_extension(&file.filename).is_some(), |r| {
+                    r.child(self.open_external_button(file, cx))
+                });
+            body = body.p_4().gap_3().child(
+                row()
+                    .child(
+                        heading(colors, file.filename.clone(), 14.)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(actions),
             );
         }
-        let mut body = column()
-            .min_w_0()
-            .p_4()
-            .gap_3()
-            .child(heading(colors, file.filename.clone(), 14.))
-            .child(actions);
         if let Some((a, r, msg)) = &self.artifacts.transfer
             && (*a, *r) == (id, rev)
         {

@@ -465,7 +465,23 @@ fn manage_mcp_and_download_revisions(cx: &mut TestAppContext) {
         s.artifacts.revisions.len() == 2 && s.runs.iter().all(Run::finished)
     });
     assert!(cx.debug_bounds("Download-1-1").is_some());
-    click(cx, "chat-artifacts");
+    click(cx, "reference-artifact");
+    click(cx, "reference-1-2");
+    cx.update(|_, app| {
+        let servers = view.read(app);
+        let input = servers.current_draft().unwrap().input.read(app);
+        let file = servers
+            .artifacts
+            .revisions
+            .iter()
+            .find(|f| f.revision == 2)
+            .unwrap();
+        assert!(
+            input
+                .text()
+                .contains(&format!("[{} (artifact 1, revision 2)]", file.filename))
+        );
+    });
     click(cx, "view-1-1");
     wait(&view, cx, "first CSV preview", |s| {
         s.dock.preview_text(1, 1) == Some("item,quantity\nnotebook,4\n")

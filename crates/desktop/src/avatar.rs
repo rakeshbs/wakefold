@@ -111,8 +111,7 @@ impl Artwork {
                             let ink = rgb(0x183f38);
                             let face = rgb(0x9fe2cf);
                             let shade = ((face.g - paper.g) / (face.g - ink.g)).clamp(0., 1.);
-                            let colors = theme.palette();
-                            paper = rgb(colors.accent).blend(rgb(colors.on_accent).alpha(shade));
+                            paper = rgb(0xf4ac82).blend(rgb(0x472e2a).alpha(shade));
                         }
                         win.paint_path(path, paper);
                     }
