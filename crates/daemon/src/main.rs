@@ -9,6 +9,7 @@ mod replay;
 #[cfg(feature = "sandbox")]
 mod sandbox;
 mod server;
+mod titles;
 
 #[cfg(test)]
 mod tests;

@@ -47,15 +47,27 @@ pub(crate) async fn serve(
         stop.cancel();
         result
     };
+    let titles = async {
+        let provider = runtime.profiles.get(&runtime.defaults);
+        if let Some(profile) = provider.filter(|_| runtime.chat_titles) {
+            crate::titles::run(&runtime.state_directory, profile.provider.as_ref(), &stop).await
+        } else {
+            Ok(())
+        }
+    };
     let sandbox_maintenance = async {
         #[cfg(feature = "sandbox")]
         if let Some(sandbox) = &runtime.sandbox {
             sandbox.maintain(&stop).await;
         }
     };
-    let (http, scheduler, ()) = tokio::join!(http, scheduler, sandbox_maintenance);
+    let (http, scheduler, titles, ()) = tokio::join!(http, scheduler, titles, sandbox_maintenance);
     for (name, server) in &mut runtime.mcp_servers {
         server.close(name).await;
+    }
+    // Titles are a convenience: a failure there leaves first requests as titles.
+    if let Err(error) = titles {
+        tracing::warn!(%error, "chat titles stopped");
     }
     scheduler?;
     http?;

@@ -287,7 +287,7 @@ async fn artifact_publication_survives_daemon_crash() {
             json!({
                 "state_directory": "state",
                 "bind": "127.0.0.1:0",
-                "defaults": {"model":"scripted","max_model_turns":16,"token_budget":100,
+                "chat_titles":false,"defaults":{"model":"scripted","max_model_turns":16,"token_budget":100,
                     "tool_grants":{"artifacts.publish":"require_approval"}}
             })
             .to_string(),

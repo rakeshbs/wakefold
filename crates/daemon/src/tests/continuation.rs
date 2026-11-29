@@ -139,7 +139,7 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
             &config,
             json!({
                 "state_directory":"state","bind":"127.0.0.1:0",
-                "defaults":{"model":"report-test","max_model_turns":4,"token_budget":16}
+                "chat_titles":false,"defaults":{"model":"report-test","max_model_turns":4,"token_budget":16}
             })
             .to_string(),
         )

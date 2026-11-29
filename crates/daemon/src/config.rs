@@ -38,6 +38,9 @@ pub(crate) struct Config {
     skills: BTreeMap<String, SkillConfig>,
     #[serde(default)]
     mcp_servers: BTreeMap<String, ServerConfig>,
+    /// Ask the default model for a short title for each new chat.
+    #[serde(default = "enabled")]
+    chat_titles: bool,
     #[cfg(feature = "sandbox")]
     #[serde(default)]
     sandbox: Option<sandbox::Config>,
@@ -62,6 +65,10 @@ impl Config {
 
 fn default_bind() -> SocketAddr {
     (Ipv4Addr::LOCALHOST, 8700).into()
+}
+
+fn enabled() -> bool {
+    true
 }
 
 fn default_concurrency() -> NonZeroUsize {
@@ -116,6 +123,7 @@ pub(crate) struct Runtime {
     pub(crate) defaults: wakefold::AgentSettings,
     pub(crate) profiles: BTreeMap<wakefold::AgentSettings, SharedProfile>,
     pub(crate) mcp_servers: BTreeMap<String, McpServer>,
+    pub(crate) chat_titles: bool,
     #[cfg(feature = "sandbox")]
     pub(crate) sandbox: Option<Arc<Sandbox>>,
     pub(crate) management: std::sync::Arc<management::McpManagement>,
@@ -312,6 +320,7 @@ impl Runtime {
             defaults,
             profiles,
             mcp_servers,
+            chat_titles: config.chat_titles,
             #[cfg(feature = "sandbox")]
             sandbox,
             _state_lock: state_lock,

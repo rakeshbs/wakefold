@@ -168,7 +168,7 @@ async fn parent_and_children_resume_after_restart() {
     }
     let state = tempfile::tempdir().unwrap();
     let path = state.path().join("config.json");
-    let mut config = json!({"state_directory":"state","bind":"127.0.0.1:0","defaults":{
+    let mut config = json!({"state_directory":"state","bind":"127.0.0.1:0","chat_titles":false,"defaults":{
         "model":"original","instructions":"Coordinate research","max_model_turns":20,"token_budget":5000}});
     std::fs::write(&path, config.to_string()).unwrap();
     let client = Client::builder().no_proxy().build().unwrap();

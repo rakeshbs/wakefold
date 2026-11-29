@@ -125,7 +125,7 @@ async fn published_reports_survive_restart_and_targeted_edits() -> Result<(), Da
     tokio::time::timeout(Duration::from_secs(75), async {
         let state = tempfile::tempdir()?;
         let config = state.path().join("config.json");
-        std::fs::write(&config, json!({"state_directory":"state","bind":"127.0.0.1:0","defaults":{"model":"report-test","max_model_turns":8,"token_budget":100}}).to_string())?;
+        std::fs::write(&config, json!({"state_directory":"state","bind":"127.0.0.1:0","chat_titles":false,"defaults":{"model":"report-test","max_model_turns":8,"token_budget":100}}).to_string())?;
         let chat = wakefold::ChatId::new_v4();
         let client = Client::builder().no_proxy().build()?;
         let (first, addr) = launch(&config, TEST).await;

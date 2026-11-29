@@ -397,7 +397,7 @@ async fn http_workflow_survives_daemon_restart() {
             "state_directory": "state",
             "bind": "127.0.0.1:0",
             "max_concurrent": 1,
-            "defaults": {"model":"scripted-workflow-provider","max_model_turns":12,"token_budget":40,
+            "chat_titles":false,"defaults":{"model":"scripted-workflow-provider","max_model_turns":12,"token_budget":40,
                 "tool_grants":{"orders.review":"require_approval"}}
         }).to_string()).unwrap();
 
@@ -529,7 +529,7 @@ async fn http_messages_survive_daemon_restart() {
             "skills": {
                 "notices": {"description":"Wait for a notice", "tools":[{"kind":"timer_wait"},{"kind":"wait_for_message"}]}
             },
-            "defaults": {"model":"scripted-workflow-provider","max_model_turns":6,"token_budget":30,
+            "chat_titles":false,"defaults":{"model":"scripted-workflow-provider","max_model_turns":6,"token_budget":30,
                 "tool_grants":{"notices.wait":"require_approval"}}
         }).to_string()).unwrap();
 
@@ -653,7 +653,7 @@ async fn mcp_tool_works_after_daemon_restart() {
                     ]
                 }
             },
-            "defaults": {"model":"scripted-workflow-provider","max_model_turns":5,"token_budget":30,
+            "chat_titles":false,"defaults":{"model":"scripted-workflow-provider","max_model_turns":5,"token_budget":30,
                 "tool_grants":{"catalog.lookup_price":"require_approval"}}
         }).to_string()).unwrap();
         let calls_path = directory.path().join("catalog-calls.jsonl");
@@ -732,7 +732,7 @@ async fn manage_mcp_on_daemon() {
     .unwrap();
     let mut config = json!({"state_directory":"state","bind":"127.0.0.1:0",
         "skills":{"catalog":{"description":"Inventory and time","tools":[{"kind":"timer_wait"}]}},
-        "defaults":{"model":"scripted-workflow-provider","max_model_turns":15,"token_budget":100}});
+        "chat_titles":false,"defaults":{"model":"scripted-workflow-provider","max_model_turns":15,"token_budget":100}});
     std::fs::write(&path, config.to_string()).unwrap();
     let client = Client::builder().no_proxy().build().unwrap();
     let launch_config = json!({"command":"python3","args":["catalog_mcp.py"],"inherit_env":[]});

@@ -51,6 +51,12 @@ The daemon inherits `OPENAI_API_KEY` if available. Otherwise the app offers
 **Paste key and start** and saves the key in the OS credential store. Attaching
 to a running daemon only needs the local connection.
 
+The daemon asks its default model for a short title for each saved chat, one
+small request per chat, including chats saved before this feature. Until the
+title arrives, or if the request fails, the chat shows its first request. Set
+`"chat_titles": false` in the daemon’s JSON configuration to keep first
+requests as titles.
+
 For a remote daemon, choose **Add server**,
 enter its name and HTTPS URL, copy its access token, and click **Paste token**
 and **Connect and save**. The app saves server names and addresses in
