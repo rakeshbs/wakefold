@@ -10,15 +10,15 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{StatusCode, header, uri::Authority};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::io::ReaderStream;
 use wakefold::{
-    ArtifactRevision, CancellationToken, ChatId, ClientMessageError, PendingWait, QueueRunError,
-    RunEvent, RunEventPage, WakeEvent, WorkspaceStore,
+    ArtifactRevision, CancellationToken, ChatId, ChatMessage, ClientMessageError, PendingWait,
+    QueueRunError, RunEvent, RunEventPage, WakeEvent, WorkspaceStore,
 };
 
 const PAGE_SIZE: NonZeroUsize = NonZeroUsize::new(128).expect("page size is nonzero");
@@ -86,6 +86,10 @@ pub(crate) fn router(
         .route("/runs/{run_id}/events", get(events))
         .route("/runs/{run_id}/messages", post(post_message).get(messages))
         .route("/chats/{chat_id}/runs", get(chat_runs))
+        .route(
+            "/chats/{chat_id}/runs/{run_id}/messages/{message}",
+            delete(delete_chat_message),
+        )
         .route("/chats/{chat_id}/history", get(chat_history))
         .route("/approvals", get(pending_approvals))
         .route("/approvals/{wait_id}", post(resolve_approval))
@@ -392,6 +396,25 @@ async fn chat_runs(
         .database(move |s| s.chat_runs(chat).map(Json).map_err(ApiError::internal))
         .await
 }
+
+async fn delete_chat_message(
+    State(state): State<AppState>,
+    Path((chat, run, message)): Path<(ChatId, i64, ChatMessage)>,
+) -> Result<StatusCode, ApiError> {
+    let deleted = state
+        .database(move |store| {
+            store
+                .delete_chat_message(chat, run, message)
+                .map_err(ApiError::internal)
+        })
+        .await?;
+    if deleted {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(StatusCode::NOT_FOUND, "unknown chat message"))
+    }
+}
+
 async fn chat_history(
     State(state): State<AppState>,
     Path(chat): Path<ChatId>,

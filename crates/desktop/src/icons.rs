@@ -28,6 +28,7 @@ pub enum Icon {
     Plug,
     Gate,
     Copy,
+    Trash,
     Sun,
     Moon,
 }
@@ -83,6 +84,9 @@ impl Icon {
             }
             Self::Moon => "M20 14 Q18 20 12 20 C2 20 1 7 10 4 C6 12 13 18 20 14 Z",
             Self::Copy => "M8 7 L20 7 L20 21 L8 21 Z M5 17 L3 17 L3 3 L15 3 L15 5",
+            Self::Trash => {
+                "M4 6 L20 6 M9 6 L9 3 L15 3 L15 6 M6 6 L7 21 L17 21 L18 6 M10 10 L10 17 M14 10 L14 17"
+            }
         }
     }
     pub fn draw(self, width: f32, color: u32) -> impl IntoElement {

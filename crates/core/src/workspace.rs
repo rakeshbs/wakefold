@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::ChatId;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// A failure to open workspace metadata or materialize a directory.
 #[derive(Debug, Error)]
@@ -61,16 +61,16 @@ pub struct WorkspaceStore {
 pub struct SavedChat {
     pub chat_id: ChatId,
     pub root_agent_id: i64,
-    /// A model-written title, or the first user request shortened for display
+    /// A model-written title, or the first visible user request shortened for display
     /// until one is written. Empty chats have no title yet.
     pub title: Option<String>,
 }
 
-/// A chat whose first request has arrived but which has no written title.
+/// A chat with a visible request and no written title.
 #[derive(Debug, PartialEq, Eq)]
 pub struct UntitledChat {
     pub chat_id: ChatId,
-    /// The request that started the chat.
+    /// The first visible request in the chat.
     pub request: String,
 }
 
@@ -84,7 +84,8 @@ impl WorkspaceStore {
         let mut query = self.connection.prepare(
             "SELECT s.chat_id, s.agent_id, COALESCE(s.title,
                 (SELECT substr(json_extract(e.event_json, '$.data'), 1, 96)
-                 FROM run_events e WHERE e.agent_id=s.agent_id
+                 FROM run_events e JOIN agent_runs r USING(run_id)
+                 WHERE e.agent_id=s.agent_id AND r.prompt_deleted=0
                  AND json_extract(e.event_json, '$.kind')='run_started'
                  ORDER BY e.sequence LIMIT 1))
              FROM agent_sessions s WHERE s.is_chat_root=1 AND (?1 IS NULL OR s.agent_id < ?1)
@@ -110,7 +111,8 @@ impl WorkspaceStore {
             "SELECT chat_id, request FROM (
                 SELECT s.chat_id, s.agent_id,
                     (SELECT json_extract(e.event_json, '$.data')
-                     FROM run_events e WHERE e.agent_id=s.agent_id
+                     FROM run_events e JOIN agent_runs r USING(run_id)
+                     WHERE e.agent_id=s.agent_id AND r.prompt_deleted=0
                      AND json_extract(e.event_json, '$.kind')='run_started'
                      ORDER BY e.sequence LIMIT 1) AS request
                 FROM agent_sessions s WHERE s.is_chat_root=1 AND s.title IS NULL)
@@ -259,9 +261,20 @@ fn initialize_schema(db: &mut Connection, state: &Path) -> Result<(), WorkspaceE
     // graph inside the same transaction before re-enabling enforcement.
     db.pragma_update(None, "foreign_keys", false)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    match schema_version(&tx)? {
+    let version = schema_version(&tx)?;
+    match version {
         SCHEMA_VERSION => {}
-        2 => tx.execute_batch("ALTER TABLE agent_sessions ADD COLUMN title TEXT")?,
+        2 | 3 => {
+            if version == 2 {
+                tx.execute_batch("ALTER TABLE agent_sessions ADD COLUMN title TEXT")?;
+            }
+            tx.execute_batch(
+                "ALTER TABLE agent_runs ADD COLUMN prompt_deleted INTEGER NOT NULL DEFAULT 0
+                 CHECK (prompt_deleted IN (0, 1));
+                 ALTER TABLE agent_runs ADD COLUMN reply_deleted INTEGER NOT NULL DEFAULT 0
+                 CHECK (reply_deleted IN (0, 1));",
+            )?;
+        }
         1 => {
             tx.execute_batch(include_str!("workspace/upgrade_v1.sql"))?;
             tx.execute_batch(include_str!("workspace/schema.sql"))?;

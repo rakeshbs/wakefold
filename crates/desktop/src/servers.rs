@@ -367,7 +367,9 @@ impl Servers {
                                 "failed"
                             }
                             .into();
-                            run.outcome = e.event.data.as_str().map(str::to_owned);
+                            if !run.reply_deleted {
+                                run.outcome = e.event.data.as_str().map(str::to_owned);
+                            }
                         }
                     }
                     let root_id = run.spawned_by_run_id.unwrap_or(run.run_id);

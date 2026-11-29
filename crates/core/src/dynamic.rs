@@ -36,6 +36,16 @@ impl From<rusqlite::Error> for QueueRunError {
     }
 }
 
+/// Identifies a visible chat message within a root run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatMessage {
+    /// The user's request.
+    Prompt,
+    /// The agent's final answer or failure message.
+    Reply,
+}
+
 /// Resolved configuration saved when admitting a root and inherited by its children.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -142,14 +152,41 @@ impl WorkspaceStore {
             .collect()
     }
 
-    /// List each run with its parent, task, latest event, and terminal answer or failure.
+    /// Delete a prompt or reply from the chat transcript while retaining its journal events.
+    ///
+    /// Returns `false` when the chat has no such message. Repeated deletes succeed.
+    ///
+    /// # Errors
+    /// Returns a journal error if the transcript could not be updated.
+    pub fn delete_chat_message(
+        &self,
+        chat: ChatId,
+        run: i64,
+        message: ChatMessage,
+    ) -> Result<bool, JournalError> {
+        let prompt = message == ChatMessage::Prompt;
+        Ok(self.connection.execute(
+            "UPDATE agent_runs AS r
+             SET prompt_deleted=prompt_deleted OR ?3, reply_deleted=reply_deleted OR NOT ?3
+             WHERE chat_id=?1 AND run_id=?2 AND status<>'reserved'
+               AND (?3 OR status IN ('completed','failed'))
+               AND EXISTS (SELECT 1 FROM agent_sessions s
+                           WHERE s.agent_id=r.agent_id AND s.parent_agent_id IS NULL)",
+            params![chat, run, prompt],
+        )? != 0)
+    }
+
+    /// List each run and its visible messages, along with flags for deleted messages.
     pub fn chat_runs(&self, chat: ChatId) -> Result<Vec<JsonValue>, JournalError> {
         let mut query = self.connection.prepare(
             "SELECT r.agent_id, s.parent_agent_id, r.run_key, r.status,
-                    (SELECT json_extract(event_json, '$.data') FROM run_events
-                     WHERE run_id=r.run_id ORDER BY sequence LIMIT 1),
+                    CASE WHEN r.prompt_deleted=0 THEN
+                        (SELECT json_extract(event_json, '$.data') FROM run_events
+                         WHERE run_id=r.run_id ORDER BY sequence LIMIT 1) ELSE '' END,
                     json_extract(last.event_json, '$.kind'), r.run_id, s.spawned_by_run_id,
-                    CASE WHEN r.status IN ('completed','failed') THEN json_extract(last.event_json, '$.data') END
+                    CASE WHEN r.reply_deleted=0 AND r.status IN ('completed','failed')
+                         THEN json_extract(last.event_json, '$.data') END,
+                    r.prompt_deleted, r.reply_deleted
              FROM agent_runs r JOIN agent_sessions s USING(agent_id)
              JOIN run_events last ON last.run_id=r.run_id AND last.sequence=(
                  SELECT MAX(sequence) FROM run_events WHERE run_id=r.run_id)
@@ -166,6 +203,8 @@ impl WorkspaceStore {
                 "task": row.get::<_, String>(4)?,
                 "latest_event": row.get::<_, String>(5)?,
                 "outcome": row.get::<_, Option<String>>(8)?,
+                "prompt_deleted": row.get::<_, bool>(9)?,
+                "reply_deleted": row.get::<_, bool>(10)?,
             }))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

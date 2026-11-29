@@ -232,7 +232,10 @@ fn written_chat_titles_replace_the_first_request_and_survive_a_v2_upgrade() {
     let db = rusqlite::Connection::open(state.path().join("wakefold.sqlite3")).unwrap();
     db.execute_batch(
         "UPDATE agent_sessions SET is_chat_root=1;
-         ALTER TABLE agent_sessions DROP COLUMN title; PRAGMA user_version = 2",
+         ALTER TABLE agent_sessions DROP COLUMN title;
+         ALTER TABLE agent_runs DROP COLUMN prompt_deleted;
+         ALTER TABLE agent_runs DROP COLUMN reply_deleted;
+         PRAGMA user_version = 2",
     )
     .unwrap();
     drop(db);
@@ -258,4 +261,57 @@ fn written_chat_titles_replace_the_first_request_and_survive_a_v2_upgrade() {
     store.set_chat_title(CHAT, "Generate a report").unwrap();
     assert_eq!(titles(&store), [Some("Generate a report".to_owned())]);
     assert!(store.untitled_chats(limit).unwrap().is_empty());
+}
+
+#[test]
+fn deleting_the_first_prompt_updates_the_fallback_title_after_a_v3_upgrade() {
+    let state = tempfile::tempdir().unwrap();
+    let mut store = WorkspaceStore::open(state.path()).unwrap();
+    let settings = serde_json::from_value(json!({
+        "model": "scripted",
+        "max_model_turns": 5,
+        "token_budget": 100
+    }))
+    .unwrap();
+    let (_, first) = store
+        .queue_chat_turn(CHAT, "first", "First request", &settings, None)
+        .unwrap();
+    store
+        .open_journal(CHAT, "first")
+        .unwrap()
+        .append(2, &[RunEvent::RunFinished("First reply".into())])
+        .unwrap();
+    store
+        .queue_chat_turn(CHAT, "second", "Second request", &settings, None)
+        .unwrap();
+    drop(store);
+
+    let db = rusqlite::Connection::open(state.path().join("wakefold.sqlite3")).unwrap();
+    db.execute_batch(
+        "ALTER TABLE agent_runs DROP COLUMN prompt_deleted;
+         ALTER TABLE agent_runs DROP COLUMN reply_deleted;
+         PRAGMA user_version = 3",
+    )
+    .unwrap();
+    drop(db);
+
+    let store = WorkspaceStore::open(state.path()).unwrap();
+    let limit = std::num::NonZeroUsize::MIN;
+    assert_eq!(
+        store.saved_chats(None, limit).unwrap()[0].title.as_deref(),
+        Some("First request")
+    );
+    assert!(
+        store
+            .delete_chat_message(CHAT, first, wakefold::ChatMessage::Prompt)
+            .unwrap()
+    );
+    assert_eq!(
+        store.saved_chats(None, limit).unwrap()[0].title.as_deref(),
+        Some("Second request")
+    );
+    assert_eq!(
+        store.untitled_chats(limit).unwrap()[0].request,
+        "Second request"
+    );
 }

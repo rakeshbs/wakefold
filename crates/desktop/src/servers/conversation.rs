@@ -1,5 +1,7 @@
 //! Chat commands and presentation for the selected daemon.
 use super::*;
+use crate::connection::ChatMessage;
+use gpui::{PromptButton, PromptLevel, Stateful};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
@@ -15,6 +17,7 @@ pub(super) struct Draft {
 pub(super) struct Conversation {
     drafts: BTreeMap<(String, Uuid), Draft>,
     decisions: BTreeSet<(String, String)>,
+    deletions: BTreeSet<(String, Uuid, i64, ChatMessage)>,
     activity_expanded: BTreeMap<i64, bool>,
     show_events: bool,
     tool_detail: Option<(i64, u64)>,
@@ -387,6 +390,115 @@ impl Servers {
         .detach();
         cx.notify();
     }
+    fn confirm_message_deletion(
+        &mut self,
+        run: i64,
+        message: ChatMessage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.draft_key() else { return };
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let deletion = (key.0.clone(), key.1, run, message);
+        if !matches!(self.status, Status::Connected)
+            || !self.conversation.deletions.insert(deletion.clone())
+        {
+            return;
+        }
+        if let Some(draft) = self.conversation.drafts.get_mut(&key) {
+            draft.error = None;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            match message {
+                ChatMessage::Prompt => "Delete your message?",
+                ChatMessage::Reply => "Delete Nori’s reply?",
+            },
+            Some("Wakefold keeps the message in the run journal. The agent may still use it as context."),
+            &[PromptButton::cancel("Cancel"), PromptButton::new("Delete")],
+            cx,
+        );
+        let runtime = self.runtime.handle().clone();
+        cx.spawn(async move |view, cx| {
+            let result = if answer.await == Ok(1) {
+                let chat = key.1;
+                Some(
+                    runtime
+                        .spawn(async move { client.delete_chat_message(chat, run, message).await })
+                        .await
+                        .map_err(anyhow::Error::from)
+                        .and_then(|result| result),
+                )
+            } else {
+                None
+            };
+            let _ = view.update(cx, |s, cx| {
+                s.conversation.deletions.remove(&deletion);
+                match result {
+                    Some(Ok(())) if s.draft_key().as_ref() == Some(&key) => {
+                        if let Some(target) = s.runs.iter_mut().find(|r| r.run_id == run) {
+                            match message {
+                                ChatMessage::Prompt => {
+                                    target.prompt_deleted = true;
+                                    target.task.clear();
+                                }
+                                ChatMessage::Reply => {
+                                    target.reply_deleted = true;
+                                    target.outcome = None;
+                                }
+                            }
+                            s.conversation
+                                .transcript
+                                .invalidate_hidden_turn(&s.runs, run);
+                        }
+                        s.watch(cx);
+                    }
+                    Some(Err(error)) => {
+                        if let Some(draft) = s.conversation.drafts.get_mut(&key) {
+                            draft.error = Some(format!("Could not delete message: {error:#}"));
+                        }
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn delete_message_button(
+        &self,
+        run: i64,
+        message: ChatMessage,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let (server, chat) = self.draft_key()?;
+        if !matches!(self.status, Status::Connected)
+            || self.client.is_none()
+            || self
+                .conversation
+                .deletions
+                .contains(&(server, chat, run, message))
+        {
+            return None;
+        }
+        let title = match message {
+            ChatMessage::Prompt => "Delete your message",
+            ChatMessage::Reply => "Delete Nori’s reply",
+        };
+        let id = format!("delete-{}-{run}", message.path());
+        Some(
+            icon_button(id.clone(), Icon::Trash, title, crate::theme::palette(cx))
+                .debug_selector(move || id)
+                .on_click(cx.listener(move |s, _, window, cx| {
+                    s.confirm_message_deletion(run, message, window, cx);
+                })),
+        )
+    }
+
     fn approval_card(&self, approval: &Approval, cx: &mut Context<Self>) -> Option<Div> {
         let colors = crate::theme::palette(cx);
         let id = approval.wait["id"].as_str()?;
@@ -533,7 +645,17 @@ impl Servers {
             .gap_2()
             .flex_1()
             .min_w_0()
-            .child(heading(colors, "Nori", text::BODY))
+            .child(
+                row()
+                    .gap_2()
+                    .child(heading(colors, "Nori", text::BODY))
+                    .when_some(
+                        root.outcome
+                            .as_ref()
+                            .and_then(|_| self.delete_message_button(id, ChatMessage::Reply, cx)),
+                        |header, button| header.child(button),
+                    ),
+            )
             .child(
                 hit(format!("activity-{id}"))
                     .gap_2()
@@ -632,7 +754,7 @@ impl Servers {
                 self.conversation.arriving(format!("reply-{id}")),
                 12.,
             ));
-        } else {
+        } else if !root.finished() {
             body = body.child(crate::motion::pulse(
                 label(
                     format!("{} · {}", root.status, root.latest_event.replace('_', " ")),
@@ -703,6 +825,10 @@ impl Servers {
                     .py_2()
                     .bg(rgb(colors.conversation_surface))
                     .line_height(px(22.)),
+            )
+            .when_some(
+                self.delete_message_button(id, ChatMessage::Prompt, cx),
+                |prompt, button| prompt.child(button),
             );
         let answer = div()
             .flex()
@@ -726,12 +852,14 @@ impl Servers {
             // A prompt sits closer to its own answer than to the next turn.
             .gap(px(space::LG))
             .flex_none()
-            .child(crate::motion::pop_in(
-                prompt,
-                format!("prompt-pop-{id}"),
-                arriving,
-                14.,
-            ))
+            .when(!root.prompt_deleted, |turn| {
+                turn.child(crate::motion::pop_in(
+                    prompt,
+                    format!("prompt-pop-{id}"),
+                    arriving,
+                    14.,
+                ))
+            })
             .child(crate::motion::pop_in(
                 answer,
                 format!("answer-pop-{id}"),
@@ -1057,6 +1185,8 @@ mod tests {
                     .into(),
             ),
             status: "completed".into(),
+            prompt_deleted: false,
+            reply_deleted: false,
         }
     }
 
@@ -1067,6 +1197,51 @@ mod tests {
             approvals: vec![],
             artifacts: vec![],
         }
+    }
+
+    #[gpui::test]
+    fn deleted_messages_disappear_individually_and_cancel_keeps_the_reply(cx: &mut TestAppContext) {
+        cx.update(|app| app.set_reduce_motion(true));
+        let directory = tempfile::tempdir().unwrap();
+        let (view, vcx) = cx.add_window_view(|_, cx| {
+            let mut server = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
+            server.load = None;
+            server.chat = Some(Uuid::new_v4());
+            server.apply(snapshot(vec![run(1), run(2)]), cx);
+            server.client = Some(Daemon::new(&Profile::local(), None, None).unwrap());
+            server
+        });
+        vcx.simulate_resize(size(px(1180.), px(745.)));
+        vcx.run_until_parked();
+        let button = vcx.debug_bounds("delete-reply-2").unwrap();
+        vcx.simulate_click(button.center(), gpui::Modifiers::default());
+        assert!(vcx.has_pending_prompt());
+        vcx.simulate_prompt_answer("Cancel");
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("reply-2").is_some());
+        assert!(vcx.debug_bounds("delete-reply-2").is_some());
+
+        vcx.update(|_, app| {
+            view.update(app, |server, cx| {
+                let mut first = run(1);
+                first.prompt_deleted = true;
+                first.task.clear();
+                let mut second = run(2);
+                second.reply_deleted = true;
+                second.outcome = None;
+                server.apply(snapshot(vec![first, second]), cx);
+                cx.notify();
+            });
+        });
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("prompt-1").is_none());
+        assert!(vcx.debug_bounds("reply-1").is_some());
+        assert!(vcx.debug_bounds("prompt-2").is_some());
+        assert!(vcx.debug_bounds("reply-2").is_none());
     }
 
     #[gpui::test]

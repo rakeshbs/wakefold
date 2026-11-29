@@ -53,9 +53,9 @@ to a running daemon only needs the local connection.
 
 The daemon asks its default model for a short title for each saved chat, one
 small request per chat, including chats saved before this feature. Until the
-title arrives, or if the request fails, the chat shows its first request. Set
-`"chat_titles": false` in the daemon’s JSON configuration to keep first
-requests as titles.
+title arrives, or if the title request fails, the chat shows its first visible
+request. Set `"chat_titles": false` in the daemon’s JSON configuration to use
+the first visible request as the title.
 
 For a remote daemon, choose **Add server**,
 enter its name and HTTPS URL, copy its access token, and click **Paste token**
@@ -74,6 +74,10 @@ revisions, or click a file under a reply to preview that revision in another tab
 Drag the divider to resize the panel. Each tab keeps its scroll position,
 and the message box stays available. The chat follows new replies while you
 are near the bottom and lets you scroll back to read earlier turns.
+
+Use the trash button beside your message or Nori’s reply to remove it from the
+chat. Wakefold keeps the message in the run journal. The agent may still use it
+as context.
 
 PDF revisions open in a scrollable reader beside the conversation. Zoom or jump to
 a page in the reader. Select text with the pen, or drag a box with the area tool,
@@ -185,6 +189,10 @@ roots can load the spawning skill. Agents can load `mailbox` and use:
 chats. Pass the last `root_agent_id` as `before` to read the next page.
 
 `GET /chats/{chat_id}/runs` lists the root's requests and child runs.
+`DELETE /chats/{chat_id}/runs/{run_id}/messages/{message}` removes a root run’s
+`prompt` or `reply` from the transcript and returns `204 No Content`. A deleted
+prompt has an empty `task` and `prompt_deleted: true`. A deleted reply has
+`outcome: null` and `reply_deleted: true`.
 `GET /chats/{chat_id}/history?after=<sequence>` reads the root's journal across
 requests. `GET /runs/{run_id}/events` streams events for one request over
 WebSocket. History and run events use the agent's journal sequence numbers.

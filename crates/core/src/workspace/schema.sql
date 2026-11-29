@@ -33,6 +33,8 @@ CREATE TABLE agent_runs (
                          )),
     wake_at_ms           INTEGER,
     wait_event_sequence  INTEGER,
+    prompt_deleted       INTEGER NOT NULL DEFAULT 0 CHECK (prompt_deleted IN (0, 1)),
+    reply_deleted        INTEGER NOT NULL DEFAULT 0 CHECK (reply_deleted IN (0, 1)),
 
     UNIQUE (chat_id, run_key),
     UNIQUE (agent_id, run_id),

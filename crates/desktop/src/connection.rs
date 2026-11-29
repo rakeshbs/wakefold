@@ -43,6 +43,25 @@ pub struct Run {
     pub outcome: Option<String>,
     pub task: String,
     pub status: String,
+    #[serde(default)]
+    pub prompt_deleted: bool,
+    #[serde(default)]
+    pub reply_deleted: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ChatMessage {
+    Prompt,
+    Reply,
+}
+
+impl ChatMessage {
+    pub(crate) fn path(self) -> &'static str {
+        match self {
+            Self::Prompt => "prompt",
+            Self::Reply => "reply",
+        }
+    }
 }
 impl Run {
     pub fn finished(&self) -> bool {
@@ -252,11 +271,15 @@ impl Daemon {
         Ok(())
     }
     async fn post(&self, url: Url, body: Value) -> Result<reqwest::Response> {
-        let mut request = self
-            .http
-            .post(url)
-            .timeout(Duration::from_secs(35))
-            .json(&body);
+        self.mutate(
+            self.http
+                .post(url)
+                .timeout(Duration::from_secs(35))
+                .json(&body),
+        )
+        .await
+    }
+    async fn mutate(&self, mut request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
         if let Some(auth) = &self.auth {
             request = request.header(AUTHORIZATION, auth);
         }
@@ -273,6 +296,16 @@ impl Daemon {
             });
         }
         Ok(response)
+    }
+    pub(crate) async fn delete_chat_message(
+        &self,
+        chat: Uuid,
+        run: i64,
+        message: ChatMessage,
+    ) -> Result<()> {
+        let path = format!("chats/{chat}/runs/{run}/messages/{}", message.path());
+        self.mutate(self.http.delete(self.url.join(&path)?)).await?;
+        Ok(())
     }
     pub async fn send_prompt(&self, chat: Uuid, key: Uuid, prompt: &str) -> Result<i64> {
         Ok(self
