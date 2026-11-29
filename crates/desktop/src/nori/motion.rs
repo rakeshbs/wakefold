@@ -57,6 +57,31 @@ pub(crate) struct Intent {
     pub work: Option<Work>,
 }
 
+/// The four flaps folded around the square sheet, each hinged on the edge
+/// it shares with the sheet. Openness runs from 0, folded flat onto the
+/// sheet, through edge-on at 0.5, to 1, opened flat beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Flap {
+    /// Stands open above the sheet like a crest; folds down over the face.
+    Top = 0,
+    /// Tucked behind the sheet; opens out as a wing.
+    Left = 1,
+    Right = 2,
+    /// Folded up in front of the sheet's lower edge.
+    Bottom = 3,
+}
+
+impl Flap {
+    pub(crate) const ALL: [Flap; 4] = [Flap::Top, Flap::Left, Flap::Right, Flap::Bottom];
+    /// How far each flap opens back past flat, and how it rests awake.
+    fn range(self) -> (f32, f32) {
+        match self {
+            Flap::Top => (0., 1.12),
+            _ => (0., 1.),
+        }
+    }
+}
+
 /// One part of the sheet a poke can land on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Zone {
@@ -121,15 +146,13 @@ pub(crate) struct Face {
     pub sleep: Spring,
     pub cheeks: Spring,
     pub smirk: Spring,
-    /// How far the origami folds open toward its wide pose, from joy.
-    pub unfold: Spring,
 }
 
 #[derive(Clone, Copy)]
-struct FaceTargets([f32; 14]);
+struct FaceTargets([f32; 13]);
 
 impl Face {
-    fn springs(&mut self) -> [&mut Spring; 14] {
+    fn springs(&mut self) -> [&mut Spring; 13] {
         [
             &mut self.x,
             &mut self.y,
@@ -144,7 +167,6 @@ impl Face {
             &mut self.sleep,
             &mut self.cheeks,
             &mut self.smirk,
-            &mut self.unfold,
         ]
     }
 }
@@ -177,6 +199,10 @@ pub(crate) struct Motion {
     happy_strength: f32,
     rng: Rng,
     beats: WorkingBeats,
+    /// How open each [`Flap`] is.
+    pub flaps: [Spring; 4],
+    /// The body's velocity a substep ago, so flaps can lag its changes.
+    last_velocity: (f32, f32),
     /// When the welcome entrance started, while it plays.
     entered_at: Option<f32>,
 }
@@ -214,6 +240,13 @@ impl Motion {
             happy_strength: 0.,
             rng,
             beats: WorkingBeats::default(),
+            flaps: [
+                Spring::at(1.),
+                Spring::default(),
+                Spring::default(),
+                Spring::default(),
+            ],
+            last_velocity: (0., 0.),
             entered_at: None,
         };
         motion.settle();
@@ -320,6 +353,17 @@ impl Motion {
             self.contact.x.velocity += bend * side * strength;
             self.contact.y.velocity += curl * side * strength;
             self.contact.rotation.velocity += rotation * side * strength;
+            // The nearest flap flips and springs back, like a flicked corner.
+            let (flap, kick) = match zone {
+                Zone::Face => (Flap::Top, -6.),
+                Zone::Middle => (Flap::Bottom, 5.),
+                Zone::Edge => (Flap::Bottom, 7.),
+                Zone::Side if x < 70. => (Flap::Left, 9.),
+                Zone::Side => (Flap::Right, 9.),
+                Zone::Corner if y < 70. => (Flap::Top, -6.),
+                Zone::Corner => (Flap::Bottom, 7.),
+            };
+            self.flaps[flap as usize].velocity += kick * strength;
             if zone == Zone::Face {
                 self.blinks.close_until(self.time + 0.14);
             }
@@ -686,9 +730,57 @@ impl Motion {
             },
             // smirk
             if cheerful { joy * 0.55 * direction } else { 0. },
-            // unfold
-            if sleeping { 0. } else { joy * 0.35 },
         ])
+    }
+
+    /// Where each flap wants to be: the crest breathes with the float, each
+    /// move adds its paper accent, joy opens the wings, and a bending sheet
+    /// gives first at its creases.
+    fn flap_targets(&self, pose: &Pose) -> [f32; 4] {
+        if self.sleeping() {
+            // Folded shut: the crest closes down over the face.
+            return [0.; 4];
+        }
+        let moving = self.moving();
+        let (t, p) = (self.time, self.phase * 0.47);
+        let breathe = if moving {
+            ((t * 1.3 + p).sin() + 1.) * 0.5
+        } else {
+            0.
+        };
+        let cue = self.cue.as_ref().map(|c| (c.action, self.progress(c)));
+        let accent = |action: Action| {
+            cue.filter(|(a, _)| *a == action)
+                .map_or(0., |(_, progress)| (progress * std::f32::consts::PI).sin())
+        };
+        let joy = pose.joy.max(0.);
+        let mut top = 1.
+            - 0.07 * breathe
+            - 0.3 * accent(Action::Nod)
+            - 0.25 * accent(Action::Acknowledge)
+            - 0.2 * accent(Action::Settle);
+        let mut wings = joy * 0.85 + 0.6 * accent(Action::Greet);
+        let mut bottom = 0.04 * breathe + joy * 0.45 + 0.35 * accent(Action::Acknowledge);
+        if moving && self.intent.activity == Activity::Working {
+            bottom += 0.035 * (t * 2.6 + p).sin().abs();
+        }
+        match self.intent.expression {
+            Expression::Concerned => {
+                top = top.min(0.62);
+                bottom += 0.2;
+            }
+            Expression::Curious => top -= 0.06,
+            _ => {}
+        }
+        bottom += (self.bend.position.abs() * 0.015).min(0.18);
+        top -= (self.curl.position.abs() * 0.03).min(0.15);
+        if let Some(e) = self.entrance() {
+            // Nori peeks in tucked up and unfolds as it springs out.
+            top = 0.7 + (top - 0.7) * e.unfolded;
+            wings *= e.unfolded;
+            bottom *= e.unfolded;
+        }
+        [top, wings, wings, bottom]
     }
 
     fn paper_targets(&self) -> (f32, f32) {
@@ -759,6 +851,27 @@ impl Motion {
             let (bend, curl) = self.paper_targets();
             self.bend.step(bend, dt, spring::PAPER);
             self.curl.step(curl, dt, spring::PAPER);
+            // Follow-through: light flaps lag every change in the body's speed.
+            let (vy, vr) = (self.body.y.velocity, self.body.rotation.velocity);
+            let (dy, dr) = (vy - self.last_velocity.0, vr - self.last_velocity.1);
+            self.last_velocity = (vy, vr);
+            let goals = self.flap_targets(&target);
+            for flap in Flap::ALL {
+                let spring = &mut self.flaps[flap as usize];
+                spring.velocity += match flap {
+                    Flap::Top => dy * 0.035,
+                    Flap::Bottom => -dy * 0.035,
+                    Flap::Left => dr * 0.01,
+                    Flap::Right => -dr * 0.01,
+                };
+                spring.step(goals[flap as usize], dt, spring::FLAP);
+                // Paper cannot fold through itself: it seats with a crisp tap.
+                let (lo, hi) = flap.range();
+                if spring.position < lo || spring.position > hi {
+                    spring.position = spring.position.clamp(lo, hi);
+                    spring.velocity *= -0.35;
+                }
+            }
             let face = self.face_targets(&target);
             for (spring, goal) in self.face.springs().into_iter().zip(face.0) {
                 spring.step(goal, dt, spring::FACE);
@@ -802,6 +915,11 @@ impl Motion {
         }
         self.blink.settle(1.);
         self.contact = Body::default();
+        let goals = self.flap_targets(&target);
+        for (spring, goal) in self.flaps.iter_mut().zip(goals) {
+            spring.settle(goal);
+        }
+        self.last_velocity = (0., 0.);
     }
 
     /// Whether anything is still moving, so the view keeps drawing frames.
@@ -834,6 +952,11 @@ impl Motion {
                 .zip(goals.0)
                 .any(|(spring, goal)| !spring.near(goal, 0.025))
             || !self.blink.near(1., 0.025)
+            || self
+                .flaps
+                .iter()
+                .zip(self.flap_targets(&target))
+                .any(|(spring, goal)| !spring.near(goal, 0.005))
             || [self.contact.x, self.contact.y, self.contact.rotation]
                 .iter()
                 .any(|dent| !dent.near(0., 0.002))
@@ -941,7 +1064,7 @@ mod tests {
         assert!(!motion.enter("chat-1"));
         run(&mut motion, 2.);
         let peeking = motion.entrance().unwrap();
-        assert!(peeking.occluded && peeking.feed > 40.);
+        assert!(peeking.occluded && peeking.feed > 15.);
         run(&mut motion, 3.5);
         assert!(motion.entrance().is_none());
         assert!(motion.enter("chat-2"), "a new empty chat greets again");

@@ -35,6 +35,8 @@ pub(crate) struct Entrance {
     pub tilt: f32,
     /// Whether the edge still hides what is below it.
     pub occluded: bool,
+    /// How far the flaps have unfolded from the tucked shape Nori peeks in.
+    pub unfolded: f32,
 }
 
 pub(crate) fn pose(elapsed: f32) -> Entrance {
@@ -47,8 +49,9 @@ pub(crate) fn pose(elapsed: f32) -> Entrance {
     let landing = smooth(4.43, 4.6, elapsed) * (1. - smooth(4.6, 4.82, elapsed));
     let rebound = smooth(4.77, 4.92, elapsed) * (1. - smooth(4.92, 5.16, elapsed));
     Entrance {
-        // Lift the head clear of the edge, then crouch and spring into view.
-        feed: 105. - 47. * peek - 4. * head * head + 9. * anticipation - 71. * reveal
+        // Lift the eyes clear of the edge (Nori's face sits lower on its sheet
+        // than Boo's), then crouch and spring into view.
+        feed: 105. - 77. * peek - 4. * head * head + 9. * anticipation - 41. * reveal
             + 13. * settle,
         gaze: glance(elapsed),
         head,
@@ -63,6 +66,7 @@ pub(crate) fn pose(elapsed: f32) -> Entrance {
         lift: 5. * landing - 2. * rebound,
         tilt: -4. * anticipation + 8. * launch - 5. * landing + 1.8 * rebound,
         occluded: elapsed < 4.28,
+        unfolded: smooth(3.7, 4.4, elapsed),
     }
 }
 
@@ -74,7 +78,7 @@ mod tests {
     fn nori_starts_hidden_peeks_then_lands_in_place() {
         assert!(pose(0.).feed > 100.);
         let peeking = pose(2.);
-        assert!((50. ..65.).contains(&peeking.feed) && peeking.occluded);
+        assert!((20. ..35.).contains(&peeking.feed) && peeking.occluded);
         let done = pose(DURATION);
         assert!(done.feed.abs() < 0.5 && !done.occluded && (done.awaken - 1.).abs() < 1e-6);
     }

@@ -1,21 +1,24 @@
 //! Nori's origami artwork, rigged so the motion simulation can pose it.
 //!
-//! The bundled Living Paper SVG animates every part through the same path
-//! structure, so poses blend point by point. Three of its frames are used:
-//! the awake pose Nori normally holds, the folded rest pose it sinks into
-//! asleep, and the wide pose it opens toward with joy. Everything else (the
-//! float, lean, squash, bend, blink, gaze and smile) is drawn procedurally.
+//! The artwork is a square sheet with four triangular flaps, each hinged on
+//! the edge it shares with the sheet. Its awake and asleep frames give the
+//! shapes; everything else is drawn procedurally. The body keeps its cartoon
+//! squash, stretch, bend and curl, while the paper reads as paper: flaps
+//! swing on their creases in 3D and foreshorten, show the paper's other side
+//! once they pass edge-on, catch the light by their angle, cast soft shadows
+//! when lifted, and every edge stays straight and crisp.
 use gpui::{Bounds, ContentMask, PathBuilder, Pixels, Point, Rgba, Window, point, px, rgb};
 use roxmltree::{Document, Node};
 use svgtypes::{PathParser, PathSegment};
 
 use super::entrance::EDGE;
-use super::motion::Motion;
+use super::motion::{Flap, Motion};
 
 /// Seconds into the SVG's 8.8 s timeline for each pose used.
 const REST: f32 = 0.;
 const AWAKE: f32 = 2.05;
-const WIDE: f32 = 4.;
+/// The paper's light front, seen on the sheet and on opened flaps.
+const FRONT: u32 = 0xa0e3d0;
 
 /// The awake figure's centre line and vertical extent in artwork units, and
 /// how many artwork units one sheet unit of the motion simulation covers.
@@ -144,6 +147,34 @@ impl Shape {
                 .collect(),
         )
     }
+    /// Replace curved edges with straight ones between the same corners, for
+    /// crisp folded paper.
+    fn straight(&self) -> Shape {
+        let mut from = P::default();
+        Shape(
+            self.0
+                .iter()
+                .map(|s| {
+                    let seg = match *s {
+                        Seg::Quad(_, to) => Seg::Quad(from.lerp(to, 0.5), to),
+                        other => other,
+                    };
+                    match seg {
+                        Seg::Move(to) | Seg::Quad(_, to) | Seg::Cubic(_, _, to) => from = to,
+                        Seg::Close => {}
+                    }
+                    seg
+                })
+                .collect(),
+        )
+    }
+    /// The corner where segment `n` ends.
+    fn corner(&self, n: usize) -> P {
+        match self.0[n] {
+            Seg::Move(p) | Seg::Quad(_, p) | Seg::Cubic(_, _, p) => p,
+            Seg::Close => P::default(),
+        }
+    }
     /// Blend toward `other`, which has the same segments.
     fn lerp(&self, other: &Shape, t: f32) -> Shape {
         if t <= 0. {
@@ -168,12 +199,72 @@ impl Shape {
     }
 }
 
-/// One body part in the three poses, already aligned to the awake pose.
+/// A body part in its awake and asleep shapes, aligned to the awake pose.
+/// A flap's shapes are stored folded flat onto the sheet, whatever pose the
+/// artwork drew it in, so any openness can be posed from them.
 struct Part {
+    flap: Option<Flap>,
     awake: Shape,
     rest: Shape,
-    wide: Shape,
+    /// The sheet's colour awake and asleep, or a flap's back side.
     color: (u32, u32),
+}
+
+/// Mirror `p` across the line through `a` and `b`.
+fn reflect(p: P, a: P, b: P) -> P {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len = (dx * dx + dy * dy).max(1e-6);
+    let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len;
+    let foot = P {
+        x: a.x + dx * t,
+        y: a.y + dy * t,
+    };
+    P {
+        x: 2. * foot.x - p.x,
+        y: 2. * foot.y - p.y,
+    }
+}
+
+/// A flap's crease: its first corner and the corner two segments on.
+fn hinge(shape: &Shape) -> (P, P) {
+    (shape.corner(0), shape.corner(2))
+}
+
+/// Whether a flap lies opened out, away from the sheet centred at `inside`.
+fn is_open(shape: &Shape, inside: P) -> bool {
+    let (a, b) = hinge(shape);
+    let side = |p: P| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    side(shape.corner(4)) * side(inside) < 0.
+}
+
+/// Fold `shape` flat onto the sheet centred at `inside`.
+fn fold_onto(shape: Shape, inside: P) -> Shape {
+    if is_open(&shape, inside) {
+        let (a, b) = hinge(&shape);
+        shape.map(|p| reflect(p, a, b))
+    } else {
+        shape
+    }
+}
+
+/// Swing a flat-folded flap open by `openness` about its crease, as seen
+/// from the front: points move toward the crease by the cosine of the turn
+/// and cross to the far side once it passes edge-on.
+fn swing(shape: &Shape, openness: f32) -> Shape {
+    let (a, b) = hinge(shape);
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len = (dx * dx + dy * dy).sqrt().max(1e-6);
+    let (ux, uy) = (dx / len, dy / len);
+    let squeeze = (openness * std::f32::consts::PI).cos();
+    shape.map(|p| {
+        let (rx, ry) = (p.x - a.x, p.y - a.y);
+        let along = rx * ux + ry * uy;
+        let across = (-rx * uy + ry * ux) * squeeze;
+        P {
+            x: a.x + along * ux - across * uy,
+            y: a.y + along * uy + across * ux,
+        }
+    })
 }
 
 pub struct Rig {
@@ -239,7 +330,7 @@ impl Rig {
         };
         let awake_feet = feet(AWAKE);
         let shift = |at: f32| awake_feet.sub(feet(at));
-        let (rest_shift, wide_shift) = (shift(REST), shift(WIDE));
+        let rest_shift = shift(REST);
         let pose = |node: Node, at: f32, by: P| {
             let all = path_frames(node);
             Shape::parse(all[index(all.len(), at)]).map(|p| p.add(by))
@@ -248,19 +339,44 @@ impl Rig {
             Some(colors) => hex(colors[index(colors.len(), at)]),
             None => hex(node.attribute("fill").unwrap_or("#000000")),
         };
+        let sheet_awake = pose(part("sheet"), AWAKE, P::default()).center();
+        let sheet_rest = pose(part("sheet"), REST, rest_shift).center();
         let mut parts = Vec::new();
         let mut face_after = 0;
         for node in &paths {
-            match node.attribute("data-part") {
-                Some("eye-left" | "eye-right" | "mouth") => face_after = parts.len(),
-                Some(_) => parts.push(Part {
-                    awake: pose(*node, AWAKE, P::default()),
-                    rest: pose(*node, REST, rest_shift),
-                    wide: pose(*node, WIDE, wide_shift),
+            let flap = match node.attribute("data-part") {
+                Some("eye-left" | "eye-right" | "mouth") => {
+                    face_after = parts.len();
+                    continue;
+                }
+                Some("top") => Some(Flap::Top),
+                Some("left") => Some(Flap::Left),
+                Some("right") => Some(Flap::Right),
+                Some("bottom") => Some(Flap::Bottom),
+                Some(_) => None,
+                None => continue,
+            };
+            let awake = pose(*node, AWAKE, P::default()).straight();
+            let rest = pose(*node, REST, rest_shift).straight();
+            parts.push(match flap {
+                Some(flap) => {
+                    // The back is whichever colour the artwork shows folded.
+                    let open = is_open(&awake, sheet_awake);
+                    let back = color(*node, if open { REST } else { AWAKE });
+                    Part {
+                        flap: Some(flap),
+                        awake: fold_onto(awake, sheet_awake),
+                        rest: fold_onto(rest, sheet_rest),
+                        color: (back, back),
+                    }
+                }
+                None => Part {
+                    flap: None,
+                    awake,
+                    rest,
                     color: (color(*node, AWAKE), color(*node, REST)),
-                }),
-                None => {}
-            }
+                },
+            });
         }
         let eye = |name: &str| {
             let node = part(name);
@@ -322,10 +438,10 @@ impl Rig {
                 point(bounds.right() + px(1000.), edge),
             );
             window.with_content_mask(Some(ContentMask { bounds: above }), |window| {
-                self.paint_posed(pose, scale, origin, dark, window)
+                self.paint_posed(pose, scale, origin, dark, &mut WindowPen(window))
             });
         } else {
-            self.paint_posed(pose, scale, origin, dark, window);
+            self.paint_posed(pose, scale, origin, dark, &mut WindowPen(window));
         }
     }
 
@@ -335,14 +451,17 @@ impl Rig {
         scale: f32,
         origin: Point<Pixels>,
         dark: bool,
-        window: &mut Window,
+        pen: &mut dyn Pen,
     ) {
         let feed = pose.feed * K;
         let screen = |p: P| origin + point(px(p.x * scale), px((p.y + feed) * scale));
         let (sin, cos) = pose.rotation.to_radians().sin_cos();
+        // Squash and stretch keep the sheet's area, so it never looks to
+        // gain or lose paper.
+        let (sx, sy) = ((pose.sx / pose.sy).sqrt(), (pose.sy / pose.sx).sqrt());
         let body = |p: P| {
             let d = p.sub(PIVOT);
-            let (x, y) = (d.x * pose.sx, d.y * pose.sy);
+            let (x, y) = (d.x * sx, d.y * sy);
             screen(P {
                 x: PIVOT.x + pose.x * K + x * cos - y * sin,
                 y: PIVOT.y + pose.y * K + x * sin + y * cos,
@@ -358,23 +477,68 @@ impl Rig {
             }
         };
         let fill =
-            |shape: &Shape, color: Rgba, window: &mut Window, f: &dyn Fn(P) -> Point<Pixels>| {
-                let mut builder = PathBuilder::fill();
-                trace(&mut builder, shape, f);
-                if let Ok(path) = builder.build() {
-                    window.paint_path(path, color);
-                }
+            |shape: &Shape, color: Rgba, pen: &mut dyn Pen, f: &dyn Fn(P) -> Point<Pixels>| {
+                pen.fill(&trace(shape, f), color)
             };
         let tone = |color: u32| shade(color, dark);
+        let place = |p: P| body(paper(p));
+        // The sheet catches the light as it leans and bends.
+        let tilt = (pose.rotation * 0.005 + pose.bend * 0.003).clamp(-0.1, 0.1);
+        let crease_ink = Rgba {
+            a: if dark { 0.35 } else { 0.25 },
+            ..tone(0x183f38)
+        };
         for (i, part) in self.parts.iter().enumerate() {
-            let shape = part
-                .awake
-                .lerp(&part.rest, pose.sleep)
-                .lerp(&part.wide, pose.unfold);
-            let color = mix(tone(part.color.0), tone(part.color.1), pose.sleep);
-            fill(&shape, color, window, &|p| body(paper(p)));
+            let shape = part.awake.lerp(&part.rest, pose.sleep);
+            match part.flap {
+                None => {
+                    let color = mix(tone(part.color.0), tone(part.color.1), pose.sleep);
+                    fill(&shape, brighten(color, 1. + tilt), pen, &place);
+                }
+                Some(flap) => {
+                    let openness = pose.flaps[flap as usize];
+                    let facing = (openness * std::f32::consts::PI).cos();
+                    let posed = swing(&shape, openness);
+                    // A flap lifted off the sheet throws a soft shadow onto it.
+                    let lift = (openness * std::f32::consts::PI).sin();
+                    if facing > 0. && lift > 0.02 && matches!(flap, Flap::Top | Flap::Bottom) {
+                        let drop = P {
+                            x: 1.5 + 4. * lift,
+                            y: 2. + 6. * lift,
+                        };
+                        let shadow = Rgba {
+                            a: 0.18 * lift,
+                            ..rgb(0x0b1f1b)
+                        };
+                        fill(&swing(&shape, openness * 0.5), shadow, pen, &|p| {
+                            place(p.add(drop))
+                        });
+                    }
+                    // Past edge-on the paper's other side comes into view, and
+                    // a flap turned toward edge-on catches less light.
+                    let side = if facing >= 0. {
+                        tone(part.color.0)
+                    } else {
+                        tone(FRONT)
+                    };
+                    // The crest faces up, toward the light.
+                    let crest = if flap == Flap::Top { 0.07 } else { 0. };
+                    let light = 0.72 + 0.28 * facing.abs() + crest - tilt * 0.5;
+                    fill(&posed, brighten(side, light), pen, &place);
+                    // The crease follows the sheet's edge through its corner.
+                    pen.stroke(
+                        &[
+                            Op::Move(place(shape.corner(0))),
+                            Op::Line(place(shape.corner(1))),
+                            Op::Line(place(shape.corner(2))),
+                        ],
+                        scale.max(0.5),
+                        crease_ink,
+                    );
+                }
+            }
             if i + 1 == self.face_after.max(1) {
-                self.paint_face(pose, scale, &paper, &body, dark, window);
+                self.paint_face(pose, scale, &paper, &body, dark, pen);
             }
         }
     }
@@ -386,7 +550,7 @@ impl Rig {
         paper: &dyn Fn(P) -> P,
         body: &dyn Fn(P) -> Point<Pixels>,
         dark: bool,
-        window: &mut Window,
+        pen: &mut dyn Pen,
     ) {
         let center = self.eyes[0].awake.lerp(self.eyes[1].awake, 0.5);
         // The face rides the sheet: follow its bend where the face sits.
@@ -433,25 +597,14 @@ impl Rig {
                     y: at.y + x * s + y * c,
                 }
             });
-            let mut builder = PathBuilder::fill();
-            trace(&mut builder, &shape, body);
-            if let Ok(path) = builder.build() {
-                window.paint_path(path, shade(eye.color, dark));
-            }
+            pen.fill(&trace(&shape, body), shade(eye.color, dark));
             if pose.cheeks > 0.01 {
                 let cheek = at.add(P { x: 0., y: 11. });
-                let mut builder = PathBuilder::fill();
-                ellipse(&mut builder, cheek, 5.2, 2.5, body);
-                if let Ok(path) = builder.build() {
-                    let blush = rgb(0xff7b8c);
-                    window.paint_path(
-                        path,
-                        Rgba {
-                            a: pose.cheeks * 0.35,
-                            ..blush
-                        },
-                    );
-                }
+                let blush = Rgba {
+                    a: pose.cheeks * 0.35,
+                    ..rgb(0xff7b8c)
+                };
+                pen.fill(&ellipse(cheek, 5.2, 2.5, body), blush);
             }
         }
         let (awake, rest, ink) = self.mouth;
@@ -460,46 +613,93 @@ impl Rig {
             y: 0.,
         });
         let half = 4.4 * pose.mouth_width;
-        let mut builder = PathBuilder::stroke(px(2. * scale));
-        builder.move_to(body(P {
-            x: mid.x - half,
-            y: mid.y,
-        }));
-        builder.curve_to(
-            body(P {
-                x: mid.x + half,
-                y: mid.y,
-            }),
-            body(P {
-                x: mid.x,
-                y: mid.y + pose.smile * 4.4,
-            }),
+        let ink = shade(ink, dark);
+        pen.stroke(
+            &[
+                Op::Move(body(P {
+                    x: mid.x - half,
+                    y: mid.y,
+                })),
+                Op::Quad(
+                    body(P {
+                        x: mid.x,
+                        y: mid.y + pose.smile * 4.4,
+                    }),
+                    body(P {
+                        x: mid.x + half,
+                        y: mid.y,
+                    }),
+                ),
+            ],
+            2. * scale,
+            Rgba {
+                a: ink.a * pose.mouth,
+                ..ink
+            },
         );
+    }
+}
+
+/// One step of a path, in window coordinates.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Op {
+    Move(Point<Pixels>),
+    Line(Point<Pixels>),
+    /// A quadratic curve: control point, then end.
+    Quad(Point<Pixels>, Point<Pixels>),
+    /// A cubic curve: two control points, then end.
+    Cubic(Point<Pixels>, Point<Pixels>, Point<Pixels>),
+    Close,
+}
+
+/// Where the rig draws: the window, or an SVG in tests.
+pub(crate) trait Pen {
+    fn fill(&mut self, path: &[Op], color: Rgba);
+    fn stroke(&mut self, path: &[Op], width: f32, color: Rgba);
+}
+
+struct WindowPen<'a>(&'a mut Window);
+
+impl WindowPen<'_> {
+    fn paint(&mut self, mut builder: PathBuilder, path: &[Op], color: Rgba) {
+        for op in path {
+            match *op {
+                Op::Move(p) => builder.move_to(p),
+                Op::Line(p) => builder.line_to(p),
+                Op::Quad(c, to) => builder.curve_to(to, c),
+                Op::Cubic(c1, c2, to) => builder.cubic_bezier_to(to, c1, c2),
+                Op::Close => builder.close(),
+            }
+        }
         if let Ok(path) = builder.build() {
-            let ink = shade(ink, dark);
-            window.paint_path(
-                path,
-                Rgba {
-                    a: ink.a * pose.mouth,
-                    ..ink
-                },
-            );
+            self.0.paint_path(path, color);
         }
     }
 }
 
-fn trace(builder: &mut PathBuilder, shape: &Shape, f: &dyn Fn(P) -> Point<Pixels>) {
-    for seg in &shape.0 {
-        match *seg {
-            Seg::Move(a) => builder.move_to(f(a)),
-            Seg::Quad(c, to) => builder.curve_to(f(to), f(c)),
-            Seg::Cubic(c1, c2, to) => builder.cubic_bezier_to(f(to), f(c1), f(c2)),
-            Seg::Close => builder.close(),
-        }
+impl Pen for WindowPen<'_> {
+    fn fill(&mut self, path: &[Op], color: Rgba) {
+        self.paint(PathBuilder::fill(), path, color);
+    }
+    fn stroke(&mut self, path: &[Op], width: f32, color: Rgba) {
+        self.paint(PathBuilder::stroke(px(width)), path, color);
     }
 }
 
-fn ellipse(builder: &mut PathBuilder, c: P, rx: f32, ry: f32, f: &dyn Fn(P) -> Point<Pixels>) {
+fn trace(shape: &Shape, f: &dyn Fn(P) -> Point<Pixels>) -> Vec<Op> {
+    shape
+        .0
+        .iter()
+        .map(|seg| match *seg {
+            Seg::Move(a) => Op::Move(f(a)),
+            Seg::Quad(c, to) => Op::Quad(f(c), f(to)),
+            Seg::Cubic(c1, c2, to) => Op::Cubic(f(c1), f(c2), f(to)),
+            Seg::Close => Op::Close,
+        })
+        .collect()
+}
+
+fn ellipse(c: P, rx: f32, ry: f32, f: &dyn Fn(P) -> Point<Pixels>) -> Vec<Op> {
     const K4: f32 = 0.5523;
     let at = |x: f32, y: f32| {
         f(P {
@@ -507,12 +707,14 @@ fn ellipse(builder: &mut PathBuilder, c: P, rx: f32, ry: f32, f: &dyn Fn(P) -> P
             y: c.y + y,
         })
     };
-    builder.move_to(at(rx, 0.));
-    builder.cubic_bezier_to(at(0., ry), at(rx, ry * K4), at(rx * K4, ry));
-    builder.cubic_bezier_to(at(-rx, 0.), at(-rx * K4, ry), at(-rx, ry * K4));
-    builder.cubic_bezier_to(at(0., -ry), at(-rx, -ry * K4), at(-rx * K4, -ry));
-    builder.cubic_bezier_to(at(rx, 0.), at(rx * K4, -ry), at(rx, -ry * K4));
-    builder.close();
+    vec![
+        Op::Move(at(rx, 0.)),
+        Op::Cubic(at(rx, ry * K4), at(rx * K4, ry), at(0., ry)),
+        Op::Cubic(at(-rx * K4, ry), at(-rx, ry * K4), at(-rx, 0.)),
+        Op::Cubic(at(-rx, -ry * K4), at(-rx * K4, -ry), at(0., -ry)),
+        Op::Cubic(at(rx * K4, -ry), at(rx, -ry * K4), at(rx, 0.)),
+        Op::Close,
+    ]
 }
 
 /// In dark mode, map the artwork's shades between its ink and its front
@@ -525,6 +727,15 @@ fn shade(color: u32, dark: bool) -> Rgba {
     let (ink, face) = (rgb(0x183f38), rgb(0x9fe2cf));
     let depth = ((face.g - paper.g) / (face.g - ink.g)).clamp(0., 1.);
     rgb(0xf4ac82).blend(rgb(0x472e2a).alpha(depth))
+}
+
+fn brighten(color: Rgba, by: f32) -> Rgba {
+    Rgba {
+        r: (color.r * by).clamp(0., 1.),
+        g: (color.g * by).clamp(0., 1.),
+        b: (color.b * by).clamp(0., 1.),
+        a: color.a,
+    }
 }
 
 fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
@@ -563,7 +774,8 @@ pub(crate) struct Snapshot {
     sleep: f32,
     cheeks: f32,
     smirk: f32,
-    unfold: f32,
+    /// How open each flap is.
+    flaps: [f32; 4],
     /// How far below its place the entrance holds Nori, in sheet units.
     feed: f32,
     occluded: bool,
@@ -601,7 +813,7 @@ impl Snapshot {
             sleep,
             cheeks: f.cheeks.position.clamp(0., 1.),
             smirk: f.smirk.position,
-            unfold: f.unfold.position.clamp(0., 1.),
+            flaps: std::array::from_fn(|i| motion.flaps[i].position),
             feed: entrance.map_or(0., |e| e.feed),
             occluded: entrance.is_some_and(|e| e.occluded),
             mouth: entrance.map_or(1., |e| e.mouth),
@@ -621,9 +833,15 @@ mod tests {
             rig.face_after, 3,
             "the face sits between the sheet and its flaps"
         );
+        let flaps: Vec<_> = rig.parts.iter().filter_map(|p| p.flap).collect();
+        assert_eq!(flaps, [Flap::Left, Flap::Right, Flap::Top, Flap::Bottom]);
         for part in &rig.parts {
             assert_eq!(part.awake.0.len(), part.rest.0.len());
-            assert_eq!(part.awake.0.len(), part.wide.0.len());
+        }
+        // Every flap is stored folded onto the sheet, back colour outward.
+        let sheet = rig.parts.iter().find(|p| p.flap.is_none()).unwrap();
+        for part in rig.parts.iter().filter(|p| p.flap.is_some()) {
+            assert!(!is_open(&part.awake, sheet.awake.center()));
         }
         // Open eyes are much taller than the closed, sleeping ones.
         let height = |s: &Shape| {
@@ -632,6 +850,163 @@ mod tests {
                 - ys.iter().cloned().fold(f32::MAX, f32::min)
         };
         assert!(height(&rig.eyes[0].open) > 3. * height(&rig.eyes[0].closed));
+    }
+
+    #[test]
+    fn a_flap_swings_through_edge_on_to_its_mirror_image() {
+        let flap =
+            Shape::parse("M0 0Q2 0 5 0Q7 0 10 0Q9 3 7.5 5Q6 8 5 10Q4 8 2.5 5Q1 3 0 0Z").straight();
+        let edge_on = swing(&flap, 0.5);
+        assert!(
+            edge_on.points().all(|p| p.y.abs() < 1e-4),
+            "flat onto the crease"
+        );
+        let open = swing(&flap, 1.);
+        assert!(
+            (open.corner(4).y + 10.).abs() < 1e-4,
+            "mirrored across the crease"
+        );
+        assert_eq!(swing(&flap, 0.).corner(4), flap.corner(4));
+    }
+
+    struct SvgPen(String);
+
+    impl SvgPen {
+        fn d(path: &[Op]) -> String {
+            let xy = |p: Point<Pixels>| format!("{:.2} {:.2}", f32::from(p.x), f32::from(p.y));
+            path.iter()
+                .map(|op| match *op {
+                    Op::Move(p) => format!("M{}", xy(p)),
+                    Op::Line(p) => format!("L{}", xy(p)),
+                    Op::Quad(c, p) => format!("Q{} {}", xy(c), xy(p)),
+                    Op::Cubic(a, b, p) => format!("C{} {} {}", xy(a), xy(b), xy(p)),
+                    Op::Close => "Z".into(),
+                })
+                .collect()
+        }
+        fn color(c: Rgba) -> String {
+            let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+            format!("rgba({},{},{},{:.3})", byte(c.r), byte(c.g), byte(c.b), c.a)
+        }
+    }
+
+    impl Pen for SvgPen {
+        fn fill(&mut self, path: &[Op], color: Rgba) {
+            self.0 += &format!(
+                r#"<path d="{}" fill="{}"/>"#,
+                Self::d(path),
+                Self::color(color)
+            );
+        }
+        fn stroke(&mut self, path: &[Op], width: f32, color: Rgba) {
+            self.0 += &format!(
+                r#"<path d="{}" fill="none" stroke="{}" stroke-width="{width:.2}" stroke-linecap="round"/>"#,
+                Self::d(path),
+                Self::color(color)
+            );
+        }
+    }
+
+    /// Draw `snapshot` as one SVG cell of a contact sheet.
+    fn cell(rig: &Rig, snapshot: &Snapshot, size: f32, dark: bool) -> String {
+        let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(size), px(size)));
+        let (scale, origin) = Rig::fit(bounds);
+        let mut pen = SvgPen(String::new());
+        rig.paint_posed(snapshot, scale, origin, dark, &mut pen);
+        if snapshot.occluded {
+            let edge = f32::from(origin.y) + (TOP + (EDGE - 25.15) * K) * scale;
+            format!(
+                r#"<clipPath id="e"><rect width="{size}" height="{edge}"/></clipPath><g clip-path="url(#e)">{}</g>"#,
+                pen.0
+            )
+        } else {
+            pen.0
+        }
+    }
+
+    /// Render a contact sheet of Nori's poses into `$NORI_SHEET`, to look at
+    /// the rig without a window: `NORI_SHEET=/tmp/nori cargo test contact`.
+    #[test]
+    fn contact_sheet_of_poses() {
+        use super::super::gestures::Action;
+        use super::super::motion::{Activity, Expression, Intent};
+        let Ok(dir) = std::env::var("NORI_SHEET") else {
+            return;
+        };
+        let rig = Rig::load();
+        let run = |m: &mut Motion, seconds: f32| {
+            for _ in 0..(seconds * 120.) as usize {
+                m.advance(1. / 120.);
+            }
+        };
+        let mut poses: Vec<(&str, Motion)> = Vec::new();
+        poses.push(("awake", Motion::new(Intent::default(), 0)));
+        let mut m = Motion::new(Intent::default(), 0);
+        run(&mut m, 1.1);
+        poses.push(("idle float", m));
+        for (name, at) in [
+            ("celebrate crouch", 0.25),
+            ("celebrate jump", 0.6),
+            ("celebrate land", 0.95),
+        ] {
+            let mut m = Motion::new(Intent::default(), 0);
+            m.react("c", Action::Celebrate, 1.);
+            run(&mut m, at);
+            poses.push((name, m));
+        }
+        let mut m = Motion::new(Intent::default(), 0);
+        m.react("a", Action::Acknowledge, 1.);
+        run(&mut m, 0.45);
+        poses.push(("acknowledge", m));
+        for (name, expression, activity) in [
+            ("curious", Expression::Curious, Activity::Waiting),
+            ("concerned", Expression::Concerned, Activity::Stopped),
+            ("asleep", Expression::Asleep, Activity::Idle),
+            ("happy done", Expression::Happy, Activity::Stopped),
+        ] {
+            let mut m = Motion::new(Intent::default(), 0);
+            m.set_intent(Intent {
+                expression,
+                activity,
+                attentive: expression == Expression::Curious,
+                ..Intent::default()
+            });
+            run(&mut m, 2.);
+            poses.push((name, m));
+        }
+        let mut m = Motion::new(Intent::default(), 0);
+        m.poke(102., 80.);
+        run(&mut m, 0.12);
+        poses.push(("poke side", m));
+        for (name, at) in [("entrance peek", 2.), ("entrance launch", 3.95)] {
+            let mut m = Motion::new(Intent::default(), 0);
+            m.enter("w");
+            run(&mut m, at);
+            poses.push((name, m));
+        }
+        let size = 240.;
+        for dark in [false, true] {
+            let mut svg = String::new();
+            for (i, (name, motion)) in poses.iter().enumerate() {
+                let (x, y) = ((i % 4) as f32 * size, (i / 4) as f32 * (size + 24.));
+                svg += &format!(
+                    r#"<g transform="translate({x} {y})"><rect width="{size}" height="{size}" fill="{}"/>{}<text x="8" y="{}" font-family="sans-serif" font-size="14" fill="{}">{name}</text></g>"#,
+                    if dark { "#1d1d1f" } else { "#f6f5f1" },
+                    cell(&rig, &Snapshot::of(motion), size, dark),
+                    size + 18.,
+                    if dark { "#ddd" } else { "#333" },
+                );
+            }
+            let rows = poses.len().div_ceil(4) as f32;
+            let file = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}" style="background:{}">{svg}</svg>"#,
+                size * 4.,
+                rows * (size + 24.),
+                if dark { "#111" } else { "#fff" }
+            );
+            let name = if dark { "dark.svg" } else { "light.svg" };
+            std::fs::write(std::path::Path::new(&dir).join(name), file).unwrap();
+        }
     }
 
     #[test]
