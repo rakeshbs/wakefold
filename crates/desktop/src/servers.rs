@@ -588,7 +588,12 @@ impl Servers {
                     Glow::clear(colors.tint),
                 ))
                 .child(div().flex_1())
-                .child(crate::theme::toggle_button(false, cx));
+                .child(crate::motion::glowing(
+                    crate::theme::toggle_button(false, cx),
+                    "rail-toggle-theme",
+                    2.,
+                    Glow::clear(colors.tint),
+                ));
         }
         let mut side = column()
             .w(px(SIDEBAR_WIDTH))
@@ -596,7 +601,6 @@ impl Servers {
             .h_full()
             .px_3()
             .pb_3()
-            .gap_1()
             .child(
                 // The traffic lights sit over the empty, draggable start of this row.
                 row()
@@ -626,24 +630,22 @@ impl Servers {
                 nav_glow(colors, false),
             ))
             .child(
-                row()
-                    .mt_3()
-                    .px_1()
-                    .justify_between()
-                    .child(label("Servers", text::SMALL, colors.muted))
-                    .child(crate::motion::glowing(
-                        icon_button("add-server", Icon::Plus, "Add server", colors)
-                            .on_click(cx.listener(|s, _, _, cx| s.show_form(cx))),
-                        "add-server",
-                        2.,
-                        Glow::clear(colors.tint),
-                    )),
+                section("Servers", colors).child(crate::motion::glowing(
+                    icon_button("add-server", Icon::Plus, "Add server", colors)
+                        .on_click(cx.listener(|s, _, _, cx| s.show_form(cx))),
+                    "add-server",
+                    2.,
+                    Glow::clear(colors.tint),
+                )),
             );
         // Show the actual rows, with scrolling once the list reaches five servers.
         let visible_servers = (1 + self.profiles.servers.len()).min(5);
         let mut servers = column()
             .id("server-list")
-            .h(px(visible_servers as f32 * SERVER_ROW_HEIGHT))
+            .gap(px(space::HAIRLINE))
+            .h(px(visible_servers as f32
+                * (SERVER_ROW_HEIGHT + space::HAIRLINE)
+                - space::HAIRLINE))
             .flex_none()
             .overflow_y_scrollbar();
         for (i, p) in std::iter::once(Profile::local())
@@ -653,17 +655,10 @@ impl Servers {
             let selected = self.active.url == p.url;
             servers = servers.child(crate::motion::glowing(
                 hit(format!("profile-{i}"))
-                    .gap_2()
-                    .px_3()
+                    .gap(px(space::ICON_GAP))
+                    .px(px(ROW_INSET))
                     .h(px(SERVER_ROW_HEIGHT))
                     .flex_none()
-                    .when(self.active.url == p.url, |row| {
-                        row.child(dot(if matches!(self.status, Status::Connected) {
-                            colors.accent
-                        } else {
-                            colors.warning
-                        }))
-                    })
                     .child(
                         if p.url == LOCAL {
                             Icon::Computer
@@ -672,21 +667,31 @@ impl Servers {
                         }
                         .draw(16., colors.text),
                     )
-                    .child(label(p.name.clone(), text::UI, colors.text).truncate())
+                    .child(
+                        label(p.name.clone(), text::UI, colors.text)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    // The connection dot trails the name so every row's icon
+                    // keeps the same left edge.
+                    .when(selected, |row| {
+                        row.child(dot(if matches!(self.status, Status::Connected) {
+                            colors.accent
+                        } else {
+                            colors.warning
+                        }))
+                    })
                     .on_click(cx.listener(move |s, _, _, cx| s.connect(p.clone(), cx))),
                 format!("profile-{i}"),
                 1.,
                 nav_glow(colors, selected),
             ));
         }
-        side = side.child(servers).child(
-            label("Saved chats", text::SMALL, colors.muted)
-                .px_1()
-                .mt_4()
-                .mb_1(),
-        );
+        side = side.child(servers).child(section("Saved chats", colors));
         let mut chats = column()
             .id("saved-chats")
+            .gap(px(space::HAIRLINE))
             .flex_1()
             .min_h_0()
             .overflow_y_scrollbar();
@@ -695,10 +700,10 @@ impl Servers {
             chats = chats.child(crate::motion::glowing(
                 hit(format!("chat-{id}"))
                     .flex_none()
-                    .gap_2()
-                    .px_2()
-                    .py_2()
-                    .child(Icon::Chat.draw(15., colors.muted))
+                    .h(px(height::ROW))
+                    .gap(px(space::ICON_GAP))
+                    .px(px(ROW_INSET))
+                    .child(Icon::Chat.draw(16., colors.muted))
                     .child(
                         label(
                             c.title.as_deref().unwrap_or("Empty chat").to_owned(),
@@ -720,29 +725,35 @@ impl Servers {
                 ),
             ));
         }
-        side.child(chats)
-            .child(
-                column()
-                    .flex_none()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(colors.border))
-                    .child(crate::motion::glowing_fill(
-                        nav(
-                            colors,
-                            "mcp-servers",
-                            Icon::Plug,
-                            "MCP servers",
-                            self.mcp.is_some(),
-                        )
-                        .flex_1()
-                        .on_click(cx.listener(|s, _, _, cx| s.show_mcp(cx))),
+        side.child(chats).child(
+            column()
+                .flex_none()
+                .mt(px(space::SM))
+                .pt(px(space::SM))
+                .gap(px(space::HAIRLINE))
+                .border_t_1()
+                .border_color(rgb(colors.border))
+                .child(crate::motion::glowing_fill(
+                    nav(
+                        colors,
                         "mcp-servers",
-                        1.,
-                        nav_glow(colors, self.mcp.is_some()),
-                    )),
-            )
-            .child(crate::theme::toggle_button(true, cx))
+                        Icon::Plug,
+                        "MCP servers",
+                        self.mcp.is_some(),
+                    )
+                    .flex_1()
+                    .on_click(cx.listener(|s, _, _, cx| s.show_mcp(cx))),
+                    "mcp-servers",
+                    1.,
+                    nav_glow(colors, self.mcp.is_some()),
+                ))
+                .child(crate::motion::glowing(
+                    crate::theme::toggle_button(true, cx),
+                    "toggle-theme",
+                    1.,
+                    Glow::clear(colors.tint),
+                )),
+        )
     }
     fn form(&self, form: &AddServer, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);

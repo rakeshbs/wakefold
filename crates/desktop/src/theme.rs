@@ -200,7 +200,7 @@ pub(crate) fn toggle_button(expanded: bool, cx: &App) -> gpui::Stateful<gpui::Di
         icons::Icon,
         style::{hit, label},
     };
-    use gpui::{prelude::*, px, rgb};
+    use gpui::{prelude::*, px};
     let colors = palette(cx);
     let (icon, title) = match current(cx) {
         Theme::Dark => (Icon::Sun, "Light mode"),
@@ -209,10 +209,9 @@ pub(crate) fn toggle_button(expanded: bool, cx: &App) -> gpui::Stateful<gpui::Di
     hit("toggle-theme")
         .flex_none()
         .h(px(crate::style::height::ROW))
-        .px_3()
-        .gap_3()
-        .hover(move |s| s.bg(rgb(colors.tint)))
-        .child(icon.draw(16., colors.muted))
+        .px(px(crate::style::ROW_INSET))
+        .gap(px(crate::style::space::ICON_GAP))
+        .child(icon.draw(16., colors.text))
         .when(expanded, |button| {
             button.child(label(title, crate::style::text::UI, colors.text))
         })

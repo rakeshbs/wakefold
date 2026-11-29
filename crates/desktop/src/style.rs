@@ -18,6 +18,23 @@ pub(crate) mod height {
     pub(crate) const HEADER: f32 = 48.;
 }
 
+/// The spacing scale, on a 4 pt grid. Related things sit closer together
+/// than unrelated ones: use the small steps inside a group and the large
+/// steps between groups.
+pub(crate) mod space {
+    /// Between rows of one list.
+    pub(crate) const HAIRLINE: f32 = 2.;
+    pub(crate) const XS: f32 = 4.;
+    pub(crate) const SM: f32 = 8.;
+    /// Between an icon and its text.
+    pub(crate) const ICON_GAP: f32 = 10.;
+    /// Between sections, and the padding around a page.
+    pub(crate) const XL: f32 = 24.;
+}
+/// Horizontal padding inside every sidebar row and section label, so their
+/// icons and text share one left edge.
+pub(crate) const ROW_INSET: f32 = 10.;
+
 pub(crate) fn column() -> Div {
     div().flex().flex_col()
 }
@@ -107,9 +124,10 @@ pub(crate) fn nav(
     selected: bool,
 ) -> Stateful<Div> {
     hit(id)
-        .gap_3()
+        .gap(px(space::ICON_GAP))
         .h(px(height::ROW))
-        .px_3()
+        .flex_none()
+        .px(px(ROW_INSET))
         .bg(rgb(if selected {
             colors.tint
         } else {
@@ -128,6 +146,18 @@ pub(crate) fn tile(icon: Icon, tint: u32, ink: u32) -> Div {
         .child(icon.draw(17., ink))
 }
 
+/// A muted label that heads a group of sidebar rows, with room for one
+/// trailing control.
+pub(crate) fn section(title: &'static str, colors: crate::theme::Palette) -> Div {
+    row()
+        .h(px(height::ICON_BUTTON))
+        .flex_none()
+        .mt(px(space::XL - space::XS))
+        .mb(px(space::XS))
+        .pl(px(ROW_INSET))
+        .justify_between()
+        .child(label(title, text::SMALL, colors.muted).font_weight(FontWeight::MEDIUM))
+}
 /// The glow for a [`nav`] row.
 pub(crate) fn nav_glow(colors: crate::theme::Palette, selected: bool) -> crate::motion::Glow {
     crate::motion::Glow::new(

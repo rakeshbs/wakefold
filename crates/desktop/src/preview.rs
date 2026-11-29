@@ -237,7 +237,12 @@ impl Desktop {
                 .mb_2(),
         )
         .child(list)
-        .child(crate::theme::toggle_button(true, cx))
+        .child(crate::motion::glowing(
+            crate::theme::toggle_button(true, cx),
+            "toggle-theme",
+            0.,
+            crate::motion::Glow::clear(colors.tint),
+        ))
         .child(
             row()
                 .gap_2()
