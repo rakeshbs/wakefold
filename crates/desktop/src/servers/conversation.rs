@@ -382,33 +382,44 @@ impl Servers {
         }
         Some(card)
     }
+    fn events_open(&self, run: i64) -> bool {
+        self.run == Some(run) && self.conversation.show_events
+    }
+    fn toggle_events(&mut self, run: i64, cx: &mut Context<Self>) {
+        let open = self.events_open(run);
+        self.follow_run(Some(run), cx);
+        self.conversation.show_events = !open;
+        cx.notify();
+    }
+    fn event_entries(&self, cx: &mut Context<Self>) -> Div {
+        let colors = crate::theme::palette(cx);
+        let mut entries = column()
+            .flex_none()
+            .p_2()
+            .gap_1()
+            .rounded_md()
+            .bg(rgb(colors.sidebar));
+        for e in self.events.iter().rev() {
+            entries = entries.child(label(
+                format!("{}  ·  {}", e.sequence, e.event.kind.replace('_', " ")),
+                text::SMALL,
+                colors.muted,
+            ));
+        }
+        entries
+    }
     fn event_list(&self, run: i64, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
-        let active = self.run == Some(run) && self.conversation.show_events;
-        let mut list = column().gap_1().child(
+        let active = self.events_open(run);
+        let list = column().gap_1().child(
             hit(format!("events-{run}"))
                 .py_1()
                 .gap_2()
                 .child(if active { Icon::Down } else { Icon::Right }.draw(12., colors.muted))
                 .child(label("Run events", text::SMALL, colors.muted))
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.follow_run(Some(run), cx);
-                    s.conversation.show_events = !active;
-                    cx.notify();
-                })),
+                .on_click(cx.listener(move |s, _, _, cx| s.toggle_events(run, cx))),
         );
-        if active {
-            let mut entries = column().flex_none().p_2().gap_1().bg(rgb(colors.sidebar));
-            for e in self.events.iter().rev() {
-                entries = entries.child(label(
-                    format!("{}  ·  {}", e.sequence, e.event.kind.replace('_', " ")),
-                    text::SMALL,
-                    colors.muted,
-                ));
-            }
-            list = list.child(entries);
-        }
-        list
+        list.when(active, |list| list.child(self.event_entries(cx)))
     }
     fn turn(
         &self,
@@ -421,13 +432,18 @@ impl Servers {
         #[cfg(test)]
         TURNS_RENDERED.with(|count| count.set(count.get() + 1));
         let id = root.run_id;
-        let expanded = self
-            .conversation
-            .activity_expanded
-            .get(&id)
-            .copied()
-            .unwrap_or(!root.finished() || !children.is_empty());
         let count = children.len();
+        // Without child agents the events are the only detail, so the Activity
+        // row opens them directly instead of nesting a second disclosure.
+        let expanded = if count == 0 {
+            self.events_open(id)
+        } else {
+            self.conversation
+                .activity_expanded
+                .get(&id)
+                .copied()
+                .unwrap_or(true)
+        };
         let mut body = column()
             .gap_2()
             .flex_1()
@@ -449,11 +465,17 @@ impl Servers {
                         colors.muted,
                     ))
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        s.conversation.activity_expanded.insert(id, !expanded);
-                        cx.notify()
+                        if count == 0 {
+                            s.toggle_events(id, cx);
+                        } else {
+                            s.conversation.activity_expanded.insert(id, !expanded);
+                            cx.notify()
+                        }
                     })),
             );
-        if expanded {
+        if expanded && count == 0 {
+            body = body.child(self.event_entries(cx));
+        } else if expanded {
             let mut cards = row().flex_wrap().gap_2();
             for r in children {
                 let child_id = r.run_id;
@@ -996,6 +1018,30 @@ mod tests {
         let from = point(code.left() + px(13.), code.center().y);
         let to = point(code.right() - px(8.), code.center().y);
         assert_eq!(copy_drag(&mut view, from, to), "    return value;");
+    }
+
+    #[gpui::test]
+    fn activity_opens_events_directly_without_child_agents(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let path = dir.path().join("settings.json");
+            let mut server = Servers::with_settings(Runtime::new().unwrap(), Some(path), cx);
+            server.load = None;
+            server.chat = Some(Uuid::new_v4());
+            server.apply(snapshot(vec![run(1)]), cx);
+            server
+        });
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("events-1").is_none());
+        let activity = cx.debug_bounds("activity-1").unwrap();
+        cx.simulate_click(activity.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            let s = view.read(app);
+            assert!(s.events_open(1));
+        });
+        assert!(cx.debug_bounds("events-1").is_none());
     }
 
     #[gpui::test]
