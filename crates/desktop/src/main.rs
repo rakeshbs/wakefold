@@ -7,6 +7,7 @@ mod icons;
 mod input;
 mod local_daemon;
 mod markdown;
+mod motion;
 mod preview;
 mod profiles;
 mod servers;

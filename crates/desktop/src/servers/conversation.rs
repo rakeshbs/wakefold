@@ -19,6 +19,9 @@ pub(super) struct Conversation {
     show_events: bool,
     tool_detail: Option<(i64, u64)>,
     loaded: bool,
+    /// When each turn, reply and file first appeared, so arrivals animate
+    /// once instead of every time they scroll back into view.
+    revealed: std::cell::RefCell<BTreeMap<String, std::time::Instant>>,
     pub(super) transcript: super::transcript::Transcript,
 }
 /// Turns and the composer share a readable line length on wide windows.
@@ -40,9 +43,31 @@ impl Conversation {
         self.show_events = false;
         self.tool_detail = None;
         self.loaded = false;
+        self.revealed.get_mut().clear();
         self.transcript = Default::default();
     }
+
+    /// Whether `key` appeared recently enough to still be popping in.
+    pub(super) fn arriving(&self, key: String) -> bool {
+        let now = std::time::Instant::now();
+        let mut revealed = self.revealed.borrow_mut();
+        now.duration_since(*revealed.entry(key).or_insert(now)) < ARRIVAL
+    }
+
+    /// Mark content that was already there when the chat opened as settled.
+    fn settle(&mut self, keys: impl IntoIterator<Item = String>) {
+        let long_ago = std::time::Instant::now()
+            .checked_sub(ARRIVAL * 2)
+            .unwrap_or_else(std::time::Instant::now);
+        let revealed = self.revealed.get_mut();
+        for key in keys {
+            revealed.entry(key).or_insert(long_ago);
+        }
+    }
 }
+
+/// How long new content keeps its entrance if it remounts mid-animation.
+const ARRIVAL: std::time::Duration = std::time::Duration::from_millis(1500);
 
 impl Servers {
     fn draft_key(&self) -> Option<(String, Uuid)> {
@@ -108,6 +133,21 @@ impl Servers {
         self.ensure_draft(cx);
         if !self.conversation.loaded {
             self.conversation.transcript.follow_latest();
+            let keys = self
+                .runs
+                .iter()
+                .flat_map(|r| {
+                    let reply = r.outcome.is_some().then(|| format!("reply-{}", r.run_id));
+                    std::iter::once(format!("turn-{}", r.run_id)).chain(reply)
+                })
+                .chain(
+                    self.artifacts
+                        .revisions
+                        .iter()
+                        .map(|f| format!("file-{}-{}", f.artifact_id, f.revision)),
+                )
+                .collect::<Vec<_>>();
+            self.conversation.settle(keys);
         }
         self.conversation.loaded = true;
         if let Some(key) = self.pending_request(&server, chat).map(|id| id.to_string())
@@ -519,10 +559,11 @@ impl Servers {
             if root.status == "failed" {
                 body = body.child(heading(colors, "Run failed", text::UI));
             }
-            body = body.child(crate::markdown::markdown(
-                colors,
-                format!("reply-{id}"),
-                outcome,
+            body = body.child(crate::motion::pop_in(
+                crate::markdown::markdown(colors, format!("reply-{id}"), outcome),
+                format!("reply-pop-{id}"),
+                self.conversation.arriving(format!("reply-{id}")),
+                12.,
             ));
         } else {
             body = body.child(label(
@@ -553,57 +594,66 @@ impl Servers {
         } else {
             self.character.read(cx).still(40., 34.).into_any_element()
         };
+        let arriving = self.conversation.arriving(format!("turn-{id}"));
+        let prompt = row()
+            .gap(px(12.))
+            .child(
+                row()
+                    .size(px(32.))
+                    .flex_none()
+                    .rounded_full()
+                    .justify_center()
+                    .bg(rgb(colors.tint))
+                    .child(Icon::Person.draw(17., colors.text)),
+            )
+            .child(
+                div()
+                    .child(crate::markdown::markdown(
+                        colors,
+                        format!("prompt-{id}"),
+                        &root.task,
+                    ))
+                    .max_w(gpui::relative(0.75))
+                    .min_w_0()
+                    .rounded_xl()
+                    .px_3()
+                    .py_2()
+                    .bg(rgb(colors.conversation_surface))
+                    .line_height(px(22.)),
+            );
+        let answer = div()
+            .flex()
+            .min_w_0()
+            .items_start()
+            .gap(px(12.))
+            .child(
+                div()
+                    .size(px(32.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(figure),
+            )
+            .child(body);
         column()
             .w_full()
             .min_w_0()
             .gap(px(20.))
             .flex_none()
-            .child(
-                row()
-                    .gap(px(12.))
-                    .child(
-                        row()
-                            .size(px(32.))
-                            .flex_none()
-                            .rounded_full()
-                            .justify_center()
-                            .bg(rgb(colors.tint))
-                            .child(Icon::Person.draw(17., colors.text)),
-                    )
-                    .child(
-                        div()
-                            .child(crate::markdown::markdown(
-                                colors,
-                                format!("prompt-{id}"),
-                                &root.task,
-                            ))
-                            .max_w(gpui::relative(0.75))
-                            .min_w_0()
-                            .rounded_xl()
-                            .px_3()
-                            .py_2()
-                            .bg(rgb(colors.conversation_surface))
-                            .line_height(px(22.)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .items_start()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .size(px(32.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .overflow_hidden()
-                            .child(figure),
-                    )
-                    .child(body),
-            )
+            .child(crate::motion::pop_in(
+                prompt,
+                format!("prompt-pop-{id}"),
+                arriving,
+                14.,
+            ))
+            .child(crate::motion::pop_in(
+                answer,
+                format!("answer-pop-{id}"),
+                arriving,
+                22.,
+            ))
     }
     pub(super) fn child_panel(&self, child: &Run, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
@@ -1018,6 +1068,18 @@ mod tests {
         let from = point(code.left() + px(13.), code.center().y);
         let to = point(code.right() - px(8.), code.center().y);
         assert_eq!(copy_drag(&mut view, from, to), "    return value;");
+    }
+
+    #[test]
+    fn only_content_that_arrives_after_opening_pops_in() {
+        let mut conversation = Conversation::default();
+        conversation.settle(["turn-1".to_owned()]);
+        assert!(!conversation.arriving("turn-1".into()));
+        assert!(conversation.arriving("turn-2".into()));
+        // Still arriving when it is drawn again during its entrance.
+        assert!(conversation.arriving("turn-2".into()));
+        conversation.reset_view();
+        assert!(conversation.arriving("turn-1".into()));
     }
 
     #[gpui::test]

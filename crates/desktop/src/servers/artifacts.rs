@@ -164,7 +164,13 @@ impl Servers {
                     .on_click(cx.listener(move |s, _, _, cx| s.open_panel(panel, cx))),
             )
             .child(self.download_button(file, cx));
-        let mut body = column().flex_none().child(card);
+        let key = format!("{}-{}", file.artifact_id, file.revision);
+        let mut body = column().flex_none().child(crate::motion::pop_in(
+            card,
+            format!("file-pop-{key}"),
+            self.conversation.arriving(format!("file-{key}")),
+            18.,
+        ));
         if let Some((id, rev, message)) = &self.artifacts.transfer
             && (*id, *rev) == (file.artifact_id, file.revision)
         {
