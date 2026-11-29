@@ -88,6 +88,11 @@ impl Conversation {
     }
 }
 
+/// The arrival key for an approval card, so it shakes once when it appears.
+fn approval_key(approval: &Approval) -> Option<String> {
+    Some(format!("approval-{}", approval.wait["id"].as_str()?))
+}
+
 /// How long new content keeps its entrance if it remounts mid-animation.
 const ARRIVAL: std::time::Duration = std::time::Duration::from_millis(1500);
 
@@ -168,6 +173,7 @@ impl Servers {
                         .iter()
                         .map(|f| format!("file-{}-{}", f.artifact_id, f.revision)),
                 )
+                .chain(self.approvals.iter().filter_map(approval_key))
                 .collect::<Vec<_>>();
             self.conversation.settle(keys);
         }
@@ -539,15 +545,23 @@ impl Servers {
                         colors.muted,
                     ))
                     .child(heading(colors, "Activity", text::SMALL))
-                    .child(label(
-                        match count {
-                            0 => root.status.clone(),
-                            1 => "1 child agent".into(),
-                            n => format!("{n} child agents"),
-                        },
-                        text::SMALL,
-                        colors.muted,
-                    ))
+                    .child({
+                        let summary = label(
+                            match count {
+                                0 => root.status.clone(),
+                                1 => "1 child agent".into(),
+                                n => format!("{n} child agents"),
+                            },
+                            text::SMALL,
+                            colors.muted,
+                        );
+                        if root.finished() {
+                            summary.into_any_element()
+                        } else {
+                            crate::motion::pulse(summary, format!("activity-pulse-{id}"))
+                                .into_any_element()
+                        }
+                    })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if count == 0 {
                             s.toggle_events(id, cx);
@@ -619,10 +633,13 @@ impl Servers {
                 12.,
             ));
         } else {
-            body = body.child(label(
-                format!("{} · {}", root.status, root.latest_event.replace('_', " ")),
-                text::SMALL,
-                colors.muted,
+            body = body.child(crate::motion::pulse(
+                label(
+                    format!("{} · {}", root.status, root.latest_event.replace('_', " ")),
+                    text::SMALL,
+                    colors.muted,
+                ),
+                format!("status-pulse-{id}"),
             ));
         }
         for a in &self.approvals {
@@ -630,8 +647,10 @@ impl Servers {
                 .chain(children.iter().copied())
                 .any(|r| r.status == "waiting" && r.agent_id == a.agent_id)
                 && let Some(card) = self.approval_card(a, cx)
+                && let Some(key) = approval_key(a)
             {
-                body = body.child(card);
+                let first = self.conversation.arriving(key.clone());
+                body = body.child(crate::motion::nudge(card, format!("{key}-nudge"), first));
             }
         }
         for file in self

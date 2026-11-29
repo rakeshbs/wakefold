@@ -1,8 +1,8 @@
 //! Playful motion shared by every screen. GPUI renders the final frame of
 //! these springs at once when macOS Reduce Motion is on.
 use gpui::{
-    AnimationExt, Div, ElementId, IntoElement, MouseButton, Rgba, SharedString, SpringAnimation,
-    SpringConfig, Stateful, div, prelude::*, px, rgb,
+    Animation, AnimationExt, Div, ElementId, IntoElement, MouseButton, Rgba, SharedString,
+    SpringAnimation, SpringConfig, Stateful, div, prelude::*, pulsating_between, px, rgb,
 };
 use std::cell::RefCell;
 
@@ -10,6 +10,8 @@ use std::cell::RefCell;
 pub(crate) const SNAPPY: SpringConfig = SpringConfig::new(520., 22., 1.);
 /// A lively swing for disclosures and panels.
 pub(crate) const SWING: SpringConfig = SpringConfig::new(420., 17., 1.);
+/// Loose enough to shake back and forth a few times.
+const WOBBLE: SpringConfig = SpringConfig::new(640., 9., 1.);
 /// Soft and quick, so hovers never wobble.
 const GLOW: SpringConfig = SpringConfig::new(380., 34., 1.);
 /// Big overshoot for things arriving: turns, replies and published files.
@@ -62,6 +64,36 @@ fn rise_in(
             wrapper
                 .top(px((1. - shown) * rise))
                 .opacity(shown.clamp(0., 1.))
+        })
+}
+
+/// Breathe the opacity of something that is working right now.
+pub(crate) fn pulse(element: impl IntoElement, id: impl Into<ElementId>) -> impl IntoElement {
+    div().child(element).with_animation(
+        id,
+        Animation::new(std::time::Duration::from_millis(1600))
+            .repeat()
+            .with_easing(pulsating_between(0.45, 1.)),
+        |wrapper, alpha| wrapper.opacity(alpha),
+    )
+}
+
+/// Shake sideways to ask for attention. `first` plays it; pass it only
+/// while the element has just appeared.
+pub(crate) fn nudge(
+    element: impl IntoElement,
+    id: impl Into<ElementId>,
+    first: bool,
+) -> impl IntoElement {
+    let spring = SpringAnimation::new(WOBBLE).to(0.);
+    let spring = if first { spring.from(1.) } else { spring };
+    div()
+        .relative()
+        .child(element)
+        .with_spring(id, spring, |wrapper, away: f32| {
+            wrapper
+                .left(px(away * 18.))
+                .opacity((1. - away).clamp(0., 1.).max(0.4))
         })
 }
 
