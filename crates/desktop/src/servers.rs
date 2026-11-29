@@ -957,8 +957,8 @@ impl Render for Servers {
         }
         let header = row()
             .justify_between()
-            .gap_3()
-            .px_5()
+            .gap(px(space::MD))
+            .px(px(space::XL))
             .h(px(height::HEADER))
             .flex_none()
             .border_b_1()

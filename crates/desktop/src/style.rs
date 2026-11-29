@@ -28,8 +28,12 @@ pub(crate) mod space {
     pub(crate) const SM: f32 = 8.;
     /// Between an icon and its text.
     pub(crate) const ICON_GAP: f32 = 10.;
+    pub(crate) const MD: f32 = 12.;
+    pub(crate) const LG: f32 = 16.;
     /// Between sections, and the padding around a page.
     pub(crate) const XL: f32 = 24.;
+    /// Between chat turns.
+    pub(crate) const XXL: f32 = 36.;
 }
 /// Horizontal padding inside every sidebar row and section label, so their
 /// icons and text share one left edge.

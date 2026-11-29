@@ -667,8 +667,10 @@ impl Servers {
             self.character.read(cx).still(40., 34.).into_any_element()
         };
         let arriving = self.conversation.arriving(format!("turn-{id}"));
+        // Avatars sit on the first line of their message, not its middle.
         let prompt = row()
-            .gap(px(12.))
+            .items_start()
+            .gap(px(space::MD))
             .child(
                 row()
                     .size(px(32.))
@@ -697,7 +699,7 @@ impl Servers {
             .flex()
             .min_w_0()
             .items_start()
-            .gap(px(12.))
+            .gap(px(space::MD))
             .child(
                 div()
                     .size(px(32.))
@@ -712,7 +714,8 @@ impl Servers {
         column()
             .w_full()
             .min_w_0()
-            .gap(px(20.))
+            // A prompt sits closer to its own answer than to the next turn.
+            .gap(px(space::LG))
             .flex_none()
             .child(crate::motion::pop_in(
                 prompt,
@@ -872,10 +875,14 @@ impl Servers {
                     let children: Vec<_> = row.children.iter().map(|i| &server.runs[*i]).collect();
                     column()
                         .w_full()
-                        .px(px(18.))
+                        .px(px(space::XL))
                         .items_center()
-                        .when(index == 0, |e| e.pt(px(28.)))
-                        .pb(px(if index + 1 == rows.len() { 24. } else { 30. }))
+                        .when(index == 0, |e| e.pt(px(space::XL)))
+                        .pb(px(if index + 1 == rows.len() {
+                            space::XL
+                        } else {
+                            space::XXL
+                        }))
                         .child(
                             column()
                                 .id(("turn", root.run_id as u64))
@@ -964,9 +971,9 @@ impl Servers {
                 column()
                     .items_center()
                     .flex_none()
-                    .px(px(18.))
-                    .pt_2()
-                    .pb_4()
+                    .px(px(space::XL))
+                    .pt(px(space::SM))
+                    .pb(px(space::LG))
                     .child(
                         footer.child(
                             row()
