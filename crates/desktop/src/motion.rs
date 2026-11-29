@@ -8,6 +8,8 @@ use std::cell::RefCell;
 
 /// Quick and bouncy: presses and toggles.
 pub(crate) const SNAPPY: SpringConfig = SpringConfig::new(520., 22., 1.);
+/// A lively swing for disclosures and panels.
+pub(crate) const SWING: SpringConfig = SpringConfig::new(420., 17., 1.);
 /// Big overshoot for things arriving: turns, replies and published files.
 pub(crate) const POP: SpringConfig = SpringConfig::new(300., 13., 1.);
 
@@ -27,6 +29,27 @@ pub(crate) fn pop_in(
 ) -> impl IntoElement {
     let spring = SpringAnimation::new(POP).to(1.);
     let spring = if first { spring.from(0.) } else { spring };
+    rise_in(element, id, spring, rise)
+}
+
+/// Drop disclosed content down into place as it opens. `opening` plays the
+/// slide; content that was already open just shows.
+pub(crate) fn slide_open(
+    element: impl IntoElement,
+    id: impl Into<ElementId>,
+    opening: bool,
+) -> impl IntoElement {
+    let spring = SpringAnimation::new(SWING).to(1.);
+    let spring = if opening { spring.from(0.) } else { spring };
+    rise_in(element, id, spring, -10.)
+}
+
+fn rise_in(
+    element: impl IntoElement,
+    id: impl Into<ElementId>,
+    spring: SpringAnimation<f32>,
+    rise: f32,
+) -> impl IntoElement {
     // Wrapping keeps the element's own layout and styles untouched.
     div()
         .relative()
@@ -36,6 +59,22 @@ pub(crate) fn pop_in(
                 .top(px((1. - shown) * rise))
                 .opacity(shown.clamp(0., 1.))
         })
+}
+
+/// A disclosure arrow that swings between pointing right and down.
+pub(crate) fn chevron(
+    open: bool,
+    id: impl Into<ElementId>,
+    width: f32,
+    color: u32,
+) -> impl IntoElement {
+    div().flex_none().size(px(width)).with_spring(
+        id,
+        SpringAnimation::new(SWING).to(if open { 1. } else { 0. }),
+        move |frame, turn: f32| {
+            frame.child(crate::icons::Icon::Right.draw_turned(width, color, turn))
+        },
+    )
 }
 
 /// Sink `depth` pixels while held and spring back with a bounce on release.

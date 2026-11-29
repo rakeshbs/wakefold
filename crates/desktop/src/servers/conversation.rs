@@ -59,6 +59,23 @@ impl Conversation {
         now.duration_since(*revealed.entry(key).or_insert(now)) < ARRIVAL
     }
 
+    /// Start `key`'s opening animation, as when a disclosure is clicked open.
+    fn open(&mut self, key: String) {
+        self.revealed
+            .get_mut()
+            .insert(key, std::time::Instant::now());
+    }
+
+    /// Whether `key` was opened recently enough to still be sliding in.
+    /// Unlike [`Self::arriving`], content that was open from the start never
+    /// counts.
+    pub(super) fn just_opened(&self, key: &str) -> bool {
+        self.revealed
+            .borrow()
+            .get(key)
+            .is_some_and(|at| at.elapsed() < ARRIVAL)
+    }
+
     /// Mark content that was already there when the chat opened as settled.
     fn settle(&mut self, keys: impl IntoIterator<Item = String>) {
         let long_ago = std::time::Instant::now()
@@ -434,6 +451,9 @@ impl Servers {
         let open = self.events_open(run);
         self.follow_run(Some(run), cx);
         self.conversation.show_events = !open;
+        if !open {
+            self.conversation.open(format!("events-{run}"));
+        }
         cx.notify();
     }
     fn event_entries(&self, cx: &mut Context<Self>) -> Div {
@@ -460,11 +480,25 @@ impl Servers {
             hit(format!("events-{run}"))
                 .py_1()
                 .gap_2()
-                .child(if active { Icon::Down } else { Icon::Right }.draw(12., colors.muted))
+                .child(crate::motion::chevron(
+                    active,
+                    format!("events-turn-{run}"),
+                    12.,
+                    colors.muted,
+                ))
                 .child(label("Run events", text::SMALL, colors.muted))
                 .on_click(cx.listener(move |s, _, _, cx| s.toggle_events(run, cx))),
         );
-        list.when(active, |list| list.child(self.event_entries(cx)))
+        list.when(active, |list| list.child(self.disclosed_events(run, cx)))
+    }
+    /// The run's events, sliding open when the user just opened them.
+    fn disclosed_events(&self, run: i64, cx: &mut Context<Self>) -> impl IntoElement {
+        let key = format!("events-{run}");
+        crate::motion::slide_open(
+            self.event_entries(cx),
+            format!("{key}-slide"),
+            self.conversation.just_opened(&key),
+        )
     }
     fn turn(
         &self,
@@ -498,7 +532,12 @@ impl Servers {
                 hit(format!("activity-{id}"))
                     .gap_2()
                     .py_1()
-                    .child(if expanded { Icon::Down } else { Icon::Right }.draw(13., colors.muted))
+                    .child(crate::motion::chevron(
+                        expanded,
+                        format!("activity-turn-{id}"),
+                        13.,
+                        colors.muted,
+                    ))
                     .child(heading(colors, "Activity", text::SMALL))
                     .child(label(
                         match count {
@@ -514,12 +553,15 @@ impl Servers {
                             s.toggle_events(id, cx);
                         } else {
                             s.conversation.activity_expanded.insert(id, !expanded);
+                            if !expanded {
+                                s.conversation.open(format!("activity-{id}"));
+                            }
                             cx.notify()
                         }
                     })),
             );
         if expanded && count == 0 {
-            body = body.child(self.event_entries(cx));
+            body = body.child(self.disclosed_events(id, cx));
         } else if expanded {
             let mut cards = row().flex_wrap().gap_2();
             for r in children {
@@ -555,10 +597,12 @@ impl Servers {
                             })),
                     );
             }
-            if count > 0 {
-                body = body.child(cards);
-            }
-            body = body.child(self.event_list(id, cx));
+            let key = format!("activity-{id}");
+            body = body.child(crate::motion::slide_open(
+                column().gap_2().child(cards).child(self.event_list(id, cx)),
+                format!("{key}-slide"),
+                self.conversation.just_opened(&key),
+            ));
         }
         if let Some(outcome) = &root.outcome {
             if root.status == "failed" {
@@ -1141,8 +1185,13 @@ mod tests {
         cx.update(|_, app| {
             let s = view.read(app);
             assert!(s.events_open(1));
+            // Clicking open slides the events in; closing does not.
+            assert!(s.conversation.just_opened("events-1"));
         });
         assert!(cx.debug_bounds("events-1").is_none());
+        cx.simulate_click(activity.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, app| assert!(!view.read(app).events_open(1)));
     }
 
     #[gpui::test]

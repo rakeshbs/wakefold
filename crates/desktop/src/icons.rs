@@ -86,11 +86,18 @@ impl Icon {
         }
     }
     pub fn draw(self, width: f32, color: u32) -> impl IntoElement {
+        self.draw_turned(width, color, 0.)
+    }
+    /// Draw turned clockwise by `quarters` of a right angle around the center.
+    pub fn draw_turned(self, width: f32, color: u32, quarters: f32) -> impl IntoElement {
+        let (sin, cos) = (quarters * std::f32::consts::FRAC_PI_2).sin_cos();
         canvas(
             |_, _, _| (),
             move |b: Bounds<Pixels>, _, w, _| {
                 let xy = |x: f64, y: f64| {
-                    b.origin + point(px(x as f32 * width / 24.), px(y as f32 * width / 24.))
+                    let (x, y) = (x as f32 - 12., y as f32 - 12.);
+                    let (x, y) = (x * cos - y * sin + 12., x * sin + y * cos + 12.);
+                    b.origin + point(px(x * width / 24.), px(y * width / 24.))
                 };
                 let mut p = PathBuilder::stroke(px(width * 0.075));
                 for s in PathParser::from(self.path()) {
