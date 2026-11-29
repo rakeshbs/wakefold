@@ -219,7 +219,7 @@ impl Servers {
         let mut strip = row()
             .id("workspace-tabs")
             .flex_none()
-            .h(px(40.))
+            .h(px(height::HEADER))
             .min_w_0()
             .overflow_x_scroll()
             .track_scroll(&self.dock.tab_scroll)

@@ -27,6 +27,7 @@ use uuid::Uuid;
 
 const SIDEBAR_WIDTH: f32 = 232.;
 const SERVER_ROW_HEIGHT: f32 = height::ROW;
+const COLLAPSED_SIDEBAR_WIDTH: f32 = 76.;
 
 enum Status {
     Connecting,
@@ -82,6 +83,7 @@ pub(crate) struct Servers {
     artifacts: artifacts::Artifacts,
     opened_files: Vec<tempfile::TempDir>,
     mcp: Option<mcp::McpView>,
+    moving_window: bool,
 }
 impl Servers {
     pub(crate) fn new(runtime: Runtime, cx: &mut Context<Self>) -> Self {
@@ -140,6 +142,7 @@ impl Servers {
             artifacts: Default::default(),
             opened_files: Vec::new(),
             mcp: None,
+            moving_window: false,
         };
         view.connect(view.active.clone(), cx);
         view
@@ -449,19 +452,45 @@ impl Servers {
             window.focus(&draft.input.focus_handle(cx), cx);
         }
     }
+    /// Empty space in a top bar moves the window and double-click zooms it,
+    /// as the hidden native title bar would. Wrap only space without
+    /// controls: mouse-downs on a nested button would bubble here.
+    fn title_bar(&self, bar: Div, cx: &mut Context<Self>) -> Div {
+        use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent};
+        bar.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|s, e: &MouseDownEvent, window, _| {
+                if e.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    s.moving_window = true;
+                }
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|s, _, _, _| s.moving_window = false),
+        )
+        .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, window, _| {
+            if std::mem::take(&mut s.moving_window) && e.pressed_button == Some(MouseButton::Left) {
+                window.start_window_move();
+            }
+        }))
+    }
     fn sidebar(&self, expanded: bool, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
         if !expanded {
             return column()
-                .w(px(68.))
+                .w(px(COLLAPSED_SIDEBAR_WIDTH))
                 .h_full()
                 .flex_none()
                 .items_center()
                 .gap_3()
-                .py_4()
+                .pb_4()
                 .bg(rgb(colors.sidebar))
                 .border_r_1()
                 .border_color(rgb(colors.border))
+                .child(self.title_bar(div().w_full().h(px(height::HEADER)).flex_none(), cx))
                 .child(
                     hit("expand-sidebar")
                         .p_2()
@@ -499,17 +528,18 @@ impl Servers {
             .w(px(SIDEBAR_WIDTH))
             .flex_none()
             .h_full()
-            .p_3()
+            .px_3()
+            .pb_3()
             .gap_1()
             .bg(rgb(colors.sidebar))
             .border_r_1()
             .border_color(rgb(colors.border))
             .child(
+                // The traffic lights sit over the empty, draggable start of this row.
                 row()
-                    .gap_2()
-                    .h(px(44.))
-                    .child(self.character.read(cx).still(40., 34.))
-                    .child(heading(colors, "Wakefold", text::DISPLAY).flex_1())
+                    .h(px(height::HEADER))
+                    .flex_none()
+                    .child(self.title_bar(div().flex_1().h_full(), cx))
                     .child(
                         hit("collapse-sidebar")
                             .p_2()
@@ -843,15 +873,21 @@ impl Render for Servers {
             .border_b_1()
             .border_color(rgb(colors.border))
             .child(
-                column()
-                    .min_w_0()
-                    .flex_1()
-                    .child(heading(colors, title, text::TITLE).truncate())
-                    .when(!chat_visible, |c| {
-                        c.child(
-                            label(self.active.url.clone(), text::SMALL, colors.muted).truncate(),
-                        )
-                    }),
+                self.title_bar(
+                    column()
+                        .min_w_0()
+                        .flex_1()
+                        .h_full()
+                        .justify_center()
+                        .child(heading(colors, title, text::TITLE).truncate())
+                        .when(!chat_visible, |c| {
+                            c.child(
+                                label(self.active.url.clone(), text::SMALL, colors.muted)
+                                    .truncate(),
+                            )
+                        }),
+                    cx,
+                ),
             )
             .child(buttons);
         let main = column()
@@ -864,7 +900,16 @@ impl Render for Servers {
             .child(self.content(cx));
         let expanded = self.sidebar_expanded.unwrap_or(width > 860.);
         let workspace = if chat_visible {
-            self.split_workspace(main, width - if expanded { SIDEBAR_WIDTH } else { 68. }, cx)
+            self.split_workspace(
+                main,
+                width
+                    - if expanded {
+                        SIDEBAR_WIDTH
+                    } else {
+                        COLLAPSED_SIDEBAR_WIDTH
+                    },
+                cx,
+            )
         } else {
             main
         };
