@@ -512,6 +512,30 @@ impl Servers {
             }
         }))
     }
+    /// The sidebar, springing between its rail and full widths. The content
+    /// switches at once and the frame reveals or clips it as it moves.
+    fn sidebar_frame(&self, expanded: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui::{AnimationExt, SpringAnimation};
+        let colors = crate::theme::palette(cx);
+        div()
+            .h_full()
+            .flex_none()
+            .overflow_hidden()
+            .bg(rgb(colors.sidebar))
+            .border_r_1()
+            .border_color(rgb(colors.border))
+            .child(self.sidebar(expanded, cx))
+            .with_spring(
+                "sidebar-width",
+                SpringAnimation::new(crate::motion::SWING).to(if expanded { 1. } else { 0. }),
+                |frame, open: f32| {
+                    // Overshoot only when opening; narrower than the rail
+                    // would clip its buttons.
+                    frame.w(px(COLLAPSED_SIDEBAR_WIDTH
+                        + (SIDEBAR_WIDTH - COLLAPSED_SIDEBAR_WIDTH) * open.max(0.)))
+                },
+            )
+    }
     fn sidebar(&self, expanded: bool, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
         if !expanded {
@@ -522,9 +546,6 @@ impl Servers {
                 .items_center()
                 .gap_3()
                 .pb_4()
-                .bg(rgb(colors.sidebar))
-                .border_r_1()
-                .border_color(rgb(colors.border))
                 .child(self.title_bar(div().w_full().h(px(height::HEADER)).flex_none(), cx))
                 .child(crate::motion::glowing(
                     hit("expand-sidebar")
@@ -578,9 +599,6 @@ impl Servers {
             .px_3()
             .pb_3()
             .gap_1()
-            .bg(rgb(colors.sidebar))
-            .border_r_1()
-            .border_color(rgb(colors.border))
             .child(
                 // The traffic lights sit over the empty, draggable start of this row.
                 row()
@@ -995,7 +1013,7 @@ impl Render for Servers {
             .text_color(rgb(colors.text))
             .font_family(".SystemUIFont")
             .overflow_hidden()
-            .child(self.sidebar(expanded, cx))
+            .child(self.sidebar_frame(expanded, cx))
             .child(workspace)
     }
 }
