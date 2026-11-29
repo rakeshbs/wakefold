@@ -436,7 +436,7 @@ impl Desktop {
                     .flex_1()
                     .min_w_0()
                     .gap_3()
-                    .child(heading(colors, "Wakefold", text::BODY));
+                    .child(heading(colors, "Nori", text::BODY));
             if !turn.workers.is_empty() {
                 body = body.child(self.activity(t, cx));
             }

@@ -533,7 +533,7 @@ impl Servers {
             .gap_2()
             .flex_1()
             .min_w_0()
-            .child(heading(colors, "Wakefold", text::BODY))
+            .child(heading(colors, "Nori", text::BODY))
             .child(
                 hit(format!("activity-{id}"))
                     .gap_2()

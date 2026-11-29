@@ -681,7 +681,7 @@ impl Focusable for TextInput {
 
 impl TextInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let mut field = Self::with_placeholder("Message Wakefold…", cx);
+        let mut field = Self::with_placeholder("Message Nori…", cx);
         field.multiline = Some(Default::default());
         field
     }
