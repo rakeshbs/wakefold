@@ -131,7 +131,7 @@ impl Servers {
             .border_color(rgb(colors.artifact_border))
             .bg(rgb(colors.artifact_surface))
             .hover(move |s| s.bg(rgb(colors.tint)))
-            .child(
+            .child(crate::motion::pressable_fill(
                 hit(format!("view-{}-{}", file.artifact_id, file.revision))
                     .min_w_0()
                     .flex_1()
@@ -162,7 +162,9 @@ impl Servers {
                             .child(label("Open", text::UI, colors.on_accent)),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| s.open_panel(panel, cx))),
-            )
+                format!("view-{}-{}", file.artifact_id, file.revision),
+                2.,
+            ))
             .child(self.download_button(file, cx));
         let key = format!("{}-{}", file.artifact_id, file.revision);
         let mut body = column().flex_none().child(crate::motion::pop_in(
@@ -182,16 +184,17 @@ impl Servers {
         &self,
         file: &ArtifactRevision,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> impl IntoElement {
         let colors = crate::theme::palette(cx);
         let file = file.clone();
-        icon_button(
-            format!("Download-{}-{}", file.artifact_id, file.revision),
-            Icon::Download,
-            "Download file",
-            colors,
+        let id = format!("Download-{}-{}", file.artifact_id, file.revision);
+        crate::motion::pressable(
+            icon_button(id.clone(), Icon::Download, "Download file", colors).on_click(
+                cx.listener(move |s, _, _, cx| s.transfer_artifact(file.clone(), false, cx)),
+            ),
+            id,
+            2.,
         )
-        .on_click(cx.listener(move |s, _, _, cx| s.transfer_artifact(file.clone(), false, cx)))
     }
     pub(super) fn artifact_library(&self, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);

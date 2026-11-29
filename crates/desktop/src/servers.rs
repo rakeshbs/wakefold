@@ -540,7 +540,7 @@ impl Servers {
                     .h(px(height::HEADER))
                     .flex_none()
                     .child(self.title_bar(div().flex_1().h_full(), cx))
-                    .child(
+                    .child(crate::motion::pressable(
                         hit("collapse-sidebar")
                             .p_2()
                             .child(Icon::Sidebar.draw(16., colors.muted))
@@ -548,14 +548,18 @@ impl Servers {
                                 s.sidebar_expanded = Some(false);
                                 cx.notify();
                             })),
-                    ),
+                        "collapse-sidebar",
+                        2.,
+                    )),
             )
-            .child(
+            .child(crate::motion::pressable(
                 nav(colors, "new-chat", Icon::Plus, "New chat", false)
                     .border_1()
                     .border_color(rgb(colors.artifact_border))
                     .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
-            )
+                "new-chat",
+                2.,
+            ))
             .child(
                 row()
                     .mt_3()
@@ -856,13 +860,15 @@ impl Render for Servers {
                 colors.muted,
             ));
         if chat_visible {
-            buttons = buttons.child(
+            buttons = buttons.child(crate::motion::pressable(
                 action(colors, "chat-artifacts", "Artifacts", false)
                     .text_color(rgb(colors.artifact))
                     .border_color(rgb(colors.artifact_border))
                     .bg(rgb(colors.artifact_surface))
                     .on_click(cx.listener(|s, _, _, cx| s.open_panel(Panel::Artifacts, cx))),
-            );
+                "chat-artifacts",
+                2.,
+            ));
         }
         let header = row()
             .justify_between()
@@ -923,6 +929,9 @@ impl Render for Servers {
                     s.send_prompt(cx);
                 }
             }))
+            .on_mouse_up(gpui::MouseButton::Left, |_, window, _| {
+                crate::motion::release(window)
+            })
             .size_full()
             .bg(rgb(colors.background))
             .text_color(rgb(colors.text))
@@ -942,6 +951,26 @@ impl Drop for Servers {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, size};
+
+    #[gpui::test]
+    fn pressed_controls_sink_then_release_and_still_click(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("servers.json");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut servers = Servers::with_settings(Runtime::new().unwrap(), Some(file), cx);
+            servers.load = None;
+            servers
+        });
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        cx.run_until_parked();
+        let toggle = cx.debug_bounds("collapse-sidebar").unwrap().center();
+        cx.simulate_mouse_down(toggle, MouseButton::Left, Modifiers::default());
+        assert!(crate::motion::is_pressed("collapse-sidebar"));
+        cx.simulate_mouse_up(toggle, MouseButton::Left, Modifiers::default());
+        assert!(!crate::motion::is_pressed("collapse-sidebar"));
+        cx.update(|_, app| assert_eq!(view.read(app).sidebar_expanded, Some(false)));
+    }
 
     #[gpui::test]
     fn changing_servers_discards_the_previous_daemons_activity(cx: &mut TestAppContext) {

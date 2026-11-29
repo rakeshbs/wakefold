@@ -915,7 +915,7 @@ impl Servers {
                                         .min_w_0()
                                         .child(draft.input.clone()),
                                 )
-                                .child(
+                                .child(crate::motion::pressable(
                                     icon_button(
                                         "reference-artifact",
                                         Icon::Attach,
@@ -927,8 +927,10 @@ impl Servers {
                                             s.open_panel(Panel::Artifacts, cx)
                                         }),
                                     ),
-                                )
-                                .child(send),
+                                    "reference-artifact",
+                                    2.,
+                                ))
+                                .child(crate::motion::pressable(send, "send", 2.)),
                         ),
                     ),
             );
