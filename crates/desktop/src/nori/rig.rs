@@ -72,7 +72,7 @@ impl Rig {
     /// The scale and the point the sheet's centre maps to in `bounds`. A
     /// stage leaves room above for jumps and below for the floor shadow; a
     /// portrait frames the sheet snugly.
-    fn fit(bounds: Bounds<Pixels>, framing: Framing) -> (f32, f32, f32) {
+    pub(crate) fn fit(bounds: Bounds<Pixels>, framing: Framing) -> (f32, f32, f32) {
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
         let c = bounds.center();
         match framing {
@@ -115,6 +115,25 @@ impl Rig {
         self.draw(s, bounds, dark, framing, &mut WindowPen(window));
     }
 
+    /// Paint Nori with its sheet centred at `center` and `scale` pixels per
+    /// sheet unit, as while it travels across the window.
+    pub(crate) fn paint_at(
+        &self,
+        s: &Snapshot,
+        center: (f32, f32),
+        scale: f32,
+        dark: bool,
+        window: &mut Window,
+    ) {
+        self.draw_at(
+            s,
+            (scale, center.0, center.1),
+            dark,
+            false,
+            &mut WindowPen(window),
+        );
+    }
+
     fn draw(
         &self,
         s: &Snapshot,
@@ -123,7 +142,18 @@ impl Rig {
         framing: Framing,
         pen: &mut dyn Pen,
     ) {
-        let (scale, cx, cy) = Self::fit(bounds, framing);
+        let frame = Self::fit(bounds, framing);
+        self.draw_at(s, frame, dark, framing == Framing::Stage, pen);
+    }
+
+    fn draw_at(
+        &self,
+        s: &Snapshot,
+        (scale, cx, cy): (f32, f32, f32),
+        dark: bool,
+        floor: bool,
+        pen: &mut dyn Pen,
+    ) {
         let pick = |(light, night): (u32, u32)| rgb(if dark { night } else { light });
         let (front, ink) = (pick(self.front), pick(self.ink));
         let entrance = s.entrance;
@@ -162,7 +192,6 @@ impl Rig {
 
         // A soft shadow on the floor; it shrinks and fades while Nori is in the air.
         let ground = hh + 9.;
-        let floor = framing == Framing::Stage;
         let lift = (-s.y / 30. + entrance.map_or(0., |e| e.height / 90.)).clamp(-0.3, 1.);
         let rx = hw * 1.05 * (1. - lift * 0.35) * scale;
         let alpha = FLOOR * (1. - lift * 0.6) * if dark { 1.6 } else { 1. };

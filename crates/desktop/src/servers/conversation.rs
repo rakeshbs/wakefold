@@ -662,7 +662,12 @@ impl Servers {
             body = body.child(self.artifact_card(file, cx));
         }
         let figure = if Some(id) == latest {
-            self.portrait.clone().into_any_element()
+            // While Nori hops in from the welcome, its landing spot stays empty.
+            let arriving = self.character.read(cx).travelling();
+            div()
+                .opacity(if arriving { 0. } else { 1. })
+                .child(self.portrait.clone())
+                .into_any_element()
         } else {
             // Finished turns hold the pose their run ended in.
             self.character
@@ -1255,6 +1260,47 @@ mod tests {
             end > start + 0.2,
             "the eyes follow the caret: {start} -> {end}"
         );
+    }
+
+    #[gpui::test]
+    fn nori_hops_from_the_welcome_into_the_first_turn(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let path = dir.path().join("settings.json");
+            let mut server = Servers::with_settings(Runtime::new().unwrap(), Some(path), cx);
+            server.load = None;
+            server.chat = Some(Uuid::new_v4());
+            server.apply(snapshot(vec![]), cx);
+            server
+        });
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        cx.run_until_parked();
+        let welcome = cx.update(|_, app| view.read(app).character.entity_id());
+        cx.update(|_, app| view.update(app, |s, cx| s.apply(snapshot(vec![run(1)]), cx)));
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            let s = view.read(app);
+            // The welcome's own Nori is the one in flight, or already the turn's.
+            let flying = s.character.entity_id() == welcome && s.character.read(app).travelling();
+            let landed = s.portrait.entity_id() == welcome;
+            assert!(flying || landed);
+        });
+    }
+
+    #[gpui::test]
+    fn opening_a_chat_with_turns_does_not_hop(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let path = dir.path().join("settings.json");
+            let mut server = Servers::with_settings(Runtime::new().unwrap(), Some(path), cx);
+            server.load = None;
+            server.chat = Some(Uuid::new_v4());
+            server.apply(snapshot(vec![run(1)]), cx);
+            server
+        });
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        cx.run_until_parked();
+        cx.update(|_, app| assert!(!view.read(app).character.read(app).travelling()));
     }
 
     #[test]

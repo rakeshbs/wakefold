@@ -29,6 +29,7 @@ pub(crate) use working::Work;
 
 use motion::Motion;
 use rig::{Framing, Snapshot};
+use spring::Spring;
 
 pub struct Nori {
     rig: Rc<Rig>,
@@ -37,7 +38,30 @@ pub struct Nori {
     /// When the last frame advanced the simulation, while it is moving.
     last: Option<Instant>,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// A hop across the window, while Nori moves to a new home.
+    travel: Option<Travel>,
 }
+
+/// Nori hopping from one place in the window to another: its centre and
+/// scale ride springs, with an upward arc for the first half second, and it
+/// keeps living (and leaning into the trip) on the way.
+struct Travel {
+    x: Spring,
+    y: Spring,
+    scale: Spring,
+    arc: (f32, f32),
+    elapsed: f32,
+    /// Where it is going, measured each frame as the layout settles.
+    target: Rc<Cell<Option<Bounds<Pixels>>>>,
+    aimed: bool,
+}
+
+/// Slightly underdamped, so it lands with a small settle.
+const HOP: spring::Settings = spring::Settings {
+    mass: 1.,
+    stiffness: 85.,
+    damping: 14.,
+};
 
 impl Nori {
     /// A Nori drawn at `size`. `seed` gives each one its own rhythm.
@@ -48,7 +72,107 @@ impl Nori {
             size,
             last: None,
             bounds: Rc::default(),
+            travel: None,
         }
+    }
+
+    /// Where this Nori is drawn, once laid out.
+    pub(crate) fn bounds(&self) -> Rc<Cell<Option<Bounds<Pixels>>>> {
+        self.bounds.clone()
+    }
+
+    /// Draw at a new size, as when Nori moves from the welcome to a turn.
+    pub(crate) fn resize(&mut self, size: (f32, f32), cx: &mut Context<Self>) {
+        self.size = size;
+        cx.notify();
+    }
+
+    /// Hop from where Nori is now to wherever `target` is drawn. Returns
+    /// false when there is nowhere to start from.
+    pub(crate) fn hop_to(&mut self, target: Rc<Cell<Option<Bounds<Pixels>>>>) -> bool {
+        let Some(from) = self.bounds.get() else {
+            return false;
+        };
+        let (scale, x, y) = Rig::fit(from, framing_for(self.size.1));
+        self.travel = Some(Travel {
+            x: Spring::at(x),
+            y: Spring::at(y),
+            scale: Spring::at(scale),
+            arc: (0., 0.),
+            elapsed: 0.,
+            target,
+            aimed: false,
+        });
+        self.last = Some(Instant::now());
+        true
+    }
+
+    /// Whether Nori is mid-hop.
+    pub(crate) fn travelling(&self) -> bool {
+        self.travel.is_some()
+    }
+
+    /// Move the hop on to now and return where to draw Nori, or `None` once it
+    /// has landed.
+    pub(crate) fn hop_frame(&mut self, reduce_motion: bool) -> Option<(Snapshot, (f32, f32), f32)> {
+        let now = Instant::now();
+        let delta = self
+            .last
+            .map_or(0., |last| (now - last).as_secs_f32())
+            .min(0.06);
+        self.last = Some(now);
+        let travel = self.travel.as_mut()?;
+        let destination = travel.target.get().map(|b| Rig::fit(b, Framing::Portrait));
+        let Some((to_scale, to_x, to_y)) = destination else {
+            // The destination isn't laid out yet: wait where we are.
+            return Some((
+                Snapshot::of(&self.motion),
+                (travel.x.position, travel.y.position),
+                travel.scale.position,
+            ));
+        };
+        if reduce_motion {
+            self.travel = None;
+            return None;
+        }
+        if !travel.aimed {
+            // An upward arc, bulging to the side away from where it heads.
+            let (dx, dy) = (to_x - travel.x.position, to_y - travel.y.position);
+            let distance = dx.hypot(dy).max(1.);
+            let amount = (distance * 0.3).min(90.) / distance;
+            let direction = if dx < 0. { 1. } else { -1. };
+            travel.arc = (-dy * amount * direction, dx * amount * direction);
+            travel.aimed = true;
+        }
+        let steps = ((delta * 240.).ceil() as usize).max(1);
+        let dt = delta / steps as f32;
+        for _ in 0..steps {
+            travel.elapsed += dt;
+            let lift = (std::f32::consts::PI * (travel.elapsed / 0.5).min(1.)).sin();
+            travel.x.step(to_x + travel.arc.0 * lift, dt, HOP);
+            travel.y.step(to_y + travel.arc.1 * lift, dt, HOP);
+            travel.scale.step(to_scale, dt, HOP);
+        }
+        let scale = travel.scale.position.max(0.01);
+        let velocity = (travel.x.velocity / scale, travel.y.velocity / scale);
+        let landed = travel.elapsed > 0.5
+            && travel.x.near(to_x, 0.3)
+            && travel.y.near(to_y, 0.3)
+            && travel.scale.near(to_scale, 0.002);
+        let at = ((travel.x.position, travel.y.position), scale);
+        if landed {
+            self.travel = None;
+            self.motion.carry((0., 0.), delta);
+            self.last = None;
+            return None;
+        }
+        self.motion.carry(velocity, delta);
+        self.motion.advance(delta);
+        Some((Snapshot::of(&self.motion), at.0, at.1))
+    }
+
+    pub(crate) fn rig(&self) -> Rc<Rig> {
+        self.rig.clone()
     }
 
     /// Tell Nori what it is doing now.
@@ -133,6 +257,10 @@ fn picture(
 
 impl Render for Nori {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.travel.is_some() {
+            // In flight, Nori is drawn by the window's overlay instead.
+            return div().id("nori").size(px(self.size.0)).h(px(self.size.1));
+        }
         self.motion.set_reduced(cx.reduce_motion());
         let now = Instant::now();
         if let Some(last) = self.last {

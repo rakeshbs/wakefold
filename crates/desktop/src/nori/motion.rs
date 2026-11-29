@@ -180,6 +180,11 @@ pub(crate) struct Motion {
     /// The folds the sheet has taken a fancy to, and when it next changes its mind.
     whim: Vec<Fold>,
     whim_until: f32,
+    /// How fast Nori is travelling across the window, in sheet units per
+    /// second, and how fast that is changing: it leans into the trip and
+    /// the paper flexes with it.
+    transport: (f32, f32),
+    transport_accel: f32,
     /// When the welcome entrance started, while it plays.
     entered_at: Option<f32>,
 }
@@ -227,6 +232,8 @@ impl Motion {
             paper: Paper::default(),
             whim: Vec::new(),
             whim_until: 2.5,
+            transport: (0., 0.),
+            transport_accel: 0.,
             entered_at: None,
         };
         motion.settle();
@@ -302,6 +309,15 @@ impl Motion {
         self.whim.clear();
         self.paper.hold(half_fold(0.));
         true
+    }
+
+    /// Tell Nori how fast it is being carried across the window, in sheet
+    /// units per second, over the last `dt` seconds.
+    pub(crate) fn carry(&mut self, velocity: (f32, f32), dt: f32) {
+        if dt > 0. {
+            self.transport_accel = (velocity.0 - self.transport.0) / dt;
+        }
+        self.transport = velocity;
     }
 
     /// The sheet's folds as they are now.
@@ -638,7 +654,9 @@ impl Motion {
             * awake
             + action.rotation * weight * gesture_direction
             + entrance.map_or(0., |e| e.tilt)
-            + head * 9.;
+            + head * 9.
+            // Leaning into a trip across the window.
+            + (self.transport.0 * 0.006).clamp(-12., 12.);
         Pose {
             x: ((if moving {
                 (t * 0.73 + p).sin() * 0.9
@@ -720,7 +738,8 @@ impl Motion {
         let (ax, ay) = (attention.x.clamp(-1., 1.), attention.y.clamp(-1., 1.));
         FaceTargets([
             // x: where the face sits on the sheet
-            ax * 4.
+            (self.transport.0 * 0.002).clamp(-2., 2.)
+                + ax * 4.
                 + if sleeping {
                     -6. / 7. * 0.8
                 } else if curious {
@@ -827,7 +846,10 @@ impl Motion {
             } else {
                 0.
             }
-            + (-self.body.rotation.velocity * 0.16 - self.body.x.velocity * 0.4).clamp(-9., 9.);
+            + (-self.body.rotation.velocity * 0.16
+                - self.body.x.velocity * 0.4
+                - self.transport_accel * 0.0002)
+                .clamp(-9., 9.);
         let curl = (self.body.y.velocity * 0.065 + self.body.sy.velocity * 8.).clamp(-5.5, 5.5);
         (bend, curl)
     }
@@ -939,6 +961,7 @@ impl Motion {
         }
         if self.time < self.touch_attention_until
             || self.entered_at.is_some()
+            || self.transport != (0., 0.)
             || self.cue.is_some()
             || self.lingering_happy()
             || self.moving()

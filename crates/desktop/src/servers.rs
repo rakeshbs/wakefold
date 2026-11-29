@@ -29,6 +29,9 @@ use uuid::Uuid;
 const SIDEBAR_WIDTH: f32 = 232.;
 const SERVER_ROW_HEIGHT: f32 = height::ROW;
 const COLLAPSED_SIDEBAR_WIDTH: f32 = 76.;
+/// Nori's size on the welcome, and beside a turn.
+const WELCOME_SIZE: (f32, f32) = (220., 210.);
+const PORTRAIT_SIZE: (f32, f32) = (40., 34.);
 
 enum Status {
     Connecting,
@@ -90,6 +93,9 @@ pub(crate) struct Servers {
     /// Whether the open chat was running at the last snapshot, so the avatar
     /// reacts to a run starting or ending rather than to opening a chat.
     busy_seen: Option<bool>,
+    /// The empty chat whose welcome Nori is showing, so its first turn can
+    /// receive Nori with a hop.
+    welcomed: Option<Uuid>,
 }
 impl Servers {
     pub(crate) fn new(runtime: Runtime, cx: &mut Context<Self>) -> Self {
@@ -116,8 +122,8 @@ impl Servers {
             .cloned()
             .unwrap_or_else(Profile::local);
         let rig = Rig::load();
-        let portrait = cx.new(|_| Nori::new(rig.clone(), (40., 34.), 1));
-        let character = cx.new(|_| Nori::new(rig, (220., 210.), 0));
+        let portrait = cx.new(|_| Nori::new(rig.clone(), PORTRAIT_SIZE, 1));
+        let character = cx.new(|_| Nori::new(rig, WELCOME_SIZE, 0));
         let mut view = Self {
             runtime,
             // Preserve a settings file that could not be read.
@@ -150,6 +156,7 @@ impl Servers {
             mcp: None,
             moving_window: false,
             busy_seen: None,
+            welcomed: None,
         };
         view.connect(view.active.clone(), cx);
         view
@@ -406,6 +413,66 @@ impl Servers {
                 nori.enter(&id, cx);
             }
         });
+        // When the first turn of a welcomed chat appears, Nori hops from the
+        // welcome into that turn, as the reply's own avatar.
+        let loaded = self.conversation.is_loaded();
+        let empty = self.conversation.transcript.turns.is_empty();
+        if loaded && empty && self.chat.is_some() {
+            self.welcomed = self.chat;
+        } else if loaded && !empty && self.welcomed.is_some() {
+            if self.welcomed == self.chat {
+                let target = self.portrait.read(cx).bounds();
+                let reduce = cx.reduce_motion();
+                let hopped = !reduce && self.character.update(cx, |nori, _| nori.hop_to(target));
+                if !hopped {
+                    self.land(cx);
+                }
+            }
+            self.welcomed = None;
+        }
+    }
+
+    /// Nori has arrived in the first turn: the traveller becomes that turn's
+    /// Nori, keeping its state, and the old one waits at the welcome.
+    fn land(&mut self, cx: &mut Context<Self>) {
+        std::mem::swap(&mut self.character, &mut self.portrait);
+        self.portrait
+            .update(cx, |nori, cx| nori.resize(PORTRAIT_SIZE, cx));
+        self.character
+            .update(cx, |nori, cx| nori.resize(WELCOME_SIZE, cx));
+        self.react(false, cx);
+        cx.notify();
+    }
+
+    /// Draw Nori in flight over everything else, while it hops to its turn.
+    fn hop_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        if !self.character.read(cx).travelling() {
+            return None;
+        }
+        let reduce = cx.reduce_motion();
+        let frame = self.character.update(cx, |nori, _| nori.hop_frame(reduce));
+        let Some((snapshot, center, scale)) = frame else {
+            self.land(cx);
+            return None;
+        };
+        window.request_animation_frame();
+        let rig = self.character.read(cx).rig();
+        Some(
+            div().absolute().top_0().left_0().size_full().child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, window, cx| {
+                        let dark = crate::theme::current(cx) == crate::theme::Theme::Dark;
+                        rig.paint_at(&snapshot, center, scale, dark, window);
+                    },
+                )
+                .size_full(),
+            ),
+        )
     }
     /// Keep Nori living through the open chat's latest run, and let it
     /// react to what just changed. Opening a chat sets its mood without a
@@ -1097,7 +1164,9 @@ impl Render for Servers {
         } else {
             main
         };
+        let hop = self.hop_overlay(window, cx);
         row()
+            .relative()
             .on_action(cx.listener(|s, _: &crate::SendMessage, w, cx| {
                 if s.mcp.is_none()
                     && s.form.is_none()
@@ -1117,6 +1186,7 @@ impl Render for Servers {
             .overflow_hidden()
             .child(self.sidebar_frame(expanded, cx))
             .child(workspace)
+            .children(hop)
     }
 }
 impl Drop for Servers {
