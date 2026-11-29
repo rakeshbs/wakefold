@@ -140,11 +140,11 @@ impl Servers {
                         column()
                             .min_w_0()
                             .flex_1()
-                            .child(heading(colors, file.title.clone(), 14.).truncate())
+                            .child(heading(colors, file.title.clone(), text::BODY).truncate())
                             .child(
                                 label(
                                     format!("{} · Revision {}", file.filename, file.revision),
-                                    12.,
+                                    text::SMALL,
                                     colors.muted,
                                 )
                                 .truncate(),
@@ -158,7 +158,7 @@ impl Servers {
                             .px_3()
                             .items_center()
                             .bg(rgb(colors.accent))
-                            .child(label("Open", 13., colors.on_accent)),
+                            .child(label("Open", text::UI, colors.on_accent)),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| s.open_panel(panel, cx))),
             )
@@ -167,7 +167,7 @@ impl Servers {
         if let Some((id, rev, message)) = &self.artifacts.transfer
             && (*id, *rev) == (file.artifact_id, file.revision)
         {
-            body = body.child(label(message.clone(), 12., colors.muted));
+            body = body.child(label(message.clone(), text::SMALL, colors.muted));
         }
         body
     }
@@ -192,7 +192,7 @@ impl Servers {
         if self.artifacts.revisions.is_empty() {
             list = list.child(label(
                 "This chat has no published files yet.",
-                14.,
+                text::BODY,
                 colors.muted,
             ));
         }
@@ -207,7 +207,7 @@ impl Servers {
                         .px_2()
                         .gap_2()
                         .child(Icon::Attach.draw(13., colors.muted))
-                        .child(label("Reference in chat", 12., colors.muted))
+                        .child(label("Reference in chat", text::SMALL, colors.muted))
                         .on_click(cx.listener(move |s, _, w, cx| {
                             if let Some(draft) = s.current_draft() {
                                 draft.input.update(cx, |input, cx| {
@@ -279,7 +279,7 @@ impl Servers {
             .iter()
             .find(|f| (f.artifact_id, f.revision) == (id, rev))
         else {
-            return label("Loading revision…", 14., colors.muted);
+            return label("Loading revision…", text::BODY, colors.muted);
         };
         let pdf = matches!(preview, Some(Preview::Pdf(_)));
         let mut body = column().min_w_0();
@@ -293,7 +293,7 @@ impl Servers {
             body = body.p_4().gap_3().child(
                 row()
                     .child(
-                        heading(colors, file.filename.clone(), 14.)
+                        heading(colors, file.filename.clone(), text::BODY)
                             .flex_1()
                             .min_w_0()
                             .truncate(),
@@ -304,12 +304,14 @@ impl Servers {
         if let Some((a, r, msg)) = &self.artifacts.transfer
             && (*a, *r) == (id, rev)
         {
-            body = body.child(label(msg.clone(), 12., colors.muted));
+            body = body.child(label(msg.clone(), text::SMALL, colors.muted));
         }
         match preview {
             Some(Preview::Pdf(reader)) => body.p_0().flex_1().min_h_0().child(reader.clone()),
-            None => body.child(label("Loading preview…", 14., colors.muted)),
-            Some(Preview::Notice(message)) => body.child(label(message.clone(), 14., colors.muted)),
+            None => body.child(label("Loading preview…", text::BODY, colors.muted)),
+            Some(Preview::Notice(message)) => {
+                body.child(label(message.clone(), text::BODY, colors.muted))
+            }
             Some(Preview::Text {
                 text,
                 markdown: true,
@@ -319,13 +321,13 @@ impl Servers {
                 text,
             )),
             Some(Preview::Text { text, .. }) => body.child(
-                label(text.clone(), 13., colors.text)
+                label(text.clone(), text::UI, colors.text)
                     .font_family("monospace")
                     .line_height(px(20.)),
             ),
             Some(Preview::Image(image, caption)) => {
                 if let Some(caption) = caption {
-                    body = body.child(label(*caption, 12., colors.muted));
+                    body = body.child(label(*caption, text::SMALL, colors.muted));
                 }
                 body.child(
                     gpui::img(image.clone())

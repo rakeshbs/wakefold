@@ -41,7 +41,7 @@ fn field(
         .flex_1()
         .min_w_0()
         .gap_1()
-        .child(label(title.to_owned(), 12., colors.muted))
+        .child(label(title.to_owned(), text::SMALL, colors.muted))
         .child(
             div()
                 .id(gpui::SharedString::from(id.clone()))
@@ -251,7 +251,7 @@ impl Servers {
         let mut line = row()
             .gap_2()
             .child(Icon::Plug.draw(15., colors.accent))
-            .child(heading(colors, t.name.clone(), 14.).flex_1())
+            .child(heading(colors, t.name.clone(), text::BODY).flex_1())
             .child(
                 action_for(colors, format!("schema-{key}"), "Schema").on_click(cx.listener({
                     let key = key.clone();
@@ -301,13 +301,13 @@ impl Servers {
             .border_color(rgb(colors.border))
             .child(line);
         if let Some(description) = &t.description {
-            item = item.child(label(description.clone(), 12., colors.muted));
+            item = item.child(label(description.clone(), text::SMALL, colors.muted));
         }
         if self.mcp.as_ref().and_then(|m| m.expanded.as_ref()) == Some(&key) {
             item = item.child(
                 label(
                     serde_json::to_string_pretty(&t.parameters).unwrap_or_default(),
-                    12.,
+                    text::SMALL,
                     colors.text,
                 )
                 .bg(rgb(colors.sidebar))
@@ -320,7 +320,11 @@ impl Servers {
         let colors = crate::theme::palette(cx);
         let mut form = column().gap_3().w_full().max_w(px(760.));
         form = if e.expected.is_some() {
-            form.child(heading(colors, e.name.read(cx).text().to_owned(), 17.))
+            form.child(heading(
+                colors,
+                e.name.read(cx).text().to_owned(),
+                text::TITLE,
+            ))
         } else {
             form.child(field(colors, "mcp-name".into(), "Server name", &e.name))
         };
@@ -379,7 +383,7 @@ impl Servers {
             form = form.child(self.tool_row(tool.name.clone(), tool, true, cx));
         }
         if !e.bindings.is_empty() {
-            form = form.child(heading(colors, "Skill access", 15.));
+            form = form.child(heading(colors, "Skill access", text::BODY));
         }
         for (i, b) in e.bindings.iter().enumerate() {
             let mut grants = row().gap_2();
@@ -400,7 +404,7 @@ impl Servers {
                         }))
                         .child(label(
                             grant.label(),
-                            12.,
+                            text::SMALL,
                             if selected {
                                 colors.on_accent
                             } else {
@@ -421,7 +425,7 @@ impl Servers {
                     .bg(rgb(colors.sidebar))
                     .p_3()
                     .rounded_lg()
-                    .child(heading(colors, b.tool.clone(), 13.))
+                    .child(heading(colors, b.tool.clone(), text::UI))
                     .child(
                         row()
                             .gap_2()
@@ -485,7 +489,7 @@ impl Servers {
         }
         form.child(label(
             "Saved changes take effect when this daemon restarts.",
-            12.,
+            text::SMALL,
             colors.muted,
         ))
         .child(buttons)
@@ -500,13 +504,13 @@ impl Servers {
             .p_4()
             .gap_3();
         if let Status::Reconnecting(reason) | Status::Attention(reason) = &self.status {
-            content = content.child(label(reason.clone(), 13., colors.warning));
+            content = content.child(label(reason.clone(), text::UI, colors.warning));
         }
         if let Some(error) = &m.error {
-            content = content.child(label(error.clone(), 13., colors.warning));
+            content = content.child(label(error.clone(), text::UI, colors.warning));
         }
         if m.request.is_some() {
-            content = content.child(label("Contacting daemon…", 14., colors.muted));
+            content = content.child(label("Contacting daemon…", text::BODY, colors.muted));
         } else if let Some(e) = &m.editor {
             content = content.child(self.mcp_editor(e, cx));
         } else {
@@ -522,10 +526,14 @@ impl Servers {
                     );
                 } else {
                     let instructions = "To edit servers, enable allow_mcp_configuration in the daemon configuration.";
-                    content = content.child(label(instructions, 13., colors.muted));
+                    content = content.child(label(instructions, text::UI, colors.muted));
                 }
                 if i.servers.is_empty() {
-                    content = content.child(label("No MCP servers configured.", 14., colors.muted));
+                    content = content.child(label(
+                        "No MCP servers configured.",
+                        text::BODY,
+                        colors.muted,
+                    ));
                 }
                 content = content.child(toolbar);
                 for server in &i.servers {
@@ -548,7 +556,8 @@ impl Servers {
                         .max_w(px(760.))
                         .child(top);
                     if server.restart_required {
-                        card = card.child(label("Pending daemon restart", 13., colors.warning));
+                        card =
+                            card.child(label("Pending daemon restart", text::UI, colors.warning));
                     }
                     for t in &server.tools {
                         card = card.child(self.tool_row(
@@ -561,7 +570,7 @@ impl Servers {
                     for b in &server.bindings {
                         card = card.child(label(
                             format!("{} → {}.{} · {}", b.tool, b.skill, b.name, b.grant.label()),
-                            13.,
+                            text::UI,
                             colors.text,
                         ));
                     }
@@ -574,7 +583,7 @@ impl Servers {
         column()
             .flex_1()
             .min_h_0()
-            .child(heading(colors, "MCP servers", 19.).px_4().py_3())
+            .child(heading(colors, "MCP servers", text::DISPLAY).px_4().py_3())
             .child(content)
     }
 }
@@ -584,5 +593,5 @@ fn action_for(colors: crate::theme::Palette, id: String, name: &str) -> gpui::St
         .py_1()
         .rounded_md()
         .bg(rgb(colors.tint))
-        .child(label(name.to_owned(), 12., colors.accent))
+        .child(label(name.to_owned(), text::SMALL, colors.accent))
 }

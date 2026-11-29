@@ -668,7 +668,7 @@ impl Render for TextInput {
             .w_full()
             .overflow_hidden()
             .line_height(px(24.))
-            .text_size(px(15.))
+            .text_size(px(crate::style::text::BODY))
             .child(field)
     }
 }

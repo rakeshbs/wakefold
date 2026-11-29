@@ -208,13 +208,13 @@ pub(crate) fn toggle_button(expanded: bool, cx: &App) -> gpui::Stateful<gpui::Di
     };
     hit("toggle-theme")
         .flex_none()
-        .h(px(34.))
+        .h(px(crate::style::height::ROW))
         .px_3()
         .gap_3()
         .hover(move |s| s.bg(rgb(colors.tint)))
         .child(icon.draw(16., colors.muted))
         .when(expanded, |button| {
-            button.child(label(title, 13., colors.text))
+            button.child(label(title, crate::style::text::UI, colors.text))
         })
         .on_click(|_, _, cx| {
             let theme = current(cx).other();

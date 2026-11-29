@@ -108,7 +108,7 @@ impl Desktop {
         let brand = row()
             .gap_2()
             .px_2()
-            .h(px(48.))
+            .h(px(height::HEADER))
             .child(self.welcome.read(cx).still(40., 34.))
             .child(heading(colors, "Wakefold", 22.));
         let mut rail = column()
@@ -206,7 +206,7 @@ impl Desktop {
                     .child(
                         label(
                             c.title.clone(),
-                            13.,
+                            text::UI,
                             if current { colors.accent } else { colors.muted },
                         )
                         .truncate(),
@@ -215,10 +215,10 @@ impl Desktop {
             );
         }
         if !any {
-            list = list.child(label("No matching chats", 12., colors.muted).px_3());
+            list = list.child(label("No matching chats", text::SMALL, colors.muted).px_3());
         }
         rail.child(
-            label("Recent chats", 11., colors.muted)
+            label("Recent chats", text::CAPTION, colors.muted)
                 .font_weight(FontWeight::SEMIBOLD)
                 .px_3()
                 .mt_6()
@@ -236,8 +236,8 @@ impl Desktop {
                 .child(tile(Icon::Folder, colors.tint, colors.accent))
                 .child(
                     column()
-                        .child(heading(colors, "Local workspace", 12.))
-                        .child(label("Design preview", 11., colors.secondary)),
+                        .child(heading(colors, "Local workspace", text::SMALL))
+                        .child(label("Design preview", text::CAPTION, colors.secondary)),
                 ),
         )
     }
@@ -259,10 +259,10 @@ impl Desktop {
                     }
                     .draw(13., colors.muted),
                 )
-                .child(heading(colors, "Activity", 12.))
+                .child(heading(colors, "Activity", text::SMALL))
                 .child(label(
                     format!("{} agents", turn.workers.len()),
-                    12.,
+                    text::SMALL,
                     colors.muted,
                 ))
                 .on_click(cx.listener(move |s, _, _, cx| {
@@ -291,8 +291,8 @@ impl Desktop {
                         .child(tile(Icon::Branch, colors.tint, colors.accent))
                         .child(
                             column()
-                                .child(heading(colors, worker.name, 12.))
-                                .child(label("Finished", 10., colors.muted)),
+                                .child(heading(colors, worker.name, text::SMALL))
+                                .child(label("Finished", text::CAPTION, colors.muted)),
                         )
                         .child(Icon::Right.draw(12., colors.secondary))
                         .on_click(cx.listener(move |s, _, _, cx| s.open(Tab::Worker(t, i), cx))),
@@ -324,8 +324,12 @@ impl Desktop {
                 column()
                     .flex_1()
                     .min_w_0()
-                    .child(heading(colors, file.filename, 13.).truncate())
-                    .child(label("Markdown  ·  Revision 1", 11., colors.artifact)),
+                    .child(heading(colors, file.filename, text::UI).truncate())
+                    .child(label(
+                        "Markdown  ·  Revision 1",
+                        text::CAPTION,
+                        colors.artifact,
+                    )),
             )
             .child(Icon::Right.draw(14., colors.secondary))
             .on_click(cx.listener(move |s, _, _, cx| {
@@ -355,11 +359,11 @@ impl Desktop {
                     row()
                         .gap_2()
                         .child(Icon::Gate.draw(16., colors.warning))
-                        .child(heading(colors, "Publish the brief?", 14.)),
+                        .child(heading(colors, "Publish the brief?", text::BODY)),
                 )
                 .child(label(
                     format!("Save {} to this chat’s artifacts.", file.filename),
-                    12.,
+                    text::SMALL,
                     colors.warning,
                 ))
                 .child(
@@ -380,7 +384,7 @@ impl Desktop {
             Publication::Declined => row()
                 .gap_2()
                 .child(Icon::Gate.draw(14., colors.muted))
-                .child(label("Publication declined", 12., colors.muted)),
+                .child(label("Publication declined", text::SMALL, colors.muted)),
         }
     }
     fn turn(
@@ -410,11 +414,12 @@ impl Desktop {
             ),
         );
         if let Some(reply) = turn.reply {
-            let mut body = column()
-                .flex_1()
-                .min_w_0()
-                .gap_3()
-                .child(heading(colors, "Wakefold", 14.));
+            let mut body =
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_3()
+                    .child(heading(colors, "Wakefold", text::BODY));
             if !turn.workers.is_empty() {
                 body = body.child(self.activity(t, cx));
             }
@@ -435,7 +440,7 @@ impl Desktop {
         } else {
             group = group.child(row().justify_end().child(label(
                 "Saved in this local preview",
-                11.,
+                text::CAPTION,
                 colors.secondary,
             )));
         }
@@ -457,7 +462,7 @@ impl Desktop {
                 column()
                     .min_w_0()
                     .child(heading(colors, chat.title.clone(), 16.).truncate())
-                    .child(label("Root agent", 11., colors.muted)),
+                    .child(label("Root agent", text::CAPTION, colors.muted)),
             )
             .child(
                 hit("workspace")
@@ -470,7 +475,7 @@ impl Desktop {
                     .bg(rgb(colors.surface))
                     .hover(move |s| s.bg(rgb(colors.tint)))
                     .child(Icon::Folder.draw(15., colors.accent))
-                    .child(label("Workspace", 12., colors.text))
+                    .child(label("Workspace", text::SMALL, colors.text))
                     .on_click(cx.listener(|s, _, _, cx| s.open(Tab::Workspace, cx))),
             );
         let mut feed = column()
@@ -558,9 +563,9 @@ impl Desktop {
                                     } else {
                                         colors.accent
                                     }))
-                                    .child(label(status, 11., colors.muted)),
+                                    .child(label(status, text::CAPTION, colors.muted)),
                             )
-                            .child(label("Return to send", 11., colors.secondary)),
+                            .child(label("Return to send", text::CAPTION, colors.secondary)),
                     ),
             );
         column()
@@ -580,7 +585,7 @@ impl Desktop {
                     files = files.child(
                         column()
                             .gap_2()
-                            .child(label(chat.title.clone(), 12., colors.muted))
+                            .child(label(chat.title.clone(), text::SMALL, colors.muted))
                             .child(self.file_link(i, t, f, format!("library-file-{i}-{t}"), cx)),
                     );
                 }
@@ -638,7 +643,7 @@ impl Desktop {
                     .child(
                         label(
                             chat.tab_title(tab).to_owned(),
-                            11.,
+                            text::CAPTION,
                             if tab == active { ink } else { colors.muted },
                         )
                         .truncate(),
@@ -663,8 +668,12 @@ impl Desktop {
                             .child(tile(Icon::Branch, colors.tint, colors.accent))
                             .child(
                                 column()
-                                    .child(heading(colors, worker.name, 17.))
-                                    .child(label("Child agent  ·  Finished", 11., colors.muted)),
+                                    .child(heading(colors, worker.name, text::TITLE))
+                                    .child(label(
+                                        "Child agent  ·  Finished",
+                                        text::CAPTION,
+                                        colors.muted,
+                                    )),
                             ),
                     )
                     .child(
@@ -672,11 +681,11 @@ impl Desktop {
                             .gap_2()
                             .mt_2()
                             .child(
-                                label("From root agent", 11., colors.muted)
+                                label("From root agent", text::CAPTION, colors.muted)
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
                             .child(
-                                label(worker.task, 14., colors.text)
+                                label(worker.task, text::BODY, colors.text)
                                     .line_height(px(21.))
                                     .p_3()
                                     .bg(rgb(colors.tint))
@@ -686,8 +695,10 @@ impl Desktop {
                     .child(
                         column()
                             .gap_2()
-                            .child(heading(colors, "Final result", 13.))
-                            .child(label(worker.finding, 14., colors.text).line_height(px(22.))),
+                            .child(heading(colors, "Final result", text::UI))
+                            .child(
+                                label(worker.finding, text::BODY, colors.text).line_height(px(22.)),
+                            ),
                     )
                     .child(
                         row()
@@ -696,7 +707,11 @@ impl Desktop {
                             .border_t_1()
                             .border_color(rgb(colors.border))
                             .child(Icon::Check.draw(14., colors.accent))
-                            .child(label("Delivered to root agent", 11., colors.muted)),
+                            .child(label(
+                                "Delivered to root agent",
+                                text::CAPTION,
+                                colors.muted,
+                            )),
                     );
             }
             Tab::Artifact(t) => {
@@ -706,15 +721,19 @@ impl Desktop {
                         row()
                             .gap_2()
                             .child(Icon::File.draw(15., colors.artifact))
-                            .child(label("Markdown  ·  Revision 1", 11., colors.artifact)),
+                            .child(label(
+                                "Markdown  ·  Revision 1",
+                                text::CAPTION,
+                                colors.artifact,
+                            )),
                     )
-                    .child(heading(colors, file.title, 20.));
+                    .child(heading(colors, file.title, text::DISPLAY));
                 for &(title, body) in file.sections {
                     content = content.child(
                         column()
                             .gap_2()
-                            .child(heading(colors, title, 14.))
-                            .child(label(body, 14., colors.text).line_height(px(21.))),
+                            .child(heading(colors, title, text::BODY))
+                            .child(label(body, text::BODY, colors.text).line_height(px(21.))),
                     );
                 }
                 content = content.child(
@@ -723,7 +742,7 @@ impl Desktop {
                         .p_2()
                         .hover(move |s| s.bg(rgb(colors.tint)))
                         .child(Icon::Copy.draw(14., colors.artifact))
-                        .child(label("Copy Markdown", 12., colors.artifact))
+                        .child(label("Copy Markdown", text::SMALL, colors.artifact))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(file.markdown()))
                         }),
@@ -747,13 +766,13 @@ impl Desktop {
                 if count == 0 {
                     content = content.child(label(
                         "Published files will appear here.",
-                        13.,
+                        text::UI,
                         colors.muted,
                     ));
                 }
                 content = content
                     .child(
-                        heading(colors, "MCP servers", 15.)
+                        heading(colors, "MCP servers", text::BODY)
                             .pt_4()
                             .border_t_1()
                             .border_color(rgb(colors.border)),
@@ -769,8 +788,12 @@ impl Desktop {
                             .child(
                                 column()
                                     .flex_1()
-                                    .child(heading(colors, "Field catalog", 13.))
-                                    .child(label("Sample server  ·  2 tools", 11., colors.muted)),
+                                    .child(heading(colors, "Field catalog", text::UI))
+                                    .child(label(
+                                        "Sample server  ·  2 tools",
+                                        text::CAPTION,
+                                        colors.muted,
+                                    )),
                             )
                             .child(
                                 if self.show_tools {
@@ -787,7 +810,8 @@ impl Desktop {
                     );
                 if self.show_tools {
                     content = content.child(
-                        label("list_sensors\nread_station", 13., colors.text).line_height(px(22.)),
+                        label("list_sensors\nread_station", text::UI, colors.text)
+                            .line_height(px(22.)),
                     );
                 }
             }
@@ -813,7 +837,7 @@ impl Desktop {
                             Tab::Worker(..) => "Agent conversation",
                             Tab::Artifact(_) => "Artifact preview",
                         },
-                        14.,
+                        text::BODY,
                     ))
                     .child(
                         hit("close-tab")

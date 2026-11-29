@@ -26,7 +26,7 @@ use tokio::{runtime::Runtime, sync::mpsc};
 use uuid::Uuid;
 
 const SIDEBAR_WIDTH: f32 = 232.;
-const SERVER_ROW_HEIGHT: f32 = 34.;
+const SERVER_ROW_HEIGHT: f32 = height::ROW;
 
 enum Status {
     Connecting,
@@ -509,7 +509,7 @@ impl Servers {
                     .gap_2()
                     .h(px(44.))
                     .child(self.character.read(cx).still(40., 34.))
-                    .child(heading(colors, "Wakefold", 19.).flex_1())
+                    .child(heading(colors, "Wakefold", text::DISPLAY).flex_1())
                     .child(
                         hit("collapse-sidebar")
                             .p_2()
@@ -531,7 +531,7 @@ impl Servers {
                     .mt_3()
                     .px_1()
                     .justify_between()
-                    .child(label("Servers", 12., colors.muted))
+                    .child(label("Servers", text::SMALL, colors.muted))
                     .child(
                         icon_button("add-server", Icon::Plus, "Add server", colors)
                             .on_click(cx.listener(|s, _, _, cx| s.show_form(cx))),
@@ -575,13 +575,16 @@ impl Servers {
                         }
                         .draw(16., colors.text),
                     )
-                    .child(label(p.name.clone(), 13., colors.text).truncate())
+                    .child(label(p.name.clone(), text::UI, colors.text).truncate())
                     .on_click(cx.listener(move |s, _, _, cx| s.connect(p.clone(), cx))),
             );
         }
-        side = side
-            .child(servers)
-            .child(label("Saved chats", 12., colors.muted).px_1().mt_4().mb_1());
+        side = side.child(servers).child(
+            label("Saved chats", text::SMALL, colors.muted)
+                .px_1()
+                .mt_4()
+                .mb_1(),
+        );
         let mut chats = column()
             .id("saved-chats")
             .flex_1()
@@ -605,7 +608,7 @@ impl Servers {
                     .child(
                         label(
                             c.title.as_deref().unwrap_or("Empty chat").to_owned(),
-                            13.,
+                            text::UI,
                             colors.text,
                         )
                         .truncate(),
@@ -635,17 +638,16 @@ impl Servers {
     }
     fn form(&self, form: &AddServer, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
-        let mut card =
-            column()
-                .gap_3()
-                .max_w(px(480.))
-                .w_full()
-                .child(heading(colors, "Add server", 23.));
+        let mut card = column().gap_3().max_w(px(480.)).w_full().child(heading(
+            colors,
+            "Add server",
+            text::DISPLAY,
+        ));
         for (title, field) in [("Name", &form.name), ("Server URL", &form.url)] {
             card = card.child(
                 column()
                     .gap_1()
-                    .child(label(title, 12., colors.muted))
+                    .child(label(title, text::SMALL, colors.muted))
                     .child(
                         div()
                             .p_1()
@@ -657,41 +659,42 @@ impl Servers {
                     ),
             );
         }
-        card = card.child(label("Access token", 12., colors.muted)).child(
-            row()
-                .gap_2()
-                .child(
-                    action(colors, "paste-token", "Paste token", false).on_click(cx.listener(
-                        |s, _, _, cx| {
-                            if let Some(f) = &mut s.form
-                                && !f.saving
-                            {
-                                f.token = cx
-                                    .read_from_clipboard()
-                                    .and_then(|c| c.text())
-                                    .map(|s| s.trim().to_owned())
-                                    .filter(|s| !s.is_empty());
-                                f.error = f
-                                    .token
-                                    .is_none()
-                                    .then(|| "Copy the access token, then paste it here.".into());
-                                cx.notify();
-                            }
+        card = card
+            .child(label("Access token", text::SMALL, colors.muted))
+            .child(
+                row()
+                    .gap_2()
+                    .child(
+                        action(colors, "paste-token", "Paste token", false).on_click(cx.listener(
+                            |s, _, _, cx| {
+                                if let Some(f) = &mut s.form
+                                    && !f.saving
+                                {
+                                    f.token = cx
+                                        .read_from_clipboard()
+                                        .and_then(|c| c.text())
+                                        .map(|s| s.trim().to_owned())
+                                        .filter(|s| !s.is_empty());
+                                    f.error = f.token.is_none().then(|| {
+                                        "Copy the access token, then paste it here.".into()
+                                    });
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    )
+                    .child(label(
+                        if form.token.is_some() {
+                            "Token supplied"
+                        } else {
+                            "Saved to your OS credential store"
                         },
+                        text::SMALL,
+                        colors.muted,
                     )),
-                )
-                .child(label(
-                    if form.token.is_some() {
-                        "Token supplied"
-                    } else {
-                        "Saved to your OS credential store"
-                    },
-                    12.,
-                    colors.muted,
-                )),
-        );
+            );
         if let Some(e) = &form.error {
-            card = card.child(label(e.clone(), 13., colors.warning));
+            card = card.child(label(e.clone(), text::UI, colors.warning));
         }
         card.child(
             row()
@@ -737,10 +740,10 @@ impl Servers {
             let mut setup = column()
                 .gap_3()
                 .max_w(px(480.))
-                .child(heading(colors, "Start the local daemon", 20.))
+                .child(heading(colors, "Start the local daemon", text::DISPLAY))
                 .child(label(
                     "Copy your OpenAI API key, then save it to this computer’s credential store.",
-                    14.,
+                    text::BODY,
                     colors.text,
                 ))
                 .child(
@@ -750,7 +753,7 @@ impl Servers {
                     ),
                 );
             if !error.is_empty() {
-                setup = setup.child(label(error.clone(), 13., colors.warning));
+                setup = setup.child(label(error.clone(), text::UI, colors.warning));
             }
             return column().flex_1().child(body.child(setup));
         }
@@ -761,10 +764,10 @@ impl Servers {
             return self.chat_view(cx);
         }
         if let Some(error) = &self.config_error {
-            body = body.child(label(error.clone(), 13., colors.warning));
+            body = body.child(label(error.clone(), text::UI, colors.warning));
         }
         if let Status::Reconnecting(error) | Status::Attention(error) = &self.status {
-            body = body.child(label(error.clone(), 13., colors.warning));
+            body = body.child(label(error.clone(), text::UI, colors.warning));
         }
         let message = match self.status {
             Status::Connected if self.chats.is_empty() => "Start a new chat",
@@ -782,7 +785,7 @@ impl Servers {
                     .justify_center()
                     .gap_3()
                     .child(self.character.clone())
-                    .child(heading(colors, message, 20.)),
+                    .child(heading(colors, message, text::DISPLAY)),
             ),
         )
     }
@@ -817,7 +820,11 @@ impl Render for Servers {
             } else {
                 colors.warning
             }))
-            .child(label(self.status.label().to_owned(), 12., colors.muted));
+            .child(label(
+                self.status.label().to_owned(),
+                text::SMALL,
+                colors.muted,
+            ));
         if chat_visible {
             buttons = buttons.child(
                 action(colors, "chat-artifacts", "Artifacts", false)
@@ -831,7 +838,7 @@ impl Render for Servers {
             .justify_between()
             .gap_3()
             .px_5()
-            .h(px(48.))
+            .h(px(height::HEADER))
             .flex_none()
             .border_b_1()
             .border_color(rgb(colors.border))
@@ -839,9 +846,11 @@ impl Render for Servers {
                 column()
                     .min_w_0()
                     .flex_1()
-                    .child(heading(colors, title, 17.).truncate())
+                    .child(heading(colors, title, text::TITLE).truncate())
                     .when(!chat_visible, |c| {
-                        c.child(label(self.active.url.clone(), 12., colors.muted).truncate())
+                        c.child(
+                            label(self.active.url.clone(), text::SMALL, colors.muted).truncate(),
+                        )
                     }),
             )
             .child(buttons);

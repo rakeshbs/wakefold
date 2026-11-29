@@ -139,7 +139,7 @@ impl Render for PdfReader {
         if self.view.read(cx).is_locked() {
             body.child(label(
                 "This PDF is password protected. Use Open in app to unlock it.",
-                13.,
+                text::UI,
                 crate::theme::palette(cx).muted,
             ))
         } else {

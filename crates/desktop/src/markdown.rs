@@ -64,13 +64,13 @@ pub(crate) fn markdown(colors: Palette, id: impl Into<SharedString>, source: &st
             StyleRefinement::default()
                 .p_3()
                 .rounded_lg()
-                .text_size(px(13.))
+                .text_size(px(crate::style::text::UI))
                 .line_height(px(19.)),
         );
     let view = TextView::markdown(id.clone(), source.to_owned())
         .selectable(true)
         .scrollable(false)
-        .text_size(px(15.))
+        .text_size(px(crate::style::text::BODY))
         .line_height(px(24.))
         .style(style)
         .markdown_extensions(EXTENSIONS.clone())

@@ -340,13 +340,13 @@ impl Servers {
                     .child(heading(
                         colors,
                         format!("Agent {} requests approval", approval.agent_id),
-                        14.,
+                        text::BODY,
                     )),
             )
-            .child(heading(colors, name.to_string(), 13.))
-            .child(label(args, 13., colors.text));
+            .child(heading(colors, name.to_string(), text::UI))
+            .child(label(args, text::UI, colors.text));
         if pending {
-            card = card.child(label("Sending decision…", 12., colors.muted));
+            card = card.child(label("Sending decision…", text::SMALL, colors.muted));
         } else if matches!(self.status, Status::Connected) {
             let mut buttons = row().gap_2();
             for (approved, text) in [(true, "Approve once"), (false, "Decline")] {
@@ -365,7 +365,7 @@ impl Servers {
                     }))
                     .child(label(
                         text,
-                        13.,
+                        text::UI,
                         if approved {
                             colors.on_accent
                         } else {
@@ -387,7 +387,7 @@ impl Servers {
                 .py_1()
                 .gap_2()
                 .child(if active { Icon::Down } else { Icon::Right }.draw(12., colors.muted))
-                .child(label("Run events", 12., colors.muted))
+                .child(label("Run events", text::SMALL, colors.muted))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.follow_run(Some(run), cx);
                     s.conversation.show_events = !active;
@@ -399,7 +399,7 @@ impl Servers {
             for e in self.events.iter().rev() {
                 entries = entries.child(label(
                     format!("{}  ·  {}", e.sequence, e.event.kind.replace('_', " ")),
-                    12.,
+                    text::SMALL,
                     colors.muted,
                 ));
             }
@@ -429,20 +429,20 @@ impl Servers {
             .gap_2()
             .flex_1()
             .min_w_0()
-            .child(heading(colors, "Wakefold", 15.))
+            .child(heading(colors, "Wakefold", text::BODY))
             .child(
                 hit(format!("activity-{id}"))
                     .gap_2()
                     .py_1()
                     .child(if expanded { Icon::Down } else { Icon::Right }.draw(13., colors.muted))
-                    .child(heading(colors, "Activity", 12.))
+                    .child(heading(colors, "Activity", text::SMALL))
                     .child(label(
                         match count {
                             0 => root.status.clone(),
                             1 => "1 child agent".into(),
                             n => format!("{n} child agents"),
                         },
-                        12.,
+                        text::SMALL,
                         colors.muted,
                     ))
                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -472,8 +472,12 @@ impl Servers {
                             .child(tile(Icon::Branch, colors.tint, colors.accent))
                             .child(
                                 column()
-                                    .child(heading(colors, format!("Agent {}", r.agent_id), 12.))
-                                    .child(label(r.status.clone(), 11., colors.muted)),
+                                    .child(heading(
+                                        colors,
+                                        format!("Agent {}", r.agent_id),
+                                        text::SMALL,
+                                    ))
+                                    .child(label(r.status.clone(), text::CAPTION, colors.muted)),
                             )
                             .child(Icon::Right.draw(12., colors.muted))
                             .on_click(cx.listener(move |s, _, _, cx| {
@@ -488,7 +492,7 @@ impl Servers {
         }
         if let Some(outcome) = &root.outcome {
             if root.status == "failed" {
-                body = body.child(heading(colors, "Run failed", 13.));
+                body = body.child(heading(colors, "Run failed", text::UI));
             }
             body = body.child(crate::markdown::markdown(
                 colors,
@@ -498,7 +502,7 @@ impl Servers {
         } else {
             body = body.child(label(
                 format!("{} · {}", root.status, root.latest_event.replace('_', " ")),
-                12.,
+                text::SMALL,
                 colors.muted,
             ));
         }
@@ -588,7 +592,7 @@ impl Servers {
                     .gap_3()
                     .child(tile(Icon::Branch, colors.tint, colors.accent))
                     .child(heading(colors, format!("Agent {}", child.agent_id), 16.))
-                    .child(label(child.status.clone(), 12., colors.muted)),
+                    .child(label(child.status.clone(), text::SMALL, colors.muted)),
             )
             .child(
                 column()
@@ -596,7 +600,7 @@ impl Servers {
                     .gap_2()
                     .rounded_lg()
                     .bg(rgb(colors.sidebar))
-                    .child(heading(colors, "Assignment", 12.))
+                    .child(heading(colors, "Assignment", text::SMALL))
                     .child(crate::markdown::markdown(
                         colors,
                         format!("assignment-{}", child.run_id),
@@ -638,7 +642,7 @@ impl Servers {
                         .child(
                             if expanded { Icon::Down } else { Icon::Right }.draw(12., colors.muted),
                         )
-                        .child(label(label_text, 12., colors.muted))
+                        .child(label(label_text, text::SMALL, colors.muted))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.conversation.tool_detail = (!expanded).then_some(key);
                             cx.notify();
@@ -647,7 +651,7 @@ impl Servers {
                 if expanded && let Some(details) = details {
                     let value = serde_json::to_string_pretty(details).unwrap_or_default();
                     tool = tool.child(
-                        label(value, 12., colors.text)
+                        label(value, text::SMALL, colors.text)
                             .font_family("monospace")
                             .p_2()
                             .bg(rgb(colors.sidebar)),
@@ -665,7 +669,7 @@ impl Servers {
                     } else {
                         "Final result"
                     },
-                    14.,
+                    text::BODY,
                 ))
                 .child(crate::markdown::markdown(
                     colors,
@@ -707,7 +711,7 @@ impl Servers {
                     } else {
                         "Opening chat…"
                     },
-                    20.,
+                    text::DISPLAY,
                 ))
                 .into_any_element()
         } else {
@@ -789,13 +793,13 @@ impl Servers {
             };
             let mut footer = column().w_full().max_w(px(1120.)).min_w_0().gap_1();
             if let Some(error) = self.config_error.as_ref().or(draft.error.as_ref()) {
-                footer = footer.child(label(error.clone(), 12., colors.warning));
+                footer = footer.child(label(error.clone(), text::SMALL, colors.warning));
             }
             if let Status::Reconnecting(e) | Status::Attention(e) = &self.status {
-                footer = footer.child(label(e.clone(), 12., colors.warning));
+                footer = footer.child(label(e.clone(), text::SMALL, colors.warning));
             }
             if !status.is_empty() {
-                footer = footer.child(label(status, 12., colors.muted));
+                footer = footer.child(label(status, text::SMALL, colors.muted));
             }
             let mut send = hit("send")
                 .size(px(33.))

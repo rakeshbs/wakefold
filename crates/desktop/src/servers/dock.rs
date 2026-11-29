@@ -246,7 +246,7 @@ impl Servers {
                             .child(
                                 label(
                                     t.title.clone(),
-                                    12.,
+                                    text::SMALL,
                                     if selected { accent } else { colors.muted },
                                 )
                                 .truncate(),
@@ -278,7 +278,7 @@ impl Servers {
                 .iter()
                 .find(|r| r.run_id == id)
                 .map(|r| self.child_panel(r, cx))
-                .unwrap_or_else(|| label("Loading agent…", 14., colors.muted)),
+                .unwrap_or_else(|| label("Loading agent…", text::BODY, colors.muted)),
         };
         let overlay = width < 720.;
         let pane_width = if overlay {

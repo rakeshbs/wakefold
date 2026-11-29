@@ -1,6 +1,23 @@
 use crate::icons::Icon;
 use gpui::{Div, FontWeight, SharedString, Stateful, div, prelude::*, px, rgb};
 
+/// The type scale every screen draws from. Message text is `BODY`.
+pub(crate) mod text {
+    pub(crate) const CAPTION: f32 = 11.;
+    pub(crate) const SMALL: f32 = 12.;
+    pub(crate) const UI: f32 = 13.;
+    pub(crate) const BODY: f32 = 15.;
+    pub(crate) const TITLE: f32 = 17.;
+    pub(crate) const DISPLAY: f32 = 20.;
+}
+/// Shared control heights, so rows and buttons line up across panes.
+pub(crate) mod height {
+    pub(crate) const ICON_BUTTON: f32 = 28.;
+    pub(crate) const BUTTON: f32 = 32.;
+    pub(crate) const ROW: f32 = 34.;
+    pub(crate) const HEADER: f32 = 48.;
+}
+
 pub(crate) fn column() -> Div {
     div().flex().flex_col()
 }
@@ -51,9 +68,9 @@ pub(crate) fn action(
 ) -> Stateful<Div> {
     hit(id)
         .px_3()
-        .h(px(30.))
+        .h(px(height::BUTTON))
         .justify_center()
-        .text_size(px(12.))
+        .text_size(px(text::SMALL))
         .font_weight(FontWeight::SEMIBOLD)
         .bg(rgb(if primary {
             colors.accent
@@ -89,7 +106,7 @@ pub(crate) fn nav(
 ) -> Stateful<Div> {
     hit(id)
         .gap_3()
-        .h(px(35.))
+        .h(px(height::ROW))
         .px_3()
         .bg(rgb(if selected {
             colors.tint
@@ -98,7 +115,7 @@ pub(crate) fn nav(
         }))
         .hover(move |s| s.bg(rgb(colors.tint)))
         .child(icon.draw(16., colors.text))
-        .child(label(text, 13., colors.text))
+        .child(label(text, text::UI, colors.text))
 }
 pub(crate) fn tile(icon: Icon, tint: u32, ink: u32) -> Div {
     row()
@@ -117,7 +134,7 @@ pub(crate) fn icon_button(
     colors: crate::theme::Palette,
 ) -> Stateful<Div> {
     hit(id)
-        .size(px(28.))
+        .size(px(height::ICON_BUTTON))
         .flex_none()
         .justify_center()
         .hover(move |s| s.bg(rgb(colors.tint)))
