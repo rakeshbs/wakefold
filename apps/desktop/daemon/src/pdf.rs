@@ -119,7 +119,8 @@ impl Tool for PdfTool {
             let args: RenderPdf = serde_json::from_value(args)?;
             render(
                 &files::open_agent(&workspace)?,
-                &workspace.agent_relative_directory(),
+                &crate::private_workspace::open(&workspace)?,
+                &crate::private_workspace::relative(workspace.agent_id()),
                 &key,
                 &args.source_path,
             )
@@ -165,7 +166,13 @@ fn validate_sections(sections: &[Section]) -> Result<(), DaemonError> {
     Ok(())
 }
 
-fn render(dir: &Dir, relative: &Path, key: &str, source_path: &str) -> Result<Value, DaemonError> {
+fn render(
+    source: &Dir,
+    dir: &Dir,
+    relative: &Path,
+    key: &str,
+    source_path: &str,
+) -> Result<Value, DaemonError> {
     if !files::valid_key(key) {
         return Err("Invalid PDF render ID".into());
     }
@@ -176,7 +183,8 @@ fn render(dir: &Dir, relative: &Path, key: &str, source_path: &str) -> Result<Va
             &dir.open_dir_nofollow(&bundle)?.read(RECEIPT)?,
         )?);
     }
-    let mut report: Report = serde_json::from_slice(&files::read(dir, source_path, MAX_SOURCE)?)?;
+    let mut report: Report =
+        serde_json::from_slice(&files::read(source, source_path, MAX_SOURCE)?)?;
     if report.title.trim().is_empty() || report.sections.is_empty() {
         return Err("A report needs a title and at least one section".into());
     }
@@ -185,7 +193,7 @@ fn render(dir: &Dir, relative: &Path, key: &str, source_path: &str) -> Result<Va
     let mut total_bytes = 0;
     for block in report.sections.iter_mut().flat_map(|s| &mut s.blocks) {
         if let Block::Image { path, .. } = block {
-            let data = files::read(dir, path, MAX_IMAGE)?;
+            let data = files::read(source, path, MAX_IMAGE)?;
             total_bytes += data.len();
             if total_bytes > 24 * 1024 * 1024 {
                 return Err("Report images exceed 24 MiB".into());
@@ -270,19 +278,19 @@ mod tests {
         let source = "report.json";
         let original = serde_json::to_vec_pretty(&args)?;
         dir.write(source, &original)?;
-        let first = render(&dir, agent, FIRST, source)?;
+        let first = render(&dir, &dir, agent, FIRST, source)?;
         let path = workspace.path().join(first["path"].as_str().unwrap());
         let bytes = std::fs::read(&path)?;
         assert_eq!(dir.read(source)?, original);
         dir.remove_file("figure.png")?;
-        assert_eq!(first, render(&dir, agent, FIRST, source)?);
-        assert!(render(&dir, agent, NEXT, source).is_err());
+        assert_eq!(first, render(&dir, &dir, agent, FIRST, source)?);
+        assert!(render(&dir, &dir, agent, NEXT, source).is_err());
 
         dir.write("figure.png", figure)?;
         let mut revised = args;
         revised["title"] = json!("Corrected attendance");
         dir.write(source, serde_json::to_vec_pretty(&revised)?)?;
-        let revision = render(&dir, agent, NEXT, source)?;
+        let revision = render(&dir, &dir, agent, NEXT, source)?;
         assert_ne!(revision["path"], first["path"]);
         let next_path = workspace.path().join(revision["path"].as_str().unwrap());
         assert_ne!(std::fs::read(next_path)?, bytes);

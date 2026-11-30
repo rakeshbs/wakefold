@@ -174,8 +174,15 @@ impl FileTool {
             .filter(|key| valid_key(key))
             .ok_or("Missing or invalid durable file tool call ID")?;
         let path = change.path().to_owned();
-        let mut result = mutate(&agent, &workspace.agent_relative_directory(), key, change)?;
-        if let Err(e) = crate::preview::refresh(&agent, &path, &mut result) {
+        let private = crate::private_workspace::open(workspace)?;
+        let mut result = mutate(
+            &agent,
+            &private,
+            &workspace.agent_relative_directory(),
+            key,
+            change,
+        )?;
+        if let Err(e) = crate::preview::refresh(&agent, &private, &path, &mut result) {
             result["preview_warning"] = json!(e.to_string());
         }
         Ok(result)
@@ -358,10 +365,16 @@ pub(crate) fn lock_workspace(agent: &Dir) -> Result<(Dir, std::fs::File), Daemon
     Ok((operations, lock))
 }
 
-fn mutate(agent: &Dir, relative: &Path, key: &str, change: Change) -> Result<Value, DaemonError> {
+fn mutate(
+    agent: &Dir,
+    private: &Dir,
+    relative: &Path,
+    key: &str,
+    change: Change,
+) -> Result<Value, DaemonError> {
     let path = change.path();
     split_path(path)?;
-    let (operations, _lock) = lock_workspace(agent)?;
+    let (operations, _lock) = lock_workspace(private)?;
     let done = format!("{key}.json");
     if operations.try_exists(&done)? {
         return Ok(serde_json::from_slice(&operations.read(&done)?)?);
@@ -406,12 +419,12 @@ fn mutate(agent: &Dir, relative: &Path, key: &str, change: Change) -> Result<Val
         (mutation, content)
     };
     if let Some(content) = content {
-        stage_bytes(&dir, &stage, content.as_bytes())?;
+        stage_bytes(&operations, &stage, content.as_bytes())?;
         if mutation.before.is_none() {
-            dir.hard_link(&stage, &dir, name)?;
-            dir.remove_file(stage)?;
+            operations.hard_link(&stage, &dir, name)?;
+            operations.remove_file(stage)?;
         } else {
-            dir.rename(stage, &dir, name)?;
+            operations.rename(stage, &dir, name)?;
         }
     } else {
         dir.remove_file(name)?;

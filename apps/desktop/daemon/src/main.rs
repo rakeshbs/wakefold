@@ -8,6 +8,7 @@ mod mcp;
 mod package;
 mod pdf;
 mod preview;
+mod private_workspace;
 mod remote;
 mod replay;
 #[cfg(feature = "sandbox")]

@@ -68,7 +68,11 @@ impl Tool for PreviewTool {
         let definition =
             serde_json::from_value(arguments.clone()).map_err(|e| ToolError::new(e.to_string()))?;
         let result = tokio::task::spawn_blocking(move || {
-            register(&files::open_agent(&workspace)?, definition)
+            register(
+                &files::open_agent(&workspace)?,
+                &crate::private_workspace::open(&workspace)?,
+                definition,
+            )
         })
         .await
         .map_err(|e| ToolError::new(e.to_string()))?;
@@ -76,7 +80,11 @@ impl Tool for PreviewTool {
     }
 }
 
-pub(super) fn register(agent: &Dir, definition: Definition) -> Result<Value, DaemonError> {
+pub(super) fn register(
+    agent: &Dir,
+    private: &Dir,
+    definition: Definition,
+) -> Result<Value, DaemonError> {
     if definition.title.trim().is_empty()
         || definition.title.len() > 512
         || definition.path.len() > 4096
@@ -87,13 +95,13 @@ pub(super) fn register(agent: &Dir, definition: Definition) -> Result<Value, Dae
     {
         return Err("Use a short title and valid workspace paths".into());
     }
-    let (_operations, _lock) = files::lock_workspace(agent)?;
+    let (_operations, _lock) = files::lock_workspace(private)?;
     let id = format!(
         "wakefold-{}",
         &files::version(definition.path.as_bytes())[..32]
     );
-    files::ensure_dir(agent, DIRECTORY)?;
-    let root = agent.open_dir_nofollow(DIRECTORY)?;
+    files::ensure_dir(private, DIRECTORY)?;
+    let root = private.open_dir_nofollow(DIRECTORY)?;
     files::ensure_dir(&root, &id)?;
     snapshot(agent, &root.open_dir_nofollow(&id)?, definition)?;
     Ok(json!({"kind":"artifact_preview","preview_id":id}))
@@ -156,11 +164,16 @@ fn each(
     Ok(())
 }
 
-pub(crate) fn refresh(agent: &Dir, path: &str, result: &mut Value) -> Result<(), DaemonError> {
-    let Some(root) = registered(agent)? else {
+pub(crate) fn refresh(
+    agent: &Dir,
+    private: &Dir,
+    path: &str,
+    result: &mut Value,
+) -> Result<(), DaemonError> {
+    let Some(root) = registered(private)? else {
         return Ok(());
     };
-    let (_operations, _lock) = files::lock_workspace(agent)?;
+    let (_operations, _lock) = files::lock_workspace(private)?;
     each(&root, |_, dir, current| {
         let definition = current.definition;
         if definition.path == path || definition.input_path.as_deref() == Some(path) {

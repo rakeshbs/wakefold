@@ -57,6 +57,12 @@ impl Tool for Publish {
             let mut single = arguments.clone();
             if let Some(fields) = single.as_object_mut() {
                 fields.remove("input_path");
+                fields.insert(
+                    "path".into(),
+                    serde_json::json!(crate::private_workspace::rendered_path(Path::new(
+                        &args.path
+                    ))),
+                );
             }
             return PublishArtifact.call_with_output(context, &single).await;
         };
@@ -84,14 +90,17 @@ impl Tool for Publish {
 
 fn source(
     agent: &Dir,
+    private: &Dir,
     workspace: &RunWorkspace,
     path: &str,
     member: &str,
 ) -> Result<Vec<u8>, DaemonError> {
     let path = Path::new(path);
-    let relative = path
-        .strip_prefix(workspace.agent_relative_directory())
-        .unwrap_or(path);
+    let resolved = crate::private_workspace::rendered_path(path);
+    let relative = resolved
+        .strip_prefix(crate::private_workspace::relative(workspace.agent_id()))
+        .or_else(|_| resolved.strip_prefix(workspace.agent_relative_directory()))
+        .unwrap_or(&resolved);
     let path = relative.to_str().ok_or("Invalid source path")?;
     if let Some(suffix) = path.strip_prefix(".wakefold-dashboards/") {
         let parts: Vec<_> = suffix.split('/').collect();
@@ -101,7 +110,7 @@ fn source(
         if !files::valid_key(id) || !files::valid_key(revision) || *name != member {
             return Err("Invalid rendered dashboard file".into());
         }
-        let dir = agent
+        let dir = private
             .open_dir_nofollow(".wakefold-dashboards")?
             .open_dir_nofollow(id)?
             .open_dir_nofollow(revision)?;
@@ -118,23 +127,23 @@ fn freeze(
     input: &str,
 ) -> Result<std::path::PathBuf, DaemonError> {
     let agent = files::open_agent(workspace)?;
-    let (_operations, _lock) = files::lock_workspace(&agent)?;
-    match agent.create_dir(DIRECTORY) {
+    let private = crate::private_workspace::open(workspace)?;
+    let (_operations, _lock) = files::lock_workspace(&private)?;
+    match private.create_dir(DIRECTORY) {
         Ok(()) => (),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
         Err(e) => return Err(e.into()),
     }
-    let packages = agent.open_dir_nofollow(DIRECTORY)?;
-    let relative = workspace
-        .agent_relative_directory()
+    let packages = private.open_dir_nofollow(DIRECTORY)?;
+    let relative = crate::private_workspace::relative(workspace.agent_id())
         .join(DIRECTORY)
         .join(key)
         .join(FILENAME);
     if packages.open_dir_nofollow(key).is_ok() {
         return Ok(relative);
     }
-    let html = source(&agent, workspace, html, HTML)?;
-    let input = source(&agent, workspace, input, INPUT)?;
+    let html = source(&agent, &private, workspace, html, HTML)?;
+    let input = source(&agent, &private, workspace, input, INPUT)?;
     std::str::from_utf8(&html)?;
     serde_json::from_slice::<Value>(&input)?;
     let staging = format!("{key}.pending");

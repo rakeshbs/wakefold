@@ -154,6 +154,7 @@ impl Runtime {
         state_lock
             .try_lock()
             .map_err(|error| format!("could not lock Wakefold state directory: {error}"))?;
+        crate::private_workspace::migrate(&config.state_directory)?;
         #[cfg(feature = "sandbox")]
         let sandbox = match config.sandbox {
             Some(settings) => Some(Arc::new(

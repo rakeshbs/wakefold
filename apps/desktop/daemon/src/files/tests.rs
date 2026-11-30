@@ -88,7 +88,13 @@ fn recovers_a_mutation_interrupted_after_its_file_commit() -> Result<(), DaemonE
         diff: String::new(),
     };
     assert_eq!(
-        mutate(&agent, Path::new("agents/1"), EDIT, Change::Edit(edit))?,
+        mutate(
+            &agent,
+            &agent,
+            Path::new("agents/1"),
+            EDIT,
+            Change::Edit(edit)
+        )?,
         result
     );
     assert_eq!(read(&agent, "report.txt", MAX_TEXT)?, b"updated");
@@ -187,8 +193,19 @@ fn previews_follow_only_declared_files_and_retain_last_readable_pair() -> Result
         )
         .unwrap()
     };
-    let result = crate::preview::register(&agent, definition())?;
-    assert_eq!(crate::preview::register(&agent, definition())?, result);
+    let result = crate::preview::register(
+        &agent,
+        &crate::private_workspace::open(&workspace)?,
+        definition(),
+    )?;
+    assert_eq!(
+        crate::preview::register(
+            &agent,
+            &crate::private_workspace::open(&workspace)?,
+            definition()
+        )?,
+        result
+    );
     let id = result["preview_id"].as_str().unwrap();
     let draft =
         || crate::dashboard::load_draft(root, chat, workspace.agent_id(), id).map(|v| v.unwrap());
@@ -212,6 +229,13 @@ fn previews_follow_only_declared_files_and_retain_last_readable_pair() -> Result
     let latest = listings()?.remove(0);
     assert_eq!(latest.view_revision, original.view_revision);
     assert_ne!(latest.input_revision, original.input_revision);
-    assert!(crate::preview::register(&open_agent(&other)?, definition()).is_err());
+    assert!(
+        crate::preview::register(
+            &open_agent(&other)?,
+            &crate::private_workspace::open(&other)?,
+            definition()
+        )
+        .is_err()
+    );
     Ok(())
 }

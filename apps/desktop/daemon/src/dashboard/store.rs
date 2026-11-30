@@ -125,16 +125,16 @@ pub(super) fn save(
     if !valid_key(key) || !valid_key(id) {
         return Err("Invalid dashboard ID".into());
     }
-    let relative = workspace
-        .agent_relative_directory()
+    let relative = crate::private_workspace::relative(workspace.agent_id())
         .join(DASHBOARDS)
         .join(id);
     let agent = files::open_agent(workspace)?;
+    let private = crate::private_workspace::open(workspace)?;
     let create = args.dashboard_id.is_none();
     if create {
-        create_dir(&agent, DASHBOARDS)?;
+        create_dir(&private, DASHBOARDS)?;
     }
-    let dashboards = agent
+    let dashboards = private
         .open_dir_nofollow(DASHBOARDS)
         .map_err(draft_open_error)?;
     if create {
@@ -249,7 +249,8 @@ fn validate_input(view: &View, input: &Input) -> Result<(), DaemonError> {
 
 fn open_agents(root: &Path, chat: ChatId) -> std::io::Result<Dir> {
     Dir::open_ambient_dir(root, cap_std::ambient_authority())?
-        .open_dir(Path::new(&chat.to_string()).join("agents"))
+        .open_dir_nofollow(chat.to_string())?
+        .open_dir_nofollow(crate::private_workspace::ROOT)
 }
 
 pub(crate) fn list_drafts(root: &Path, chat: ChatId) -> Result<Vec<DraftSummary>, DaemonError> {
