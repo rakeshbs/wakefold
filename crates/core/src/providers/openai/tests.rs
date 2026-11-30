@@ -140,7 +140,7 @@ fn loader_tools() -> JsonValue {
     json!([
         {
             "type": "function", "name": "load_skill",
-            "description": "Load a skill by name to receive its tool definitions. Use call_tool with a returned name as tool_name and the tool arguments on subsequent turns. Available skills:\ncatalog: Look up prices",
+            "description": "Load a skill by name to receive its instructions or tool definitions. Use call_tool with a returned name as tool_name and the tool arguments on subsequent turns. Available skills:\ncatalog: Look up prices",
             "parameters": {
                 "type": "object",
                 "properties": {"name": {"type": "string"}},
