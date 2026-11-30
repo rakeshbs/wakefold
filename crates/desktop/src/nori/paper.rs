@@ -14,6 +14,8 @@ pub(crate) const HALF_HEIGHT: f32 = 45.;
 const W: f32 = 2. * HALF_WIDTH;
 const H: f32 = 2. * HALF_HEIGHT;
 const PERIMETER: f32 = 2. * W + 2. * H;
+/// Above this openness the flap is rendered as part of the flat sheet.
+pub(super) const FLAT_OPEN: f32 = 0.97;
 /// How strongly a fold in motion curls.
 const CURL: f32 = 0.9;
 /// Fold speed: critically damped, so folds settle without bouncing.
@@ -266,6 +268,19 @@ impl Frame {
             .add(self.flap.offset_from_crease(out * self.height, self.height))
     }
 
+    /// A tapered strip of paper straddling the crease, inside the two adjoining faces.
+    pub(super) fn crease_backing(&self) -> [V3; 6] {
+        let into_sheet = self.flap.outward.scale(-0.15 * self.height);
+        [
+            self.at(0., 0.),
+            self.at(0.2, 0.).add(into_sheet),
+            self.at(0.8, 0.).add(into_sheet),
+            self.at(1., 0.),
+            self.at(0.8, 0.2),
+            self.at(0.2, 0.2),
+        ]
+    }
+
     /// The posed part of the flap between `from` and `to`, as fractions of its
     /// height out from the crease.
     pub(crate) fn slice(&self, from: f32, to: f32) -> Vec<V3> {
@@ -317,7 +332,7 @@ pub(crate) fn pieces(folds: &[Fold], map: &dyn Fn((f32, f32)) -> V3, detail: usi
     // A flat fold is just sheet.
     let mut cuts: Vec<(Fold, (f32, f32))> = folds
         .iter()
-        .filter(|f| f.open < 0.97)
+        .filter(|f| f.open < FLAT_OPEN)
         .map(|f| (*f, f.chord()))
         .collect();
     cuts.sort_by(|x, y| {

@@ -1,7 +1,7 @@
 //! Draws Nori: one sheet of origami paper, the same colour on both sides,
 //! with no lines on it. Folds show only through light and shadow: each facet
-//! is lit by its angle, a fold in motion is shaded along its curl, a rounded
-//! crease catches the light, lifted paper casts a soft shadow onto the sheet,
+//! is lit by its angle, a fold in motion is shaded along its curl,
+//! lifted paper casts a soft shadow onto the sheet,
 //! paper folded behind shows faintly through, and a soft shadow on the floor
 //! grounds it. The face sits on the sheet.
 use std::sync::Arc;
@@ -29,7 +29,6 @@ const SHADOW_SATURATION: f32 = 0.72;
 const SHADOW_VALUE: f32 = 0.275;
 /// How round the paper's corners are, in sheet units.
 const SOFT: f32 = 1.6;
-const CREASE_LIGHT: f32 = 0.3;
 const SHOW_THROUGH: f32 = 0.12;
 const SHADOW: f32 = 0.3;
 const FLOOR: f32 = 0.2;
@@ -58,8 +57,6 @@ pub struct Rig {
     front: (u32, u32),
     ink: (u32, u32),
 }
-
-type Posed = (paper::Piece, Vec<V3>, V3);
 
 /// How much room Nori is given around its sheet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,17 +226,17 @@ impl Rig {
             );
         }
 
-        let mut pieces: Vec<Posed> = paper::pieces(&s.folds, &map, DETAIL)
+        let pieces = paper::pieces(&s.folds, &map, DETAIL);
+        let [a, b, c] = pieces[0].reference.map(world);
+        let flex = 1. + (s.bend * 0.006 - s.curl * 0.008).clamp(-0.08, 0.08);
+        let illumination = |n: V3| lit(if n.z >= 0. { n } else { n.scale(-1.) }) * flex;
+        let sheet_light = illumination(b.sub(a).cross(c.sub(a)).unit());
+        let sheet_color = shade(front, sheet_light);
+        let mut pieces: Vec<_> = pieces
             .into_iter()
             .map(|piece| {
-                let posed: Vec<V3> = piece.pts.iter().map(|p| world(*p)).collect();
-                let r = piece.reference.map(world);
-                let mut n = r[1].sub(r[0]).cross(r[2].sub(r[0])).unit();
-                if piece.flap.is_some() {
-                    // An open flap's crease runs the other way round its triangle.
-                    n = n.scale(-1.);
-                }
-                (piece, posed, n)
+                let posed: Vec<_> = piece.pts.iter().map(|p| world(*p)).collect();
+                (piece, posed)
             })
             .collect();
         pieces.sort_by(|a, b| a.0.depth().total_cmp(&b.0.depth()));
@@ -247,7 +244,8 @@ impl Rig {
         let tint = retone(front, SHADOW_SATURATION, SHADOW_VALUE);
         let tinted = |a: f32| Rgba { a, ..tint };
 
-        let flex = 1. + (s.bend * 0.006 - s.curl * 0.008).clamp(-0.08, 0.08);
+        let paper_corners =
+            [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)].map(|p| screen(world(map(p))));
         // Paper is never perfectly flat: it brightens toward the light. The
         // sheen spans the whole sheet, so folded paper carries it on unbroken.
         let sheen = {
@@ -257,8 +255,7 @@ impl Rig {
                 (x / n, y / n)
             };
             let along = |p: Point<Pixels>| f32::from(p.x) * toward.0 + f32::from(p.y) * toward.1;
-            let corners =
-                [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)].map(|c| along(screen(world(map(c)))));
+            let corners = paper_corners.map(along);
             let (lo, hi) = (
                 corners.iter().copied().fold(f32::MAX, f32::min),
                 corners.iter().copied().fold(f32::MIN, f32::max),
@@ -288,26 +285,34 @@ impl Rig {
             ]
         };
 
-        for (piece, posed, n) in &pieces {
+        // Adjacent antialiased fills both have partial coverage along their
+        // shared edge. Put opaque paper underneath that join before painting either face.
+        for (piece, _) in &pieces {
+            if let Some(frame) = &piece.frame {
+                let joint = frame.crease_backing().map(|p| screen(world(p)));
+                pen.fill(&polygon(&joint), Fill::Solid(sheet_color));
+            }
+        }
+        for (piece, posed) in &pieces {
             let outline: Vec<Point<Pixels>> = posed.iter().map(|w| screen(*w)).collect();
             match piece.flap {
                 None => {
-                    let seen = if n.z >= 0. { *n } else { n.scale(-1.) };
-                    let path = rounded(&outline, SOFT * scale);
-                    pen.fill(&path, Fill::Solid(shade(front, lit(seen) * flex)));
+                    let path = rounded(&outline, SOFT * scale, &paper_corners);
+                    pen.fill(&path, Fill::Solid(sheet_color));
                     for fill in &sheen {
                         pen.fill(&path, *fill);
                     }
                     // Lifted paper in front casts a shadow onto the sheet.
-                    for (other, _, _) in &pieces {
+                    for (other, _) in &pieces {
                         let Some(flap) = other.flap.filter(|f| f.side > 0.) else {
                             continue;
                         };
                         let lift = other.pts.iter().map(|p| p.z).fold(0., f32::max);
-                        if lift < 0.15 || flap.open > 0.97 {
+                        if lift < 0.15 {
                             continue;
                         }
                         let strength = SHADOW
+                            * fold_contrast(flap.open)
                             * (0.6 + lift / 12.).clamp(0., 1.3)
                             * (1.2 - lift / 40.).clamp(0.3, 1.);
                         pen.fold_shadow(&FoldShadow {
@@ -318,9 +323,8 @@ impl Rig {
                             color: tinted(strength),
                         });
                     }
-                    // Paper folded behind: the doubled layer shows faintly through,
-                    // and the rounded fold edge catches the light along its crease.
-                    for (other, other_posed, _) in &pieces {
+                    // The doubled layer of paper shows faintly through a back tuck.
+                    for (other, other_posed) in &pieces {
                         let Some(flap) = other.flap.filter(|f| f.side < 0.) else {
                             continue;
                         };
@@ -337,32 +341,6 @@ impl Rig {
                                 Fill::Solid(tinted(SHOW_THROUGH * tucked * tucked)),
                             );
                         }
-                        let (a, b) = (
-                            screen(world(other.reference[0])),
-                            screen(world(other.reference[1])),
-                        );
-                        let inward = (-flap.outward.x, -flap.outward.y);
-                        let facing = flap.outward.x * light.x + flap.outward.y * light.y;
-                        let band = 4.5 * scale;
-                        let edge = [
-                            a,
-                            b,
-                            point(b.x + px(inward.0 * band), b.y + px(inward.1 * band)),
-                            point(a.x + px(inward.0 * band), a.y + px(inward.1 * band)),
-                        ];
-                        let edge = clip(&edge, &outline);
-                        if edge.len() > 2 {
-                            let k = CREASE_LIGHT * tucked;
-                            let color = if facing > 0. {
-                                white(k * 0.8)
-                            } else {
-                                black(k * 0.45)
-                            };
-                            pen.fill(
-                                &polygon(&edge),
-                                Fill::fade(css_angle(inward.0, inward.1), color, 0., 1.),
-                            );
-                        }
                     }
                     // Folded in half on arrival, the face is inside the fold.
                     if entrance.is_none_or(|e| e.unfolded >= 0.98) {
@@ -374,9 +352,12 @@ impl Rig {
                         continue;
                     };
                     let bands = flap_bands(frame, &world, &screen);
-                    let paint = |n: V3| {
-                        let seen = if n.z >= 0. { n } else { n.scale(-1.) };
-                        shade(front, lit(seen) * flex)
+                    let contrast = fold_contrast(flap.open);
+                    let paint = |n| {
+                        shade(
+                            front,
+                            sheet_light + (illumination(n) - sheet_light) * contrast,
+                        )
                     };
                     for band in &bands {
                         let path = polygon(&band.outline);
@@ -392,33 +373,6 @@ impl Rig {
                         for fill in &sheen {
                             pen.fill(&path, *fill);
                         }
-                    }
-                    // A fold is never a knife edge: its rounded crease catches the
-                    // light when it faces it, and sits in shade when it doesn't.
-                    let crease = bands.iter().find(|band| band.from == 0.);
-                    if let Some(band) = crease.filter(|_| flap.turn > std::f32::consts::FRAC_PI_4) {
-                        let facing = flap.outward.x * light.x + flap.outward.y * light.y;
-                        let k = CREASE_LIGHT * (flap.turn / std::f32::consts::PI * 1.3).min(1.);
-                        let color = if facing > 0. {
-                            white(k * (0.55 + facing * 0.5))
-                        } else {
-                            black(k * (0.35 - facing * 0.4))
-                        };
-                        // Across the first sixth of the whole flap.
-                        let reach = (0.16 / band.to).min(1.);
-                        let end = (
-                            band.start.0 + (band.end.0 - band.start.0) * reach,
-                            band.start.1 + (band.end.1 - band.start.1) * reach,
-                        );
-                        pen.fill(
-                            &polygon(&band.outline),
-                            Fill::Linear {
-                                start: band.start,
-                                end,
-                                from: color,
-                                to: Rgba { a: 0., ..color },
-                            },
-                        );
                     }
                 }
             }
@@ -521,12 +475,15 @@ impl Rig {
     }
 }
 
+/// Fade both the flap's lighting and its cast shadow into the flat paper in the last fifth of travel.
+fn fold_contrast(open: f32) -> f32 {
+    let t = ((paper::FLAT_OPEN - open) / 0.2).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 /// One part of a flap that faces a single way, painted with one gradient.
 struct Band {
     outline: Vec<Point<Pixels>>,
-    /// Where the band starts and ends, out from the crease as a fraction of the flap.
-    from: f32,
-    to: f32,
     /// Where its gradient starts and ends in the window, across the band.
     start: (f32, f32),
     end: (f32, f32),
@@ -601,8 +558,6 @@ fn flap_bands(
                 depth,
                 Band {
                     outline: posed.iter().map(|w| screen(*w)).collect(),
-                    from,
-                    to,
                     start: near,
                     end: (near.0 + ux * reach, near.1 + uy * reach),
                     normals: (normal(from + inset), normal(to - inset)),
@@ -774,12 +729,6 @@ fn gpui_gradient(
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Fill {
     Solid(Rgba),
-    /// A linear gradient across the path, between two colour stops.
-    Gradient {
-        angle: f32,
-        from: (Rgba, f32),
-        to: (Rgba, f32),
-    },
     /// A linear gradient between two points in the window, whatever the
     /// path's shape, so neighbouring pieces can meet without a seam.
     Linear {
@@ -788,17 +737,6 @@ pub(crate) enum Fill {
         from: Rgba,
         to: Rgba,
     },
-}
-
-impl Fill {
-    /// `color` fading to nothing between two stops.
-    fn fade(angle: f32, color: Rgba, from: f32, to: f32) -> Self {
-        Fill::Gradient {
-            angle,
-            from: (color, from),
-            to: (Rgba { a: 0., ..color }, to),
-        }
-    }
 }
 
 /// One step of a path, in window coordinates.
@@ -832,7 +770,7 @@ fn polygon(points: &[Point<Pixels>]) -> Vec<Op> {
 
 /// Round only the outline's real corners, never by more than its edges
 /// allow, so nearly straight runs of points stay straight.
-fn rounded(points: &[Point<Pixels>], radius: f32) -> Vec<Op> {
+fn rounded(points: &[Point<Pixels>], radius: f32, paper_corners: &[Point<Pixels>]) -> Vec<Op> {
     let k = points.len();
     let f = |p: Point<Pixels>| (f32::from(p.x), f32::from(p.y));
     let at = |p: (f32, f32)| point(px(p.0), px(p.1));
@@ -850,7 +788,13 @@ fn rounded(points: &[Point<Pixels>], radius: f32) -> Vec<Op> {
         } else {
             0.
         };
-        if turn < 0.35 || radius <= 0. {
+        // Rounding a crease endpoint leaves a notch where the flap meets the sheet.
+        if turn < 0.35
+            || radius <= 0.
+            || !paper_corners
+                .iter()
+                .any(|&p| (p - points[i]).magnitude() < 0.01)
+        {
             ops.push(if i == 0 {
                 Op::Move(at(b))
             } else {
@@ -965,14 +909,6 @@ impl Pen for WindowPen<'_> {
         };
         match fill {
             Fill::Solid(color) => self.window.paint_path(path, color),
-            Fill::Gradient { angle, from, to } => self.window.paint_path(
-                path,
-                linear_gradient(
-                    angle,
-                    linear_color_stop(from.0, from.1),
-                    linear_color_stop(to.0, to.1),
-                ),
-            ),
             Fill::Linear {
                 start,
                 end,
@@ -1143,23 +1079,6 @@ mod tests {
         fn fill(&mut self, path: &[Op], fill: Fill) {
             let paint = match fill {
                 Fill::Solid(c) => Self::color(c),
-                Fill::Gradient { angle, from, to } => {
-                    self.next += 1;
-                    let (s, c) = angle.to_radians().sin_cos();
-                    self.body += &format!(
-                        r#"<linearGradient id="g{}" x1="{:.3}" y1="{:.3}" x2="{:.3}" y2="{:.3}"><stop offset="{}" stop-color="{}"/><stop offset="{}" stop-color="{}"/></linearGradient>"#,
-                        self.next,
-                        0.5 - 0.5 * s,
-                        0.5 + 0.5 * c,
-                        0.5 + 0.5 * s,
-                        0.5 - 0.5 * c,
-                        from.1,
-                        Self::color(from.0),
-                        to.1,
-                        Self::color(to.0)
-                    );
-                    format!("url(#g{})", self.next)
-                }
                 Fill::Linear {
                     start,
                     end,
@@ -1224,13 +1143,17 @@ mod tests {
     }
 
     #[test]
-    fn rounding_leaves_nearly_straight_runs_straight() {
+    fn rounding_keeps_crease_endpoints_and_nearly_straight_runs_sharp() {
         let outline = pts(&[(0., 0.), (10., 0.1), (20., 0.), (20., 20.), (0., 20.)]);
-        let quads = rounded(&outline, 3.)
-            .iter()
-            .filter(|op| matches!(op, Op::Quad(..)))
-            .count();
-        assert_eq!(quads, 4, "only the four real corners round");
+        // The last turn on this outline is where a flap joins the body.
+        let curves: Vec<_> = rounded(&outline, 3., &outline[..4])
+            .into_iter()
+            .filter_map(|op| match op {
+                Op::Quad(corner, _) => Some(corner),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(curves, [outline[0], outline[2], outline[3]]);
     }
 
     #[test]
@@ -1286,8 +1209,63 @@ mod tests {
         let mid = bands_at(0.6);
         assert_eq!(mid.len(), 2);
         assert!(mid[0].normals.1.z * mid[1].normals.0.z <= 0.);
-        let (near, far) = (mid[0].from.min(mid[1].from), mid[0].to.max(mid[1].to));
-        assert!(near == 0. && far == 1.);
+        // At the edge-on cut both bands meet in projection.
+        assert!((mid[0].end.0 - mid[1].start.0).abs() < 0.01);
+        assert!((mid[0].end.1 - mid[1].start.1).abs() < 0.01);
+    }
+
+    #[test]
+    fn almost_open_folds_blend_into_the_sheet_across_the_crease() {
+        use super::super::paper::Place;
+        let rig = Rig::load();
+        let renderer = gpui::SvgRenderer::new(Arc::new(()));
+        let mut snapshot = Snapshot::of(&Motion::new(Intent::default(), 0));
+        let render = |s: &Snapshot, dark| {
+            let mut pen = SvgPen {
+                body: String::new(),
+                next: 0,
+            };
+            rig.draw_at(s, (1., 64.5, 64.5), dark, false, &mut pen);
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">{}</svg>"#,
+                pen.body
+            );
+            let parsed = renderer.parse_svg(svg.as_bytes()).unwrap();
+            renderer
+                .render_parsed(
+                    &parsed,
+                    gpui::SvgSize::ExactSize(size(128.into(), 128.into())),
+                )
+                .unwrap()
+        };
+        for dark in [false, true] {
+            snapshot.folds.clear();
+            let flat = render(&snapshot, dark);
+            for (fold, x_range) in [
+                (Fold::strip(Place::Top, 15., 0., 0.965, 1.), 48..80),
+                (Fold::corner(Place::TopRight, 30., 30., 0.965, 1.), 93..106),
+            ] {
+                snapshot.folds = vec![fold];
+                let folded = render(&snapshot, dark);
+                // Sample a patch crossing the hinge, clear of the silhouette and face.
+                for y in 27..43 {
+                    for x in x_range.clone() {
+                        let i = 4 * (128 * y + x);
+                        let diff = folded.as_bytes(0).unwrap()[i..i + 4]
+                            .iter()
+                            .zip(&flat.as_bytes(0).unwrap()[i..i + 4])
+                            .map(|(a, b)| a.abs_diff(*b))
+                            .max()
+                            .unwrap();
+                        assert!(
+                            diff <= 3,
+                            "{:?} at ({x}, {y}) differs by {diff}",
+                            fold.place
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
