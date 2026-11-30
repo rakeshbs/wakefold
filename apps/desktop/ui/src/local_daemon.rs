@@ -73,7 +73,7 @@ fn local_config(directory: &Path) -> Result<PathBuf> {
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
         let defaults = serde_json::json!({
             "state_directory": "state",
-            "defaults": { "model": "gpt-5.4", "max_model_turns": 30, "token_budget": 128_000 }
+            "defaults": { "model": "gpt-5.4", "max_model_turns": 300, "token_budget": 1_000_000 }
         });
         serde_json::to_writer_pretty(&mut file, &defaults)?;
         file.write_all(b"\n")?;

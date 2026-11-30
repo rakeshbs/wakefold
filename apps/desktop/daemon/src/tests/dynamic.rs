@@ -177,8 +177,9 @@ async fn parent_and_children_resume_after_restart() {
     }
     let state = tempfile::tempdir().unwrap();
     let path = state.path().join("config.json");
+    // The root can reach its mailbox wait under these limits, but needs more to finish.
     let mut config = json!({"state_directory":"state","bind":"127.0.0.1:0","chat_titles":false,"defaults":{
-        "model":"original","instructions":"Coordinate research","max_model_turns":20,"token_budget":5000}});
+        "model":"original","instructions":"Coordinate research","max_model_turns":11,"token_budget":55}});
     std::fs::write(&path, config.to_string()).unwrap();
     let client = Client::builder().no_proxy().build().unwrap();
     let chat = wakefold::ChatId::new_v4();
@@ -231,6 +232,8 @@ async fn parent_and_children_resume_after_restart() {
     assert!(state.path().join("lookup").is_file());
     drop(process);
     config["defaults"]["model"] = json!("updated");
+    config["defaults"]["max_model_turns"] = json!(300);
+    config["defaults"]["token_budget"] = json!(1_000_000);
     std::fs::write(&path, config.to_string()).unwrap();
     let (process, address) = launch(&path, TEST).await;
     assert_eq!(

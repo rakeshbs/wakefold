@@ -327,8 +327,8 @@ impl Runtime {
         for settings in saved.into_iter().chain(std::iter::once(defaults.clone())) {
             if let Entry::Vacant(entry) = profiles.entry(settings) {
                 let settings = entry.key();
-                // Apply the daemon's current budget to saved roots and their children too.
-                let mut options = RunOptions::new(settings.max_model_turns.get())
+                // Apply current run limits to saved roots and their children too.
+                let mut options = RunOptions::new(defaults.max_model_turns.get())
                     .with_token_budget(defaults.token_budget)
                     .with_tool_grants(settings.tool_grants.iter().filter_map(|(name, saved)| {
                         let current = defaults.tool_grants.get(name)?;
