@@ -242,6 +242,61 @@ pub(crate) struct Piece {
     /// Three points that span the piece: for a flap, both crease ends and its tip.
     pub reference: [V3; 3],
     pub flap: Option<Flap>,
+    /// Where a flap's paper lies, to cut it into bands for shading.
+    pub frame: Option<Frame>,
+}
+
+/// A flap's crease and how its paper bends away from it.
+#[derive(Clone, Debug)]
+pub(crate) struct Frame {
+    a: V3,
+    hinge: V3,
+    height: f32,
+    flap: Flap,
+    /// The flat flap's outline: how far along the crease, and how far out from it.
+    outline: Vec<(f32, f32)>,
+}
+
+impl Frame {
+    /// The posed point `along` the crease (0 to 1) and `out` from it, as a
+    /// fraction of the flap's height.
+    pub(crate) fn at(&self, along: f32, out: f32) -> V3 {
+        self.a
+            .add(self.hinge.scale(along))
+            .add(self.flap.offset_from_crease(out * self.height, self.height))
+    }
+
+    /// The posed part of the flap between `from` and `to`, as fractions of its
+    /// height out from the crease.
+    pub(crate) fn slice(&self, from: f32, to: f32) -> Vec<V3> {
+        let (lo, hi) = (from * self.height, to * self.height);
+        let band = clip_half(&self.outline, |p| p.1 - lo);
+        let band = clip_half(&band, |p| hi - p.1);
+        band.into_iter()
+            .map(|(along, out)| {
+                self.a
+                    .add(self.hinge.scale(along))
+                    .add(self.flap.offset_from_crease(out, self.height))
+            })
+            .collect()
+    }
+}
+
+/// The part of a convex polygon where `keep` is not negative.
+fn clip_half(poly: &[(f32, f32)], keep: impl Fn((f32, f32)) -> f32) -> Vec<(f32, f32)> {
+    let mut out = Vec::with_capacity(poly.len() + 2);
+    for (i, &p) in poly.iter().enumerate() {
+        let q = poly[(i + 1) % poly.len()];
+        let (kp, kq) = (keep(p), keep(q));
+        if kp >= 0. {
+            out.push(p);
+        }
+        if (kp >= 0.) != (kq >= 0.) {
+            let t = kp / (kp - kq);
+            out.push((p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t));
+        }
+    }
+    out
 }
 
 impl Piece {
@@ -298,6 +353,7 @@ pub(crate) fn pieces(folds: &[Fold], map: &dyn Fn((f32, f32)) -> V3, detail: usi
             V3::new(0., 10., 0.),
         ],
         flap: None,
+        frame: None,
     }];
     for (fold, (c0, c1)) in cuts {
         let (a, b) = (map(edge_point(c0)), map(edge_point(c1)));
@@ -332,10 +388,27 @@ pub(crate) fn pieces(folds: &[Fold], map: &dyn Fn((f32, f32)) -> V3, detail: usi
             pts.push(at(al, ou));
         }
         let (tip_along, tip_out) = local(tip);
+        let outline = (0..=detail)
+            .map(|k| (k as f32 / detail as f32, 0.))
+            .chain(
+                edge.iter()
+                    .rev()
+                    .skip(1)
+                    .take(edge.len().saturating_sub(2))
+                    .map(|q| local(*q)),
+            )
+            .collect();
         out.push(Piece {
             pts,
             reference: [at(0., 0.), at(1., 0.), at(tip_along, tip_out)],
             flap: Some(flap),
+            frame: Some(Frame {
+                a,
+                hinge,
+                height,
+                flap,
+                outline,
+            }),
         });
     }
     out
@@ -495,6 +568,28 @@ mod tests {
 
     fn flat((x, y): (f32, f32)) -> V3 {
         V3::new(x, y, 0.)
+    }
+
+    #[test]
+    fn slices_cover_a_flap_exactly() {
+        let area = |pts: &[V3]| {
+            (0..pts.len())
+                .map(|i| {
+                    let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                    a.x * b.y - b.x * a.y
+                })
+                .sum::<f32>()
+                .abs()
+                / 2.
+        };
+        // Folded flat, the flap lies in the sheet's plane, so areas compare.
+        let fold = Fold::corner(Place::BottomLeft, 30., 24., 0., 1.);
+        let pieces = pieces(&[fold], &flat, 8);
+        let frame = pieces[1].frame.as_ref().unwrap();
+        let whole = area(&pieces[1].pts);
+        let parts = area(&frame.slice(0., 0.3)) + area(&frame.slice(0.3, 1.));
+        assert!((whole - 30. * 24. / 2.).abs() < 0.5, "{whole}");
+        assert!((parts - whole).abs() < 0.5, "{parts} vs {whole}");
     }
 
     #[test]
