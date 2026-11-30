@@ -24,7 +24,7 @@ impl Pose {
     };
 }
 
-/// The full set of Boo's moves; drag and stop reactions use the rest.
+/// Nori's keyframed moves for work, reactions, and touch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[allow(dead_code)]
 pub(crate) enum Action {

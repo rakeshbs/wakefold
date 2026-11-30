@@ -1063,9 +1063,8 @@ impl Servers {
         )
     }
 }
-/// What Nori is doing during `run`, following the Statement avatar's
-/// mapping: it works while the run works, turns curious and attentive while
-/// it waits on the person, and holds a happy or concerned pose once done.
+/// Nori follows the run's activity, grows curious when it needs approval,
+/// and holds its outcome pose when the run finishes.
 pub(crate) fn nori_intent(run: &Run, asking: bool) -> crate::nori::Intent {
     use crate::nori::{Activity, Expression, Intent, Work};
     let work = || {

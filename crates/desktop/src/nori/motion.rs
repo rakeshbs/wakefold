@@ -1,7 +1,6 @@
-//! Nori's body, sheet and face, simulated on one clock. Ported from the
-//! Statement avatar's character motion: a continuous state (what Nori is
-//! doing and how it feels) sets resting targets, gentle loops keep it alive,
-//! and one-off moves play over the top.
+//! Nori's body, paper, and face share one simulation clock.
+//! Activity and expression set the resting pose. Idle motion and short
+//! gestures blend with that pose.
 //!
 //! Positions are in sheet units: the sheet spans x 32 to 106 around x 70,
 //! and y 25 at the top to 125 at the bottom edge. The body turns and scales
