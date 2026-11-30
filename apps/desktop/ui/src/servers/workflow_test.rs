@@ -595,7 +595,7 @@ fn read_and_revise_a_pdf_after_restart(cx: &mut TestAppContext) {
     wait(&servers, cx, "first PDF", |s| {
         s.artifacts.revisions.len() == 1 && s.can_send()
     });
-    click(cx, "chat-artifacts");
+    click(cx, "chat-workspace");
     click(cx, "view-1-1");
     wait_control(cx, "pdf-reader");
     let reader = |rev, cx: &mut VisualTestContext| {

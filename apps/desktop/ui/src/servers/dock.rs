@@ -35,15 +35,14 @@ struct Tab {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Closing {
-    HideArtifacts,
+    Hide(Panel),
     RemoveLastTab(Panel),
 }
 
 impl Closing {
     fn panel(self) -> Panel {
         match self {
-            Self::HideArtifacts => Panel::Artifacts,
-            Self::RemoveLastTab(panel) => panel,
+            Self::Hide(panel) | Self::RemoveLastTab(panel) => panel,
         }
     }
 }
@@ -206,9 +205,9 @@ impl Dock {
 struct ResizeDock;
 
 impl Servers {
-    pub(super) fn toggle_artifacts(&mut self, cx: &mut Context<Self>) {
-        if self.dock.active == Some(Panel::Artifacts) {
-            self.hide_workspace(Closing::HideArtifacts, cx);
+    pub(super) fn toggle_workspace(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = self.dock.active {
+            self.hide_workspace(Closing::Hide(panel), cx);
         } else {
             self.open_panel(Panel::Artifacts, cx);
         }
@@ -389,23 +388,33 @@ impl Servers {
             .bg(rgb(colors.surface))
             .border_l_1()
             .border_color(rgb(colors.border))
-            .child(tab_rail(strip, colors).when(
-                matches!(tab.preview, Some(Preview::Pdf(_))),
-                |r| {
-                    if let Panel::File(id, rev) = active
-                        && let Some(file) = self
-                            .artifacts
-                            .revisions
-                            .iter()
-                            .find(|f| (f.artifact_id, f.revision) == (id, rev))
-                    {
-                        r.child(self.download_button(file, cx))
-                            .child(self.open_external_button(file, cx))
-                    } else {
-                        r
-                    }
-                },
-            ))
+            .child(
+                tab_rail(strip, colors)
+                    .when(matches!(tab.preview, Some(Preview::Pdf(_))), |rail| {
+                        if let Panel::File(id, rev) = active
+                            && let Some(file) = self
+                                .artifacts
+                                .revisions
+                                .iter()
+                                .find(|f| (f.artifact_id, f.revision) == (id, rev))
+                        {
+                            rail.child(self.download_button(file, cx))
+                                .child(self.open_external_button(file, cx))
+                        } else {
+                            rail
+                        }
+                    })
+                    .child(
+                        icon_button("close-workspace", Icon::Close, "Close workspace", colors)
+                            .mx_2()
+                            .hover(move |style| style.bg(rgb(colors.tint)))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                if let Some(panel) = s.dock.active {
+                                    s.hide_workspace(Closing::Hide(panel), cx);
+                                }
+                            })),
+                    ),
+            )
             .child(
                 if matches!(active, Panel::Dashboard(_))
                     || matches!(
@@ -532,7 +541,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn artifacts_button_switches_tabs_and_reverses_the_slide(cx: &mut TestAppContext) {
+    fn workspace_opens_artifacts_and_preserves_tabs_when_hidden(cx: &mut TestAppContext) {
         cx.update(|app| app.set_reduce_motion(true));
         let directory = tempfile::tempdir().unwrap();
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -558,9 +567,14 @@ mod tests {
         });
         cx.simulate_resize(size(px(1320.), px(745.)));
         cx.run_until_parked();
-        click(cx, "chat-artifacts");
+        click(cx, "chat-workspace");
+        cx.update(|_, app| assert_eq!(view.read(app).dock.active, Some(Panel::Artifacts)));
         click(cx, "view-1-1");
-        click(cx, "chat-artifacts");
+        cx.update(|_, app| assert_eq!(view.read(app).dock.active, Some(Panel::File(1, 1))));
+        click(cx, "close-workspace");
+        assert!(cx.debug_bounds("workspace-panel").is_none());
+
+        click(cx, "chat-workspace");
         cx.update(|_, app| assert_eq!(view.read(app).dock.active, Some(Panel::Artifacts)));
         wheel(cx, "panel-scroll", -180.);
         let scroll = cx.update(|_, app| view.read(app).dock.tabs[0].scroll.clone());
@@ -568,19 +582,19 @@ mod tests {
         assert!(offset.y < px(0.));
         let open = cx.debug_bounds("workspace-panel").unwrap();
         cx.update(|_, app| app.set_reduce_motion(false));
-        click(cx, "chat-artifacts");
+        click(cx, "chat-workspace");
         advance_slide(cx, 85);
         let closing = cx.debug_bounds("workspace-panel").unwrap();
         assert!(closing.left() > open.left());
         assert_eq!(closing.size.width, open.size.width);
 
-        click(cx, "chat-artifacts");
+        click(cx, "chat-workspace");
         advance_slide(cx, 1000);
         assert_eq!(cx.debug_bounds("workspace-panel").unwrap(), open);
         assert_eq!(scroll.offset(), offset);
         assert!(cx.debug_bounds("tab-file-1-1").is_some());
 
-        click(cx, "chat-artifacts");
+        click(cx, "close-workspace");
         advance_slide(cx, 1000);
         assert!(cx.debug_bounds("workspace-panel").is_none());
         cx.update(|_, app| {
@@ -593,12 +607,12 @@ mod tests {
         cx.simulate_resize(size(px(630.), px(745.)));
         cx.run_until_parked();
         let conversation = cx.debug_bounds("conversation").unwrap();
-        click(cx, "chat-artifacts");
+        click(cx, "chat-workspace");
         assert_eq!(scroll.offset(), offset);
         assert_eq!(cx.debug_bounds("conversation").unwrap(), conversation);
-        let button = cx.debug_bounds("chat-artifacts").unwrap();
+        let button = cx.debug_bounds("chat-workspace").unwrap();
         assert!(button.bottom() <= cx.debug_bounds("workspace-panel").unwrap().top());
-        click(cx, "chat-artifacts");
+        click(cx, "close-workspace");
         assert!(cx.debug_bounds("workspace-panel").is_none());
         assert_eq!(cx.debug_bounds("conversation").unwrap(), conversation);
     }
@@ -752,7 +766,7 @@ mod tests {
         cx.run_until_parked();
         assert!(scroll.scroll_px_offset_for_scrollbar().y < px(-10.));
         let reading = scroll.scroll_px_offset_for_scrollbar().y;
-        click(cx, "chat-artifacts");
+        click(cx, "chat-workspace");
         cx.update(|_, app| view.update(app, |s, cx| s.open_panel(Panel::Child(2), cx)));
         cx.run_until_parked();
         let dock = cx.debug_bounds("workspace-panel").unwrap();

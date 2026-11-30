@@ -352,7 +352,7 @@ mod tests {
         cx.simulate_resize(size(px(1300.), px(720.)));
         cx.run_until_parked();
         assert!(cx.debug_bounds("chat-dashboard").is_none());
-        click(cx, "chat-artifacts");
+        click(cx, "chat-workspace");
         click(cx, "view-dashboard-0");
         click(cx, "tab-artifacts");
         click(cx, "view-dashboard-1");

@@ -1169,9 +1169,12 @@ impl Render for Servers {
             ));
         }
         if chat_visible {
-            let selected = self.dock.active == Some(Panel::Artifacts);
+            let selected = self.dock.active.is_some();
             buttons = buttons.child(crate::motion::pressable(
-                action(colors, "chat-artifacts", "Artifacts", false)
+                action(colors, "chat-workspace", "Workspace", false)
+                    .flex_row_reverse()
+                    .gap_2()
+                    .child(Icon::Folder.draw(15., colors.accent))
                     .when(selected, |button| {
                         button
                             .text_color(rgb(colors.artifact))
@@ -1180,14 +1183,14 @@ impl Render for Servers {
                     })
                     .tooltip(move |window, cx| {
                         gpui::component::tooltip::Tooltip::new(if selected {
-                            "Hide workspace"
+                            "Close workspace"
                         } else {
-                            "Show Artifacts"
+                            "Open workspace"
                         })
                         .build(window, cx)
                     })
-                    .on_click(cx.listener(|s, _, _, cx| s.toggle_artifacts(cx))),
-                "chat-artifacts",
+                    .on_click(cx.listener(|s, _, _, cx| s.toggle_workspace(cx))),
+                "chat-workspace",
                 2.,
             ));
         }
