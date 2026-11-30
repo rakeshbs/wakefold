@@ -20,6 +20,7 @@ pub struct Skill<'a> {
     name: &'a str,
     description: &'a str,
     tools: &'a [&'a dyn Tool],
+    instructions: Option<&'a str>,
 }
 
 impl<'a> Skill<'a> {
@@ -34,6 +35,17 @@ impl<'a> Skill<'a> {
             name,
             description,
             tools,
+            instructions: None,
+        }
+    }
+
+    /// Load these workflow instructions on demand without granting any tools.
+    pub fn guide(name: &'a str, description: &'a str, instructions: &'a str) -> Self {
+        Self {
+            name,
+            description,
+            tools: &[],
+            instructions: Some(instructions),
         }
     }
 }
@@ -69,8 +81,13 @@ pub(crate) enum ToolExecution {
     },
 }
 
+struct AvailableSkill<'a> {
+    tools: Vec<(ToolSpec, &'a dyn Tool)>,
+    instructions: Option<&'a str>,
+}
+
 pub(crate) struct RunSkills<'a> {
-    available: BTreeMap<&'a str, Vec<(ToolSpec, &'a dyn Tool)>>,
+    available: BTreeMap<&'a str, AvailableSkill<'a>>,
     loaded: Vec<String>,
     pub(crate) built_in_tool_specs: Vec<ModelToolSpec>,
     handlers: BTreeMap<String, (ToolRecovery, &'a dyn Tool)>,
@@ -80,7 +97,7 @@ impl<'a> RunSkills<'a> {
     pub(crate) fn new(skills: &[Skill<'a>], options: &RunOptions) -> Result<Self, RunError> {
         let mut available = BTreeMap::new();
         let mut description = String::from(
-            "Load a skill by name to receive its tool definitions. Use call_tool with a returned name as tool_name and the tool arguments on subsequent turns. Available skills:",
+            "Load a skill by name to receive its instructions or tool definitions. Use call_tool with a returned name as tool_name and the tool arguments on subsequent turns. Available skills:",
         );
         for skill in skills {
             validate_name(skill.name)?;
@@ -95,7 +112,8 @@ impl<'a> RunSkills<'a> {
                 }
                 tools.push((spec, tool));
             }
-            if !options.has_tool_allowlist()
+            if skill.instructions.is_some()
+                || !options.has_tool_allowlist()
                 || tools
                     .iter()
                     .any(|(spec, _)| options.tool_grant(&spec.name).is_some())
@@ -103,7 +121,16 @@ impl<'a> RunSkills<'a> {
                 write!(description, "\n{}: {}", skill.name, skill.description)
                     .expect("writing a skill description into a String succeeds");
             }
-            if available.insert(skill.name, tools).is_some() {
+            if available
+                .insert(
+                    skill.name,
+                    AvailableSkill {
+                        tools,
+                        instructions: skill.instructions,
+                    },
+                )
+                .is_some()
+            {
                 return Err(RunError::DuplicateSkillName {
                     name: skill.name.to_owned(),
                 });
@@ -170,11 +197,15 @@ impl<'a> RunSkills<'a> {
     }
 
     fn definitions(&self, name: &str, options: &RunOptions) -> Result<JsonValue, ToolError> {
-        let tools = self
+        let skill = self
             .available
             .get(name)
             .ok_or_else(|| ToolError::new(format!("skill {name} is unavailable to this agent")))?;
-        let granted = tools
+        if let Some(instructions) = skill.instructions {
+            return Ok(json!({"loaded": name, "instructions": instructions, "tools": []}));
+        }
+        let granted = skill
+            .tools
             .iter()
             .map(|(spec, _)| spec)
             .filter(|spec| options.tool_grant(&spec.name).is_some())
@@ -293,13 +324,13 @@ impl<'a> RunSkills<'a> {
         if self.is_loaded(name) {
             return Ok(());
         }
-        let tools = self
+        let skill = self
             .available
             .get(name)
             .ok_or_else(|| RunError::MissingSkillOnResume {
                 name: name.to_owned(),
             })?;
-        for (spec, tool) in tools {
+        for (spec, tool) in &skill.tools {
             self.handlers
                 .insert(spec.name.clone(), (spec.recovery, *tool));
         }
@@ -328,4 +359,27 @@ fn validate_name(name: &str) -> Result<(), RunError> {
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_guide_loads_under_an_empty_tool_allowlist() {
+        let options = RunOptions::new(3).with_tool_grants([]);
+        let guide = Skill::guide("reports", "Write reports", "Create a source file.");
+        let mut skills = RunSkills::new(&[guide], &options).unwrap();
+        assert!(
+            skills.built_in_tool_specs[0]
+                .description
+                .contains("reports: Write reports")
+        );
+        assert_eq!(
+            skills.definitions("reports", &options).unwrap(),
+            json!({"loaded":"reports","instructions":"Create a source file.","tools":[]})
+        );
+        skills.activate("reports").unwrap();
+        assert!(skills.handlers.is_empty());
+    }
 }
