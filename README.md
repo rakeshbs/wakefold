@@ -153,6 +153,15 @@ queries before they are sent to Brave.
 Wakefold journals queries and results for replay. Use a Brave plan with
 [storage rights](https://brave.com/search/api/#faq) when enabling this skill.
 
+## Interactive replies
+
+In a new desktop chat, try “Compare three forecast scenarios and let me pick one.”
+The agent can load the desktop daemon’s `ui` skill. `ui.present` shows a
+comparison and updates it in place when the agent reuses its ID. `ui.ask`
+displays a choice and waits for the answer. Click an option or focus it with
+Tab and press Enter. Wakefold records the selection and resumes the same run.
+Reopening the chat restores both the comparison and the selected option.
+
 ## Chat workspaces
 
 `POST /chats` creates a chat and returns its `chat_id` UUID. Send that UUID

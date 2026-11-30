@@ -49,6 +49,8 @@ pub struct Run {
     pub prompt_deleted: bool,
     #[serde(default)]
     pub activity: Vec<Activity>,
+    #[serde(default)]
+    pub ui_blocks: Vec<wakefold_chat_ui::Block>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -387,6 +389,23 @@ impl Daemon {
             .await?
             .run_id)
     }
+    pub async fn answer_choice(
+        &self,
+        chat: Uuid,
+        run: i64,
+        wait: &str,
+        option: &str,
+    ) -> Result<()> {
+        let mut url = self
+            .url
+            .join(&format!("chats/{chat}/runs/{run}/choices/"))?;
+        url.path_segments_mut()
+            .expect("HTTP URL supports path segments")
+            .pop_if_empty()
+            .push(wait);
+        self.post(url, json!({"option_id":option})).await?;
+        Ok(())
+    }
     pub async fn decide_approval(&self, id: &str, approved: bool) -> Result<()> {
         let mut url = self.url.join("approvals")?;
         url.path_segments_mut()
@@ -590,11 +609,17 @@ impl Daemon {
                             let dashboard_changed = sequence > saved_sequence
                                 && event.event.kind == "tool_call_completed"
                                 && matches!(event.event.data["value"]["kind"].as_str(), Some("dashboard_draft" | "artifact_preview"));
+                            let ui_changed = sequence > saved_sequence && match event.event.kind.as_str() {
+                                "tool_call_completed" => event.event.data["value"]["kind"] == "ui_comparison",
+                                "wait_started" => event.event.data["on"] == "Message",
+                                "woken" => event.event.data["payload"]["option_id"].is_string(),
+                                _ => false,
+                            };
                             updates.send(Update::Event(event)).await?;
                             *after = sequence;
                             *complete |= terminal;
-                            if child_launched {
-                                // The marker arrives with the tool result. Fetch the child record now.
+                            if child_launched || ui_changed {
+                                // The live journal signals when a projected run record changes.
                                 updates.send(self.snapshot(chat).await?).await?;
                             }
                             if dashboard_changed {

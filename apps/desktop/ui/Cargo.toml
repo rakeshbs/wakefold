@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+wakefold-chat-ui = { path = "../chat-ui" }
 anyhow = "1"
 dirs = "5"
 futures-util = { version = "0.3", features = ["sink"] }

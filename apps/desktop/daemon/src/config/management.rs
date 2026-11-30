@@ -118,7 +118,7 @@ impl McpManagement {
         if config.sandbox.is_some() && !config.skills.contains_key("workspace") {
             reserved_skills.insert("workspace".into());
         }
-        for name in ["artifacts", "dashboard", "pdf"] {
+        for name in ["artifacts", "dashboard", "pdf", "ui"] {
             if !config.skills.contains_key(name) {
                 reserved_skills.insert(name.into());
             }

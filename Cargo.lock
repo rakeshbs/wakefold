@@ -9713,6 +9713,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wakefold-chat-ui"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+]
+
+[[package]]
 name = "wakefold-daemon"
 version = "0.1.0"
 dependencies = [
@@ -9740,6 +9748,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wakefold",
+ "wakefold-chat-ui",
  "zip",
 ]
 
@@ -9768,6 +9777,7 @@ dependencies = [
  "tokio-tungstenite",
  "unicode-segmentation",
  "uuid",
+ "wakefold-chat-ui",
 ]
 
 [[package]]

@@ -15,6 +15,7 @@ pub(super) struct Draft {
 #[derive(Default)]
 pub(super) struct Conversation {
     drafts: BTreeMap<(String, Uuid), Draft>,
+    pub(super) choice_submissions: BTreeMap<String, super::chat_ui::Submission>,
     decisions: BTreeSet<(String, String)>,
     deletions: BTreeSet<(String, Uuid)>,
     pub(super) child_portraits: BTreeMap<i64, Entity<crate::nori::ChildPortrait>>,
@@ -43,6 +44,7 @@ impl Conversation {
     }
 
     pub(super) fn reset_view(&mut self) {
+        self.choice_submissions.clear();
         self.child_portraits.clear();
         self.activity_expanded.clear();
         self.tool_history.clear();
@@ -672,6 +674,11 @@ impl Servers {
                 self.conversation.just_opened(&key),
             ));
         }
+        for run in std::iter::once(root).chain(children.iter().copied()) {
+            for block in &run.ui_blocks {
+                body = body.child(self.inline_block(run, block, cx));
+            }
+        }
         if let Some(outcome) = &root.outcome {
             if root.status == "failed" {
                 body = body.child(heading(colors, "Run failed", text::UI));
@@ -1136,6 +1143,7 @@ mod tests {
             latest_event: "run_finished".into(),
             latest_sequence: 0,
             activity: vec![],
+            ui_blocks: vec![],
             task: format!("Summarize report {run_id}"),
             outcome: Some(
                 "## Findings\n\n- **Storage** stays local.\n- Uploads resume after reconnecting."

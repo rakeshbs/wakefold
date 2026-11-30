@@ -1,4 +1,5 @@
 mod artifacts;
+mod chat_ui;
 mod continuation;
 mod dashboard;
 mod dynamic;

@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[4]
 TESTS = (
     "connection::tests::reconnect_to_remote_daemon",
     "servers::workflow_test::reopen_chat_and_restart_daemon",
+    "servers::workflow_test::compare_and_choose_with_the_keyboard",
     "servers::workflow_test::manage_mcp_and_download_revisions",
     "servers::workflow_test::read_and_revise_a_pdf_after_restart",
 )

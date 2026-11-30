@@ -663,3 +663,89 @@ fn read_and_revise_a_pdf_after_restart(cx: &mut TestAppContext) {
     click(cx, "tab-file-1-1");
     cx.update(|_, app| assert_eq!(servers.read(app).dock.active, Some(Panel::File(1, 1))));
 }
+
+#[gpui::test]
+#[ignore = "uses a separate TLS daemon; run remote.py"]
+fn compare_and_choose_with_the_keyboard(cx: &mut TestAppContext) {
+    use gpui::test::TestWindowExt;
+    use wakefold_chat_ui::Block;
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    crate::connection::tests::certificates(d).unwrap();
+    fs::write(d.join("token"), TOKEN).unwrap();
+    let config = json!({"state_directory":"state","bind":"127.0.0.1:0","chat_titles":false,
+        "remote":{"certificate_chain":"leaf.pem","private_key":"server.key","token_file":"token"},
+        "defaults":{"model":"ui-test","max_model_turns":12,"token_budget":100}});
+    fs::write(d.join("daemon.json"), config.to_string()).unwrap();
+    let mut daemon = daemon_for(
+        d,
+        "tests::chat_ui::choice_resumes_the_same_run_after_restart",
+    )
+    .unwrap();
+    let addr = until_file(&d.join("listen"), &mut daemon).unwrap();
+    let (view, cx) = connected_window(d, &addr, cx);
+    cx.simulate_resize(size(px(1300.), px(900.)));
+    wait(&view, cx, "connected", |s| {
+        matches!(s.status, Status::Connected)
+    });
+    send_in_new_chat(&view, cx, "Compare forecasts and let me choose.");
+    wait(&view, cx, "initial comparison", |s| {
+        s.runs.first().is_some_and(|r|matches!(r.ui_blocks.as_slice(),[Block::Comparison{comparison}] if comparison.rows.is_empty()))
+    });
+    fs::write(d.join("more"), "").unwrap();
+    wait(
+        &view,
+        cx,
+        "updated comparison and open question",
+        |s| matches!(s.runs[0].ui_blocks.as_slice(),[Block::Comparison{comparison},Block::Choice{selected:None,..}] if comparison.rows.len()==1),
+    );
+    let (chat, wait_id) = cx.update(|_, app| {
+        let Block::Choice { wait_id, .. } = &view.read(app).runs[0].ui_blocks[1] else {
+            unreachable!()
+        };
+        (view.read(app).chat.unwrap(), wait_id.clone())
+    });
+    let key = gpui::SharedString::from(format!("choice-{wait_id}-low"));
+    let focused = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.find(key.clone()).focused() == Some(true))
+    };
+    for _ in 0..12 {
+        if focused(cx) {
+            break;
+        }
+        cx.update(|window, app| window.focus_next(app));
+        cx.run_until_parked();
+    }
+    assert!(focused(cx), "the choice belongs to the keyboard tab order");
+    let enter = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: enter.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+    wait(&view, cx, "answered choice and next model response", |s| {
+        s.runs[0].outcome.as_deref() == Some("Using the conservative forecast.")
+            && matches!(&s.runs[0].ui_blocks[1],Block::Choice{selected:Some(id),..} if id=="low")
+    });
+    let theme = cx.update(|_, app| crate::theme::current(app));
+    click(cx, "toggle-theme");
+    cx.update(|window, app| {
+        assert_ne!(theme, crate::theme::current(app));
+        assert!(
+            window.try_find(key).is_none(),
+            "an answered choice displays a receipt"
+        );
+    });
+    click(cx, "new-chat");
+    wait(&view, cx, "empty new chat", |s| {
+        s.chat != Some(chat) && s.runs.is_empty()
+    });
+    click(cx, &format!("chat-{chat}"));
+    wait_control(cx, format!("choice-receipt-{wait_id}").leak());
+    cx.update(|_,app|{
+        let run=&view.read(app).runs[0];
+        assert!(matches!(run.ui_blocks.as_slice(),[Block::Comparison {comparison},Block::Choice{selected:Some(id),..}] if comparison.rows.len()==1 && id=="low"));
+    });
+}

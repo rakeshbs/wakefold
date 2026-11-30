@@ -1,6 +1,7 @@
 //! Server selection, saved chats and the currently watched run.
 mod activity;
 mod artifacts;
+mod chat_ui;
 mod conversation;
 mod dashboard;
 mod dock;

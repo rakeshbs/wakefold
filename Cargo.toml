@@ -2,6 +2,7 @@
 members = [
     "crates/core",
     "crates/macros",
+    "apps/desktop/chat-ui",
     "apps/desktop/daemon",
     "apps/desktop/ui",
     "tools/xtask",

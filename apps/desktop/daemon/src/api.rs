@@ -29,6 +29,7 @@ struct AppState {
     store: Arc<Mutex<WorkspaceStore>>,
     workspace_root: std::path::PathBuf,
     defaults: Arc<wakefold::AgentSettings>,
+    ui: Arc<Mutex<crate::chat_ui::Cache>>,
     stop: CancellationToken,
     management: Arc<crate::config::management::McpManagement>,
 }
@@ -88,6 +89,10 @@ pub(crate) fn router(
         .route("/runs/{run_id}/events", get(events))
         .route("/runs/{run_id}/messages", post(post_message).get(messages))
         .route("/chats/{chat_id}/runs", get(chat_runs))
+        .route(
+            "/chats/{chat_id}/runs/{run_id}/choices/{wait_id}",
+            post(answer_choice),
+        )
         .route("/chats/{chat_id}", delete(delete_chat))
         .route("/chats/{chat_id}/history", get(chat_history))
         .route("/chats/{chat_id}/dashboards", get(dashboard_drafts))
@@ -115,6 +120,7 @@ pub(crate) fn router(
             store: Arc::new(Mutex::new(store)),
             workspace_root,
             defaults: Arc::new(defaults),
+            ui: Default::default(),
             management,
             stop,
         })
@@ -481,12 +487,77 @@ async fn chat_runs(
     State(state): State<AppState>,
     Path(chat): Path<ChatId>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    let ui = state.ui.clone();
     state
         .database(move |s| {
             if s.chat_is_deleted(chat).map_err(ApiError::internal)? {
                 return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
             }
-            s.chat_runs(chat).map(Json).map_err(ApiError::internal)
+            let mut runs = s.chat_runs(chat).map_err(ApiError::internal)?;
+            let mut ui = ui.lock().map_err(ApiError::internal)?;
+            for run in &mut runs {
+                let blocks = ui.blocks(s, chat, run).map_err(ApiError::internal)?;
+                if !blocks.is_empty() {
+                    run["ui_blocks"] = json!(blocks);
+                }
+            }
+            Ok(Json(runs))
+        })
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChoiceAnswer {
+    option_id: String,
+}
+
+async fn answer_choice(
+    State(state): State<AppState>,
+    Path((chat, run_id, wait_id)): Path<(ChatId, i64, String)>,
+    Json(answer): Json<ChoiceAnswer>,
+) -> Result<StatusCode, ApiError> {
+    let ui = state.ui.clone();
+    state
+        .database(move |store| {
+            if store.chat_is_deleted(chat).map_err(ApiError::internal)? {
+                return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
+            }
+            let run = store
+                .chat_runs(chat)
+                .map_err(ApiError::internal)?
+                .into_iter()
+                .find(|r| r["run_id"] == run_id)
+                .ok_or(ApiError(StatusCode::NOT_FOUND, "unknown run in this chat"))?;
+            let mut ui = ui.lock().map_err(ApiError::internal)?;
+            let blocks = ui.blocks(store, chat, &run).map_err(ApiError::internal)?;
+            let Some(wakefold_chat_ui::Block::Choice {
+                choice, selected, ..
+            }) = blocks.iter().find(
+                |b| matches!(b, wakefold_chat_ui::Block::Choice { wait_id: id, .. } if id == &wait_id),
+            )
+            else {
+                return Err(ApiError(StatusCode::NOT_FOUND, "unknown choice"));
+            };
+            let option = choice
+                .options
+                .iter()
+                .find(|o| o.id == answer.option_id)
+                .ok_or(ApiError(StatusCode::BAD_REQUEST, "unknown choice option"))?;
+            if selected.as_ref() == Some(&option.id) {
+                return Ok(StatusCode::NO_CONTENT);
+            }
+            let payload = json!({"option_id":option.id,"label":option.label});
+            if !store
+                .resolve_wait(&wait_id, WakeEvent::Message(payload))
+                .map_err(ApiError::internal)?
+            {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "this choice has already closed",
+                ));
+            }
+            Ok(StatusCode::NO_CONTENT)
         })
         .await
 }

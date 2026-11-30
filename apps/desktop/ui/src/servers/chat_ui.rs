@@ -1,0 +1,171 @@
+//! Native comparison and choice blocks attached to a desktop chat turn.
+use super::*;
+use gpui::component::{
+    Disableable,
+    button::{Button, ButtonCustomVariant, ButtonVariants},
+};
+use wakefold_chat_ui::{Block, Choice, Comparison};
+
+pub(super) enum Submission {
+    Sending,
+    Failed(String),
+}
+
+fn comparison_view(comparison: &Comparison, colors: crate::theme::Palette) -> Div {
+    let cells = |titles: bool, values: Vec<&str>| {
+        row()
+            .w_full()
+            .items_start()
+            .gap(px(space::SM))
+            .py(px(space::XS))
+            .border_b_1()
+            .border_color(rgb(colors.border))
+            .children(values.into_iter().map(|value| {
+                let cell = if titles {
+                    heading(colors, value.to_owned(), text::UI)
+                } else {
+                    label(value.to_owned(), text::UI, colors.text)
+                };
+                cell.flex_1().min_w_0()
+            }))
+    };
+    let headers = std::iter::once("Criterion")
+        .chain(comparison.columns.iter().map(String::as_str))
+        .collect();
+    column()
+        .w_full()
+        .gap(px(space::XS))
+        .child(heading(colors, comparison.title.clone(), text::BODY))
+        .child(cells(true, headers))
+        .children(comparison.rows.iter().map(|r| {
+            let values = std::iter::once(r.criterion.as_str())
+                .chain(r.values.iter().map(String::as_str))
+                .collect();
+            cells(false, values)
+        }))
+}
+
+impl Servers {
+    pub(super) fn inline_block(&self, run: &Run, block: &Block, cx: &mut Context<Self>) -> Div {
+        let colors = crate::theme::palette(cx);
+        let content = match block {
+            Block::Comparison { comparison } => comparison_view(comparison, colors),
+            Block::Choice {
+                wait_id,
+                choice,
+                selected,
+            } => self.choice_block(run, wait_id, choice, selected.as_deref(), cx),
+        };
+        content
+            .min_w_0()
+            .p(px(space::MD))
+            .rounded_lg()
+            .bg(rgb(colors.surface))
+            .border_1()
+            .border_color(rgb(colors.border))
+    }
+    fn choice_block(
+        &self,
+        run: &Run,
+        wait_id: &str,
+        choice: &Choice,
+        selected: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let colors = crate::theme::palette(cx);
+        let mut body =
+            column()
+                .gap(px(space::SM))
+                .child(heading(colors, choice.question.clone(), text::BODY));
+        if let Some(answer) = choice
+            .options
+            .iter()
+            .find(|o| Some(o.id.as_str()) == selected)
+        {
+            let receipt = format!("choice-receipt-{wait_id}");
+            return body.child(
+                label(format!("You chose {}", answer.label), text::UI, colors.text)
+                    .debug_selector(move || receipt.clone()),
+            );
+        }
+        if run.finished() {
+            return body.child(label("Closed", text::UI, colors.muted));
+        }
+        let sending = self.conversation.choice_submissions.get(wait_id);
+        let disabled = matches!(sending, Some(Submission::Sending))
+            || !matches!(self.status, Status::Connected);
+        let style = ButtonCustomVariant::new(cx)
+            .color(rgb(colors.tint).into())
+            .foreground(rgb(colors.text).into())
+            .hover(rgb(colors.tint).into())
+            .active(rgb(colors.border).into());
+        let run_id = run.run_id;
+        body = body.child(row().flex_wrap().gap(px(space::SM)).children(
+            choice.options.iter().map(|option| {
+                let id = option.id.clone();
+                let wait = wait_id.to_owned();
+                let key = format!("choice-{wait}-{id}");
+                Button::new(gpui::SharedString::from(key.clone()))
+                    .custom(style)
+                    .disabled(disabled)
+                    .label(option.label.clone())
+                    .h(px(height::BUTTON))
+                    .on_click(
+                        cx.listener(move |s, _, _, cx| s.submit_choice(run_id, &wait, &id, cx)),
+                    )
+                    .debug_selector(move || key.clone())
+            }),
+        ));
+        match sending {
+            Some(Submission::Sending) => {
+                body.child(label("Submitting…", text::SMALL, colors.muted))
+            }
+            Some(Submission::Failed(error)) => {
+                body.child(label(error.clone(), text::SMALL, colors.warning))
+            }
+            None => body,
+        }
+    }
+
+    fn submit_choice(&mut self, run: i64, wait: &str, option: &str, cx: &mut Context<Self>) {
+        let (Some(chat), Some(client)) = (self.chat, self.client.clone()) else {
+            return;
+        };
+        if matches!(
+            self.conversation.choice_submissions.get(wait),
+            Some(Submission::Sending)
+        ) {
+            return;
+        }
+        self.conversation
+            .choice_submissions
+            .insert(wait.to_owned(), Submission::Sending);
+        let wait = wait.to_owned();
+        let id = wait.clone();
+        let option = option.to_owned();
+        let server = self.active.url.clone();
+        let post = self
+            .runtime
+            .spawn(async move { client.answer_choice(chat, run, &id, &option).await });
+        cx.spawn(async move |view, cx| {
+            let result = post.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                if s.active.url != server || s.chat != Some(chat) {
+                    return;
+                }
+                match result {
+                    Ok(()) => s.watch(cx),
+                    Err(e) => {
+                        s.conversation.choice_submissions.insert(
+                            wait,
+                            Submission::Failed(format!("Could not submit choice. {e:#}")),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}

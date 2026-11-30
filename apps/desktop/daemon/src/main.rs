@@ -1,6 +1,7 @@
 //! The local Wakefold daemon.
 
 mod api;
+mod chat_ui;
 mod config;
 #[cfg(feature = "sandbox")]
 mod dashboard;

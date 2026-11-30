@@ -239,6 +239,9 @@ impl Runtime {
             }
         }
         skills
+            .entry("ui".into())
+            .or_insert_with(crate::chat_ui::skill);
+        skills
             .entry("artifacts".into())
             .or_insert_with(|| crate::files::skill(publish));
         #[cfg(feature = "sandbox")]
