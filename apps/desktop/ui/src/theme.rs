@@ -28,8 +28,8 @@ pub(crate) struct Palette {
     pub tint: u32,
     pub conversation_surface: u32,
     pub artifact: u32,
-    pub file_icon: u32,
-    pub dashboard_icon: u32,
+    pub icon_coral: u32,
+    pub icon_blue: u32,
     pub artifact_surface: u32,
     pub artifact_border: u32,
     pub background: u32,
@@ -55,8 +55,8 @@ impl Theme {
                 tint: 0xe6eee6,
                 conversation_surface: 0xe6eee6,
                 artifact: 0x604c8b,
-                file_icon: 0xaa493f,
-                dashboard_icon: 0x315a94,
+                icon_coral: 0xaa493f,
+                icon_blue: 0x315a94,
                 artifact_surface: 0xf3eff9,
                 artifact_border: 0xd2c6e3,
                 background: 0xfdfdfa,
@@ -79,8 +79,8 @@ impl Theme {
                 tint: 0x2d3033,
                 conversation_surface: 0x373b41,
                 artifact: 0xc4a4df,
-                file_icon: 0xec8d7c,
-                dashboard_icon: 0xaac9ff,
+                icon_coral: 0xec8d7c,
+                icon_blue: 0xaac9ff,
                 artifact_surface: 0x282a2e,
                 artifact_border: 0x53585b,
                 background: 0x1d1f21,
@@ -201,35 +201,38 @@ fn apply_scrollbar_theme(cx: &mut App) {
 pub(crate) fn toggle_button(expanded: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
     use crate::{
         icons::Icon,
-        style::{hit, label},
+        style::{ROW_INSET, height, hit, label, sidebar_icon, space, text},
     };
     use gpui::{prelude::*, px};
     let colors = palette(cx);
-    let (icon, title) = match current(cx) {
-        Theme::Dark => (Icon::Sun, "Light mode"),
-        Theme::Light => (Icon::Moon, "Dark mode"),
+    let (icon, ink, title) = match current(cx) {
+        Theme::Dark => (Icon::Sun, colors.warning, "Light mode"),
+        Theme::Light => (Icon::Moon, colors.artifact, "Dark mode"),
     };
-    hit("toggle-theme")
+    let button = hit("toggle-theme")
         .flex_none()
-        .h(px(crate::style::height::ROW))
-        .px(px(crate::style::ROW_INSET))
-        .gap(px(crate::style::space::ICON_GAP))
-        .child(icon.draw(16., colors.text))
-        .when(expanded, |button| {
-            button.child(label(title, crate::style::text::UI, colors.text))
-        })
-        .on_click(|_, _, cx| {
-            let theme = current(cx).other();
-            let settings = cx.default_global::<Appearance>();
-            settings.theme.set(theme);
-            if let Some(path) = &settings.path
-                && let Err(error) = theme.save(path)
-            {
-                eprintln!("Could not save appearance settings: {error}");
-            }
-            apply_scrollbar_theme(cx);
-            cx.refresh_windows();
-        })
+        .h(px(height::ROW))
+        .child(sidebar_icon(icon, ink));
+    let button = if expanded {
+        button
+            .px(px(ROW_INSET))
+            .gap(px(space::ICON_GAP))
+            .child(label(title, text::UI, colors.text))
+    } else {
+        button.w(px(height::ROW)).justify_center()
+    };
+    button.on_click(|_, _, cx| {
+        let theme = current(cx).other();
+        let settings = cx.default_global::<Appearance>();
+        settings.theme.set(theme);
+        if let Some(path) = &settings.path
+            && let Err(error) = theme.save(path)
+        {
+            eprintln!("Could not save appearance settings: {error}");
+        }
+        apply_scrollbar_theme(cx);
+        cx.refresh_windows();
+    })
 }
 
 #[cfg(test)]

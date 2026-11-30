@@ -190,11 +190,20 @@ pub(crate) fn tab_button(
 
 pub(crate) fn workspace_icon(icon: Icon, size: f32, glyph: f32, colors: Palette) -> Div {
     let ink = match icon {
-        Icon::Pdf => colors.file_icon,
-        Icon::Dashboard => colors.dashboard_icon,
+        Icon::Pdf => colors.icon_coral,
+        Icon::Dashboard => colors.icon_blue,
         Icon::Spreadsheet | Icon::Chat => colors.accent,
         _ => colors.artifact,
     };
+    tinted_icon(icon, size, glyph, ink)
+}
+
+/// Keeps icons aligned across the sidebar's expanded rows and collapsed controls.
+pub(crate) fn sidebar_icon(icon: Icon, ink: u32) -> Div {
+    tinted_icon(icon, 22., 14., ink)
+}
+
+fn tinted_icon(icon: Icon, size: f32, glyph: f32, ink: u32) -> Div {
     row()
         .size(px(size))
         .flex_none()
@@ -247,6 +256,7 @@ pub(crate) fn nav(
     colors: crate::theme::Palette,
     id: &'static str,
     icon: Icon,
+    ink: u32,
     text: &'static str,
     selected: bool,
 ) -> Stateful<Div> {
@@ -260,7 +270,7 @@ pub(crate) fn nav(
         } else {
             colors.sidebar
         }))
-        .child(icon.draw(16., colors.text))
+        .child(sidebar_icon(icon, ink))
         .child(label(text, text::UI, colors.text))
 }
 pub(crate) fn tile(icon: Icon, tint: u32, ink: u32) -> Div {

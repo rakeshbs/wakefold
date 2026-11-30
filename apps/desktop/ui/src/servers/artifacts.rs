@@ -154,10 +154,10 @@ impl Servers {
             .size(px(35.))
             .justify_center()
             .flex_none()
-            .child(if is_pdf { Icon::Pdf } else { Icon::File }.draw(35., colors.file_icon))
+            .child(if is_pdf { Icon::Pdf } else { Icon::File }.draw(35., colors.icon_coral))
             .when(is_pdf, |icon| {
                 icon.child(
-                    label("PDF", 9., colors.file_icon)
+                    label("PDF", 9., colors.icon_coral)
                         .absolute()
                         .top(px(14.))
                         .font_weight(gpui::FontWeight::BOLD),

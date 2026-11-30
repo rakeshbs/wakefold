@@ -727,8 +727,9 @@ impl Servers {
                 ))
                 .child(crate::motion::glowing(
                     hit("new-chat")
-                        .p_2()
-                        .child(Icon::New.draw(18., colors.accent))
+                        .size(px(height::ROW))
+                        .justify_center()
+                        .child(sidebar_icon(Icon::New, colors.artifact))
                         .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
                     "rail-new-chat",
                     2.,
@@ -736,8 +737,9 @@ impl Servers {
                 ))
                 .child(crate::motion::glowing(
                     hit("show-history")
-                        .p_2()
-                        .child(Icon::History.draw(18., colors.accent))
+                        .size(px(height::ROW))
+                        .justify_center()
+                        .child(sidebar_icon(Icon::History, colors.warning))
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.sidebar_expanded = Some(true);
                             cx.notify();
@@ -748,8 +750,9 @@ impl Servers {
                 ))
                 .child(crate::motion::glowing(
                     hit("mcp-servers")
-                        .p_2()
-                        .child(Icon::Plug.draw(18., colors.accent))
+                        .size(px(height::ROW))
+                        .justify_center()
+                        .child(sidebar_icon(Icon::Plug, colors.icon_coral))
                         .on_click(cx.listener(|s, _, _, cx| s.show_mcp(cx))),
                     "rail-mcp-servers",
                     2.,
@@ -789,10 +792,17 @@ impl Servers {
                     )),
             )
             .child(crate::motion::glowing(
-                nav(colors, "new-chat", Icon::Plus, "New chat", false)
-                    .border_1()
-                    .border_color(rgb(colors.artifact_border))
-                    .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
+                nav(
+                    colors,
+                    "new-chat",
+                    Icon::New,
+                    colors.artifact,
+                    "New chat",
+                    false,
+                )
+                .border_1()
+                .border_color(rgb(colors.artifact_border))
+                .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
                 "new-chat",
                 2.,
                 nav_glow(colors, false),
@@ -821,20 +831,18 @@ impl Servers {
             .enumerate()
         {
             let selected = self.active.url == p.url;
+            let icon = if p.url == LOCAL {
+                Icon::Computer
+            } else {
+                Icon::Plug
+            };
             servers = servers.child(crate::motion::glowing(
                 hit(format!("profile-{i}"))
                     .gap(px(space::ICON_GAP))
                     .px(px(ROW_INSET))
                     .h(px(SERVER_ROW_HEIGHT))
                     .flex_none()
-                    .child(
-                        if p.url == LOCAL {
-                            Icon::Computer
-                        } else {
-                            Icon::Plug
-                        }
-                        .draw(16., colors.text),
-                    )
+                    .child(sidebar_icon(icon, colors.icon_blue))
                     .child(
                         label(p.name.clone(), text::UI, colors.text)
                             .flex_1()
@@ -873,7 +881,7 @@ impl Servers {
                     .h(px(height::ROW))
                     .gap(px(space::ICON_GAP))
                     .px(px(ROW_INSET))
-                    .child(Icon::Chat.draw(16., colors.muted))
+                    .child(sidebar_icon(Icon::Chat, colors.accent))
                     .child(label(title.to_owned(), text::UI, colors.text).truncate())
                     .on_click(cx.listener(move |s, _, _, cx| s.select_chat(id, cx))),
                 format!("chat-{id}"),
@@ -913,6 +921,7 @@ impl Servers {
                         colors,
                         "mcp-servers",
                         Icon::Plug,
+                        colors.icon_coral,
                         "MCP servers",
                         self.mcp.is_some(),
                     )
