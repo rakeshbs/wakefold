@@ -17,6 +17,7 @@ pub(super) struct Conversation {
     drafts: BTreeMap<(String, Uuid), Draft>,
     decisions: BTreeSet<(String, String)>,
     deletions: BTreeSet<(String, Uuid)>,
+    pub(super) child_portraits: BTreeMap<i64, Entity<crate::nori::ChildPortrait>>,
     activity_expanded: BTreeMap<(i64, bool), bool>,
     tool_history: BTreeSet<i64>,
     show_events: bool,
@@ -42,6 +43,7 @@ impl Conversation {
     }
 
     pub(super) fn reset_view(&mut self) {
+        self.child_portraits.clear();
         self.activity_expanded.clear();
         self.tool_history.clear();
         self.show_events = false;
@@ -618,7 +620,7 @@ impl Servers {
             .get(&key)
             .copied()
             .unwrap_or(!root.finished());
-        let summary = label(activity::summary(root), text::SMALL, colors.muted);
+        let summary = label(self.phase(root).label(), text::SMALL, colors.muted);
         let mut body = column()
             .gap_2()
             .flex_1()
@@ -717,7 +719,7 @@ impl Servers {
             // Finished turns hold the pose their run ended in.
             self.character
                 .read(cx)
-                .still(super::nori_intent(root, false), 40., 34.)
+                .still(self.phase(root).intent(root), 40., 34.)
                 .into_any_element()
         };
         let arriving = self.conversation.arriving(format!("turn-{id}"));
@@ -800,7 +802,7 @@ impl Servers {
                     .child(
                         column()
                             .child(heading(colors, self.child_name(child), 16.))
-                            .child(label(activity::summary(child), text::SMALL, colors.muted)),
+                            .child(label(self.phase(child).label(), text::SMALL, colors.muted)),
                     ),
             )
             .child(
@@ -1407,6 +1409,96 @@ mod tests {
                 Some(Action::Celebrate)
             )
         );
+    }
+
+    #[gpui::test]
+    fn watched_events_drive_the_portrait_and_distinguish_each_agents_wait(cx: &mut TestAppContext) {
+        use crate::{
+            connection::EventBody,
+            nori::{Activity, Expression},
+        };
+        use serde_json::json;
+        let directory = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut server = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
+            server.load = None;
+            server.chat = Some(Uuid::new_v4());
+            let mut root = run(1);
+            root.status = "runnable".into();
+            root.outcome = None;
+            root.latest_event = "startup_context".into();
+            let mut child = root.clone();
+            child.run_id = 2;
+            child.agent_id = 2;
+            child.parent_agent_id = Some(1);
+            child.spawned_by_run_id = Some(1);
+            child.status = "waiting".into();
+            child.latest_event = "wait_started".into();
+            let mut initial = snapshot(vec![root, child]);
+            if let Update::Snapshot { approvals, .. } = &mut initial {
+                approvals.push(Approval {
+                    agent_id: 2,
+                    wait: json!({"on":"Approval"}),
+                });
+            }
+            server.apply(initial, cx);
+            server
+        });
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                assert_eq!(s.phase(&s.runs[0]).label(), "Queued");
+                assert_eq!(s.portrait.read(cx).intent().activity, Activity::Waiting);
+                assert_eq!(s.phase(&s.runs[1]).label(), "Waiting for your approval");
+                for (index, (kind, data, label)) in [
+                    ("model_call_requested", json!(null), "Thinking"),
+                    (
+                        "tool_call_started",
+                        json!({"call":{"name":"mailbox.receive"}}),
+                        "Waiting for a message",
+                    ),
+                    (
+                        "wait_started",
+                        json!({"on":{"MailboxMessage":{"from_agent_id":2}}}),
+                        "Waiting for a message",
+                    ),
+                    ("woken", json!({"wait_id":"mail"}), "Thinking"),
+                    (
+                        "wait_started",
+                        json!({"on":{"ToolApproval":{"tool_name":"artifacts.publish"}}}),
+                        "Waiting for your approval",
+                    ),
+                    ("run_failed", json!("The run ended."), "Failed"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    s.apply(
+                        Update::Event(Event {
+                            sequence: index as u64 + 1,
+                            run_id: 1,
+                            event: EventBody {
+                                kind: kind.into(),
+                                data,
+                            },
+                        }),
+                        cx,
+                    );
+                    assert_eq!(s.phase(&s.runs[0]).label(), label);
+                    let intent = s.portrait.read(cx).intent();
+                    assert_eq!(intent.tool, kind == "tool_call_started");
+                    assert_eq!(intent.attentive, label == "Waiting for your approval");
+                    assert_eq!(intent, &s.phase(&s.runs[0]).intent(&s.runs[0]));
+                }
+                assert_eq!(
+                    s.portrait.read(cx).intent().expression,
+                    Expression::Concerned
+                );
+            })
+        });
     }
 
     #[gpui::test]

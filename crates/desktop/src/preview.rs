@@ -3,7 +3,7 @@ use crate::{
     SendMessage,
     icons::Icon,
     input::TextInput,
-    nori::{Action, Nori, Rig},
+    nori::{Action, Activity, Expression, Intent, Nori, Rig},
     style::*,
 };
 use gpui::component::scroll::ScrollableElement;
@@ -24,6 +24,20 @@ pub(crate) struct Desktop {
     search: Entity<TextInput>,
     show_tools: bool,
 }
+fn finished_worker(index: usize, width: f32, height: f32) -> impl IntoElement {
+    crate::nori::child_portrait(
+        index,
+        Intent {
+            activity: Activity::Stopped,
+            expression: Expression::Asleep,
+            frozen: true,
+            ..Intent::default()
+        },
+        width,
+        height,
+    )
+}
+
 impl Desktop {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         crate::theme::ensure_scrollbar_theme(cx);
@@ -309,7 +323,7 @@ impl Desktop {
                         .border_1()
                         .border_color(rgb(colors.border))
                         .hover(move |s| s.bg(rgb(colors.tint)))
-                        .child(tile(Icon::Branch, colors.tint, colors.accent))
+                        .child(finished_worker(i, 34., 30.))
                         .child(
                             column()
                                 .child(heading(colors, worker.name, text::SMALL))
@@ -688,18 +702,15 @@ impl Desktop {
                 let worker = &chat.turns[t].workers[w];
                 content = content
                     .child(
-                        row()
-                            .gap_2()
-                            .child(tile(Icon::Branch, colors.tint, colors.accent))
-                            .child(
-                                column()
-                                    .child(heading(colors, worker.name, text::TITLE))
-                                    .child(label(
-                                        "Child agent  ·  Finished",
-                                        text::CAPTION,
-                                        colors.muted,
-                                    )),
-                            ),
+                        row().gap_2().child(finished_worker(w, 52., 48.)).child(
+                            column()
+                                .child(heading(colors, worker.name, text::TITLE))
+                                .child(label(
+                                    "Child agent  ·  Finished",
+                                    text::CAPTION,
+                                    colors.muted,
+                                )),
+                        ),
                     )
                     .child(
                         column()

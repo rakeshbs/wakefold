@@ -499,6 +499,11 @@ impl Motion {
         }
     }
 
+    pub(super) fn finish_gesture(&mut self) {
+        self.end_cue(false);
+        self.settle();
+    }
+
     pub(crate) fn set_reduced(&mut self, reduced: bool) {
         if reduced == self.reduced {
             return;
@@ -508,8 +513,7 @@ impl Motion {
             self.touch_attention_until = 0.;
             self.entered_at = None;
             self.blinks.reset();
-            self.end_cue(false);
-            self.settle();
+            self.finish_gesture();
         }
         self.update_beats();
     }

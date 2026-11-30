@@ -1,6 +1,6 @@
 //! User-facing progress and delegated work in the conversation timeline.
 use super::*;
-use crate::nori::{Activity as AvatarActivity, Expression, Intent};
+use crate::nori::{Activity as AvatarActivity, ChildPortrait, Expression, Gaze, Intent, Work};
 use std::collections::BTreeSet;
 
 pub(super) enum Entry<'a> {
@@ -48,18 +48,98 @@ pub(super) fn timeline<'a>(root: &'a Run, children: &[&'a Run]) -> Vec<Entry<'a>
     entries
 }
 
-pub(super) fn status(run: &Run) -> &'static str {
-    match run.status.as_str() {
-        "completed" => "Complete",
-        "failed" => "Failed",
-        "waiting" => "Waiting",
-        _ if matches!(run.latest_event.as_str(), "run_started" | "startup_context") => "Queued",
-        _ => "Working",
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Phase<'a> {
+    Queued,
+    Thinking,
+    Tool(Option<&'a str>),
+    Waiting,
+    WaitingForMessage,
+    Approval,
+    Complete,
+    Failed,
+}
+
+impl<'a> Phase<'a> {
+    fn of(run: &'a Run, asking: bool) -> Self {
+        let last_tool = || {
+            run.activity
+                .iter()
+                .rev()
+                .find_map(|entry| entry.tool.as_deref())
+        };
+        match run.status.as_str() {
+            "completed" => Self::Complete,
+            "failed" => Self::Failed,
+            "waiting" if asking => Self::Approval,
+            "waiting" if last_tool() == Some("mailbox.receive") => Self::WaitingForMessage,
+            "waiting" => Self::Waiting,
+            _ => match run.latest_event.as_str() {
+                "run_started" | "startup_context" => Self::Queued,
+                "tool_call_started"
+                | "artifact_published"
+                | "skill_loaded"
+                | "mailbox_message_sent" => Self::Tool(last_tool()),
+                _ => Self::Thinking,
+            },
+        }
+    }
+
+    pub(super) fn label(self) -> String {
+        match self {
+            Self::Queued => "Queued",
+            Self::Thinking => "Thinking",
+            Self::Tool(Some(name)) => return tool_label(name),
+            Self::Tool(None) => "Using a tool",
+            Self::Waiting => "Waiting",
+            Self::WaitingForMessage => "Waiting for a message",
+            Self::Approval => "Waiting for your approval",
+            Self::Complete => "Complete",
+            Self::Failed => "Failed",
+        }
+        .into()
+    }
+
+    pub(super) fn intent(self, run: &Run) -> Intent {
+        let mut intent = Intent::default();
+        match self {
+            Self::Queued | Self::Waiting | Self::WaitingForMessage | Self::Approval => {
+                intent.activity = AvatarActivity::Waiting;
+                if self == Self::Approval {
+                    intent.attentive = true;
+                    intent.expression = Expression::Curious;
+                } else if self != Self::Queued {
+                    intent.looking_at = Gaze { x: -0.65, y: 0.2 };
+                }
+            }
+            Self::Thinking | Self::Tool(_) => {
+                intent.activity = AvatarActivity::Working;
+                intent.work = Some(Work {
+                    identity: run.run_id.to_string(),
+                    progress: run.latest_sequence,
+                });
+                if matches!(self, Self::Tool(_)) {
+                    intent.tool = true;
+                    intent.looking_at = Gaze { x: 0.6, y: 0.35 };
+                }
+            }
+            Self::Complete | Self::Failed => {
+                intent.activity = AvatarActivity::Stopped;
+                intent.frozen = true;
+                intent.expression = match (self, run.parent_agent_id) {
+                    (Self::Failed, _) => Expression::Concerned,
+                    (_, Some(_)) => Expression::Asleep,
+                    _ => Expression::Happy,
+                };
+            }
+        }
+        intent
     }
 }
 
 pub(super) fn tool_label(name: &str) -> String {
     match name {
+        "web.search" => "Searching the web".into(),
         "agents.spawn" => "Starting a subagent".into(),
         "mailbox.receive" => "Waiting for a message".into(),
         "mailbox.send" => "Sending a message".into(),
@@ -72,21 +152,50 @@ pub(super) fn tool_label(name: &str) -> String {
     }
 }
 
-pub(super) fn summary(run: &Run) -> String {
-    if !run.finished()
-        && run.latest_event == "tool_call_started"
-        && let Some(tool) = run
-            .activity
-            .iter()
-            .rev()
-            .find_map(|entry| entry.tool.as_deref())
-    {
-        return tool_label(tool);
-    }
-    status(run).into()
-}
-
 impl Servers {
+    pub(super) fn phase<'a>(&self, run: &'a Run) -> Phase<'a> {
+        let asking = run.status == "waiting"
+            && self
+                .events
+                .back()
+                .filter(|e| {
+                    e.run_id == run.run_id
+                        && e.sequence == run.latest_sequence
+                        && e.event.kind == "wait_started"
+                })
+                .map_or_else(
+                    || self.approvals.iter().any(|a| a.agent_id == run.agent_id),
+                    |e| {
+                        let on = &e.event.data["on"];
+                        on.as_str() == Some("Approval") || on.get("ToolApproval").is_some()
+                    },
+                );
+        Phase::of(run, asking)
+    }
+
+    pub(super) fn sync_children(&mut self, cx: &mut Context<Self>) {
+        let mut previous = std::mem::take(&mut self.conversation.child_portraits);
+        for child in self.runs.iter().filter(|run| run.parent_agent_id.is_some()) {
+            let portrait = if let Some(portrait) = previous.remove(&child.run_id) {
+                if child.finished() && portrait.read(cx).resting() {
+                    continue;
+                }
+                let intent = self.phase(child).intent(child);
+                portrait.update(cx, |view, cx| view.set_intent(intent, cx));
+                portrait
+            } else if !child.finished() {
+                let index = self.child_index(child);
+                let intent = self.phase(child).intent(child);
+                cx.new(|_| ChildPortrait::new(index, intent))
+            } else {
+                continue;
+            };
+            self.conversation
+                .child_portraits
+                .insert(child.run_id, portrait);
+        }
+    }
+
     fn child_index(&self, child: &Run) -> usize {
         // Runs are returned in increasing ID order, and a chat keeps its whole run history.
         self.runs
@@ -116,15 +225,22 @@ impl Servers {
         width: f32,
         height: f32,
     ) -> impl IntoElement + use<> {
-        let intent = match status(child) {
-            "Queued" | "Waiting" => Intent {
-                activity: AvatarActivity::Waiting,
-                expression: Expression::Curious,
-                ..Intent::default()
-            },
-            _ => super::nori_intent(child, false),
-        };
-        crate::nori::child_portrait(self.child_index(child), intent, width, height)
+        if let Some(portrait) = self.conversation.child_portraits.get(&child.run_id) {
+            div()
+                .w(px(width))
+                .h(px(height))
+                .flex_none()
+                .child(portrait.clone())
+                .into_any_element()
+        } else {
+            crate::nori::child_portrait(
+                self.child_index(child),
+                self.phase(child).intent(child),
+                width,
+                height,
+            )
+            .into_any_element()
+        }
     }
 
     pub(super) fn child_cards(&self, agents: Vec<&Run>, cx: &mut Context<Self>) -> Div {
@@ -158,7 +274,10 @@ impl Servers {
                                 )
                                 .truncate(),
                             )
-                            .child(label(status(child), text::CAPTION, colors.muted)),
+                            .child(
+                                label(self.phase(child).label(), text::CAPTION, colors.muted)
+                                    .truncate(),
+                            ),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| s.open_panel(Panel::Child(id), cx))),
                 format!("child-{id}"),

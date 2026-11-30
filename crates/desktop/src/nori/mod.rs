@@ -7,6 +7,7 @@
 //! waits, swaying while it thinks, blinking, glancing where it is pointed,
 //! folding with its moods, and answering pokes.
 mod blink;
+mod child;
 mod entrance;
 mod gestures;
 mod motion;
@@ -23,6 +24,7 @@ use gpui::{
     px,
 };
 
+pub(crate) use child::ChildPortrait;
 pub(crate) use gestures::Action;
 pub(crate) use motion::{Activity, Expression, Gaze, Intent};
 pub use rig::Rig;

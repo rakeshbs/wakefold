@@ -319,10 +319,8 @@ impl Servers {
                 approvals,
                 artifacts,
             } => {
-                if self.runs != runs
-                    || self.approvals != approvals
-                    || self.artifacts.revisions != artifacts
-                {
+                let runs_changed = self.runs != runs || self.approvals != approvals;
+                if runs_changed || self.artifacts.revisions != artifacts {
                     self.conversation.follow_if_near_bottom();
                     self.dock.follow_child_if_near_bottom();
                     self.conversation.transcript.sync(
@@ -349,6 +347,9 @@ impl Servers {
                     self.watch(cx);
                 }
                 self.sync_conversation(cx);
+                if runs_changed {
+                    self.sync_children(cx);
+                }
                 self.react(published, cx);
             }
             Update::ChatDeleted(chat) => {
@@ -368,6 +369,7 @@ impl Servers {
                     self.events.pop_front();
                 }
                 self.conversation.follow_if_near_bottom();
+                let mut child_changed = false;
                 if let Some(run) = self.runs.iter_mut().find(|r| r.run_id == e.run_id) {
                     if run
                         .activity
@@ -378,6 +380,7 @@ impl Servers {
                         run.activity.push(entry);
                     }
                     if !run.finished() && e.sequence >= run.latest_sequence {
+                        child_changed = run.parent_agent_id.is_some();
                         run.latest_sequence = e.sequence;
                         run.latest_event.clone_from(&e.event.kind);
                         match e.event.kind.as_str() {
@@ -402,7 +405,18 @@ impl Servers {
                 }
                 self.dock.follow_child_if_near_bottom();
                 self.dock.receive_event(&e);
+                let id = e.run_id;
                 self.events.push_back(e);
+                if child_changed {
+                    if let Some(portrait) = self.conversation.child_portraits.get(&id)
+                        && let Some(run) = self.runs.iter().find(|r| r.run_id == id)
+                    {
+                        let intent = self.phase(run).intent(run);
+                        portrait.update(cx, |p, cx| p.set_intent(intent, cx));
+                    }
+                } else {
+                    self.react(false, cx);
+                }
             }
             Update::Reconnecting(e) => self.status = Status::Reconnecting(e),
             Update::Attention(e) => self.status = Status::Attention(e),
@@ -513,12 +527,7 @@ impl Servers {
         let busy = self.busy();
         let change = self.busy_seen.replace(busy).map(|was| (was, busy));
         let root = self.runs.iter().rev().find(|r| r.parent_agent_id.is_none());
-        let asking = root.is_some_and(|r| {
-            self.approvals.iter().any(|a| {
-                a.agent_id == r.agent_id || self.runs.iter().any(|c| c.agent_id == a.agent_id)
-            })
-        });
-        let intent = root.map_or_else(Default::default, |r| nori_intent(r, asking));
+        let intent = root.map_or_else(Default::default, |r| self.phase(r).intent(r));
         let id = root.map_or(0, |r| r.run_id);
         let failed = root.is_some_and(|r| r.status == "failed");
         let file = self
@@ -1063,48 +1072,6 @@ impl Servers {
         )
     }
 }
-/// Nori follows the run's activity, grows curious when it needs approval,
-/// and holds its outcome pose when the run finishes.
-pub(crate) fn nori_intent(run: &Run, asking: bool) -> crate::nori::Intent {
-    use crate::nori::{Activity, Expression, Intent, Work};
-    let work = || {
-        Some(Work {
-            identity: run.run_id.to_string(),
-            // Any new kind of event counts as progress.
-            progress: run
-                .latest_event
-                .bytes()
-                .fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(u64::from(b))),
-        })
-    };
-    match run.status.as_str() {
-        "completed" => Intent {
-            activity: Activity::Stopped,
-            expression: Expression::Happy,
-            frozen: true,
-            ..Intent::default()
-        },
-        "failed" => Intent {
-            activity: Activity::Stopped,
-            expression: Expression::Concerned,
-            frozen: true,
-            ..Intent::default()
-        },
-        "waiting" if asking => Intent {
-            activity: Activity::Waiting,
-            expression: Expression::Curious,
-            attentive: true,
-            ..Intent::default()
-        },
-        _ => Intent {
-            activity: Activity::Working,
-            tool: run.latest_event == "tool_call_started",
-            work: work(),
-            ..Intent::default()
-        },
-    }
-}
-
 impl Render for Servers {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = crate::theme::palette(cx);

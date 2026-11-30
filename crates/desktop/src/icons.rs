@@ -17,7 +17,6 @@ pub enum Icon {
     Library,
     History,
     Folder,
-    Branch,
     File,
     Pdf,
     Down,
@@ -62,9 +61,6 @@ impl Icon {
             }
             Self::Folder => {
                 "M3 7 Q3 5 5 5 L10 5 L12 8 L19 8 Q21 8 21 10 L21 17 Q21 19 19 19 L5 19 Q3 19 3 17 Z"
-            }
-            Self::Branch => {
-                "M6 6 L6 16 Q6 19 9 19 L18 19 M6 11 L13 11 Q16 11 16 8 L16 5 M13 7 L16 4 L19 7"
             }
             Self::File => {
                 "M5 3 L14 3 L19 8 L19 21 L5 21 Z M14 3 L14 8 L19 8 M8 12 L16 12 M8 15.5 L14 15.5"
