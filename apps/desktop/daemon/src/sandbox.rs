@@ -78,7 +78,7 @@ pub(crate) struct Config {
     #[serde(default = "default_timeout")]
     call_timeout_seconds: NonZeroU32,
     #[serde(default)]
-    read_peers: BTreeMap<i64, Vec<i64>>,
+    pub(crate) read_peers: BTreeMap<i64, Vec<i64>>,
 }
 
 // Standalone configurations opt in explicitly. The desktop launcher selects a

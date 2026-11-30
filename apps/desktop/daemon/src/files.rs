@@ -64,13 +64,13 @@ enum FileTool {
     Delete,
 }
 
-pub(crate) fn skill() -> RegisteredSkill {
+pub(crate) fn skill(publish: crate::package::Publish) -> RegisteredSkill {
     RegisteredSkill {
         description:
             "Read, create, patch and delete files in your agent workspace, and preview and publish artifacts. For custom dashboards, preview the first HTML with its separate input.json and publish both in one call"
                 .into(),
         tools: vec![
-            Box::new(crate::package::Publish),
+            Box::new(publish),
             Box::new(crate::preview::PreviewTool),
             Box::new(FileTool::Read),
             Box::new(FileTool::Write),
@@ -233,7 +233,8 @@ pub(crate) fn ensure_dir(dir: &Dir, name: &str) -> io::Result<()> {
     }
 }
 
-fn regular_file(dir: &Dir, name: &str) -> io::Result<File> {
+pub(crate) fn regular_file(dir: &Dir, name: impl AsRef<Path>) -> io::Result<File> {
+    let name = name.as_ref();
     if !dir.symlink_metadata(name)?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

@@ -295,7 +295,8 @@ arguments, for example `{"argv":["nl","-ba","dashboard.html"]}`. The optional
 Each call returns `exit_code`, `stdout`, `stderr`, `timed_out` and a truncation
 flag for each output stream (32 KiB each). Files persist across commands. Changes
 to a registered HTML draft or its JSON input refresh the desktop preview.
-Publication remains explicit through `artifacts.publish`.
+Publish a generated file with `artifacts.publish` using its path relative to the
+agent folder, for example `{"title":"Visits","path":"visits.tsv"}`.
 
 `cargo desktop` enables the platform backend for the bundled daemon. The host
 prerequisites below must be available. Set `"sandbox": null` in `daemon.json`

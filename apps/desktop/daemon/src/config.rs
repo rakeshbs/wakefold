@@ -155,6 +155,16 @@ impl Runtime {
             .try_lock()
             .map_err(|error| format!("could not lock Wakefold state directory: {error}"))?;
         crate::private_workspace::migrate(&config.state_directory)?;
+        let publish = crate::package::Publish {
+            #[cfg(feature = "sandbox")]
+            read_peers: config
+                .sandbox
+                .as_ref()
+                .map(|settings| settings.read_peers.clone())
+                .unwrap_or_default(),
+            #[cfg(not(feature = "sandbox"))]
+            read_peers: BTreeMap::new(),
+        };
         #[cfg(feature = "sandbox")]
         let sandbox = match config.sandbox {
             Some(settings) => Some(Arc::new(
@@ -235,7 +245,7 @@ impl Runtime {
             .or_insert_with(crate::dashboard::skill);
         skills
             .entry("artifacts".into())
-            .or_insert_with(crate::files::skill);
+            .or_insert_with(|| crate::files::skill(publish));
         #[cfg(feature = "sandbox")]
         if let Some(sandbox) = &sandbox {
             skills
