@@ -329,7 +329,11 @@ impl Tool for SpawnAgent {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             "spawn",
-            "Start an independent subagent on a task and return its agent_id.",
+            "Start a child agent in this chat with a specific objective. The child starts with \
+             its own conversation context and workspace. Include the relevant facts, accessible \
+             file paths, and the result you need back. The call returns agent_id and run_id \
+             immediately. Continue any independent work, then use mailbox.receive to collect \
+             the outcome. Review the result and integrate it into the user’s deliverable.",
             json!({
                 "type": "object",
                 "properties": {"task": {"type": "string", "minLength": 1}},

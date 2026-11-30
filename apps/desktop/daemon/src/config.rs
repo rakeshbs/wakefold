@@ -253,7 +253,9 @@ impl Runtime {
         for (name, description, tools) in [
             (
                 "agents",
-                "Spawn independent subagents",
+                "Delegate self-contained work to child agents when parallel work would save time \
+                 or an independent check would improve the result. Briefly tell the user what \
+                 you’re delegating and proceed. Handle small edits and tightly coupled steps directly.",
                 vec![Box::new(wakefold::SpawnAgent) as Box<dyn Tool>],
             ),
             (
