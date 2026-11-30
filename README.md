@@ -236,6 +236,11 @@ calls can add metrics, bar and line charts, or a category filter while keeping
 the same dashboard ID. `dashboard.input` saves a separate JSON snapshot with
 `schema_version: 1` and a `rows` array keyed by field name.
 
+The **Dashboard** tab follows the saved draft beside the conversation. On
+macOS it renders the interactive dashboard as panels and data arrive. Other
+desktop platforms show the draft's progress. Download the published HTML to
+open the interactive view in a browser on those platforms.
+
 Publish `dashboard.html` and `input.json` as two artifacts. Open the downloaded
 HTML in a browser, then choose the downloaded input file. The same view can
 load later input revisions offline. A data refresh publishes a revision of the

@@ -6,6 +6,7 @@ use gpui::{AnimationExt, CursorStyle, DragMoveEvent, Empty, ScrollHandle, Spring
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Panel {
     Artifacts,
+    Dashboard,
     File(i64, u64),
     Child(i64),
 }
@@ -14,6 +15,7 @@ impl Panel {
     fn id(self) -> String {
         match self {
             Self::Artifacts => "artifacts".into(),
+            Self::Dashboard => "dashboard".into(),
             Self::File(id, rev) => format!("file-{id}-{rev}"),
             Self::Child(id) => format!("agent-{id}"),
         }
@@ -145,6 +147,7 @@ impl Servers {
     pub(super) fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         let title = match panel {
             Panel::Artifacts => "Artifacts".into(),
+            Panel::Dashboard => "Dashboard".into(),
             Panel::Child(id) => {
                 let Some(run) = self.runs.iter().find(|r| r.run_id == id) else {
                     return;
@@ -171,6 +174,9 @@ impl Servers {
         };
         self.remember_chat(child);
         self.follow_run(child.or_else(|| self.latest_root()), cx);
+        if panel == Panel::Dashboard {
+            self.load_dashboard(cx);
+        }
         if new
             && let Panel::File(id, revision) = panel
             && let Some(file) = self
@@ -241,7 +247,7 @@ impl Servers {
             let panel = t.panel;
             let selected = active == panel;
             let accent = match panel {
-                Panel::Artifacts | Panel::File(..) => colors.artifact,
+                Panel::Artifacts | Panel::Dashboard | Panel::File(..) => colors.artifact,
                 Panel::Child(_) => colors.accent,
             };
             strip = strip.child(
@@ -284,6 +290,7 @@ impl Servers {
         }
         let body = match active {
             Panel::Artifacts => self.artifact_library(cx),
+            Panel::Dashboard => self.dashboard_panel(cx),
             Panel::File(id, revision) => self.file_preview(id, revision, tab.preview.as_ref(), cx),
             Panel::Child(id) => self
                 .runs
@@ -330,24 +337,26 @@ impl Servers {
                         }
                     }),
             )
-            .child(if matches!(&tab.preview, Some(Preview::Pdf(_))) {
-                body.into_any_element()
-            } else {
-                scroll_pane(
-                    "panel-scrollbar",
-                    column()
-                        .id(gpui::SharedString::from(format!("scroll-{}", active.id())))
-                        .debug_selector(|| "panel-scroll".into())
-                        .overflow_y_scroll()
-                        .track_scroll(&tab.scroll)
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .child(body.flex_none().w_full()),
-                    &tab.scroll,
-                )
-                .into_any_element()
-            });
+            .child(
+                if active == Panel::Dashboard || matches!(&tab.preview, Some(Preview::Pdf(_))) {
+                    body.into_any_element()
+                } else {
+                    scroll_pane(
+                        "panel-scrollbar",
+                        column()
+                            .id(gpui::SharedString::from(format!("scroll-{}", active.id())))
+                            .debug_selector(|| "panel-scroll".into())
+                            .overflow_y_scroll()
+                            .track_scroll(&tab.scroll)
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .child(body.flex_none().w_full()),
+                        &tab.scroll,
+                    )
+                    .into_any_element()
+                },
+            );
         // The pane opens by sliding its frame out from the right edge.
         let mut frame = div()
             .flex_none()

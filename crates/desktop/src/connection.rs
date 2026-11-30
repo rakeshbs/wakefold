@@ -134,12 +134,25 @@ pub struct ArtifactRevision {
     pub size_bytes: u64,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct DashboardDraft {
+    pub agent_id: i64,
+    pub dashboard_id: String,
+    pub title: String,
+    pub view_revision: String,
+    pub input_revision: Option<String>,
+}
+
 pub enum Update {
     Snapshot {
         chats: Vec<SavedChat>,
         runs: Vec<Run>,
         approvals: Vec<Approval>,
         artifacts: Vec<ArtifactRevision>,
+    },
+    DashboardDrafts {
+        chat: Uuid,
+        drafts: Vec<DashboardDraft>,
     },
     ChatDeleted(Uuid),
     Event(Event),
@@ -402,6 +415,44 @@ impl Daemon {
             artifacts,
         })
     }
+
+    async fn refresh_dashboards(
+        &self,
+        chat: Option<Uuid>,
+        known: &mut Option<Vec<DashboardDraft>>,
+        updates: &mpsc::Sender<Update>,
+    ) -> Result<()> {
+        let Some(chat) = chat else { return Ok(()) };
+        let response = self
+            .request(&format!("chats/{chat}/dashboards"))?
+            .send()
+            .await?;
+        let drafts: Vec<DashboardDraft> = if response.status() == reqwest::StatusCode::NOT_FOUND {
+            // Daemons without dashboard support still serve the conversation.
+            Vec::new()
+        } else {
+            response.error_for_status()?.json().await?
+        };
+        if known.as_ref() != Some(&drafts) {
+            *known = Some(drafts.clone());
+            updates
+                .send(Update::DashboardDrafts { chat, drafts })
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn dashboard_draft(&self, chat: Uuid, draft: &DashboardDraft) -> Result<Value> {
+        let id = &draft.dashboard_id;
+        ensure!(
+            id.strip_prefix("wakefold-").is_some_and(|key| {
+                key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }),
+            "Invalid dashboard ID"
+        );
+        self.get(&format!("chats/{chat}/dashboards/{}/{id}", draft.agent_id))
+            .await
+    }
     async fn socket(&self, run: i64, after: u64) -> Result<Socket> {
         let mut url = self.url.join(&format!("runs/{run}/events?after={after}"))?;
         url.set_scheme(if self.tls.is_some() { "wss" } else { "ws" })
@@ -476,6 +527,9 @@ impl Daemon {
             _ => None,
         };
         updates.send(snapshot).await?;
+        let mut dashboards = None;
+        self.refresh_dashboards(chat, &mut dashboards, updates)
+            .await?;
         let mut refresh = time::interval_at(
             Instant::now() + Duration::from_secs(5),
             Duration::from_secs(5),
@@ -491,6 +545,7 @@ impl Daemon {
                         ws.send(Message::Ping(Default::default())).await?;
                     }
                     updates.send(self.snapshot(chat).await?).await?;
+                    self.refresh_dashboards(chat, &mut dashboards, updates).await?;
                 }
                 message = async { socket.as_mut().expect("socket branch is enabled").next().await }, if socket.is_some() => {
                     last_frame = Instant::now();
@@ -506,12 +561,18 @@ impl Daemon {
                             let child_launched = saved_sequence != 0 && sequence > saved_sequence
                                 && event.event.kind == "tool_call_completed"
                                 && event.event.data["value"]["run_id"].is_i64();
+                            let dashboard_changed = sequence > saved_sequence
+                                && event.event.kind == "tool_call_completed"
+                                && event.event.data["value"]["kind"] == "dashboard_draft";
                             updates.send(Update::Event(event)).await?;
                             *after = sequence;
                             *complete |= terminal;
                             if child_launched {
                                 // The marker arrives with the tool result. Fetch the child record now.
                                 updates.send(self.snapshot(chat).await?).await?;
+                            }
+                            if dashboard_changed {
+                                self.refresh_dashboards(chat, &mut dashboards, updates).await?;
                             }
                         }
                         Some(Message::Close(_)) | None if *complete => {

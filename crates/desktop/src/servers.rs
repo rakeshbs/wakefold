@@ -2,6 +2,7 @@
 mod activity;
 mod artifacts;
 mod conversation;
+mod dashboard;
 mod dock;
 mod mcp;
 mod pdf;
@@ -20,6 +21,7 @@ use crate::{
 };
 use anyhow::{Context as _, Result};
 use conversation::Conversation;
+use dashboard::DashboardState;
 use dock::{Dock, Panel};
 use gpui::component::scroll::ScrollableElement;
 use gpui::{Context, Div, Entity, Focusable, Render, Task, Window, div, prelude::*, px, rgb};
@@ -84,6 +86,7 @@ pub(crate) struct Servers {
     portrait: Entity<Nori>,
     conversation: Conversation,
     dock: Dock,
+    dashboard: DashboardState,
     viewport: Option<gpui::Size<gpui::Pixels>>,
     sidebar_expanded: Option<bool>,
     watch_version: u64,
@@ -149,6 +152,7 @@ impl Servers {
             portrait,
             conversation: Conversation::default(),
             dock: Dock::default(),
+            dashboard: DashboardState::default(),
             viewport: None,
             sidebar_expanded: None,
             watch_version: 0,
@@ -212,6 +216,7 @@ impl Servers {
         self.busy_seen = None;
         self.conversation.reset_view();
         self.dock.clear();
+        self.dashboard.reset(cx);
         self.active = profile.clone();
         self.ensure_draft(cx);
         self.status = Status::Connecting;
@@ -340,6 +345,9 @@ impl Servers {
                 if reconnected && self.mcp.as_ref().is_some_and(|m| m.editor.is_none()) {
                     self.reload_mcp(cx);
                 }
+                if reconnected {
+                    self.retry_dashboard(cx);
+                }
                 if self.chat.is_none() {
                     // Reserve a local draft. The daemon creates the chat on its first send.
                     self.chat = Some(Uuid::new_v4());
@@ -351,6 +359,9 @@ impl Servers {
                     self.sync_children(cx);
                 }
                 self.react(published, cx);
+            }
+            Update::DashboardDrafts { chat, drafts } => {
+                self.apply_dashboard_drafts(chat, drafts, cx)
             }
             Update::ChatDeleted(chat) => {
                 self.remove_deleted_chat(&self.active.url.clone(), chat, cx)
@@ -557,6 +568,7 @@ impl Servers {
         if self.chat != Some(id) {
             self.artifacts = Default::default();
             self.dock.clear();
+            self.dashboard.reset(cx);
             self.chat = Some(id);
             self.welcomed = None;
             self.run = None;
@@ -1085,6 +1097,11 @@ impl Render for Servers {
             && self.form.is_none()
             && self.mcp.is_none()
             && !matches!(self.status, Status::NeedsLocalKey(_));
+        self.dashboard.sync_surface(
+            chat_visible && self.dock.active == Some(Panel::Dashboard),
+            Some(window),
+            cx,
+        );
         let title = if chat_visible {
             self.chats
                 .iter()
@@ -1108,6 +1125,12 @@ impl Render for Servers {
                 colors.muted,
             ));
         if chat_visible {
+            if !self.dashboard.drafts.is_empty() {
+                buttons = buttons.child(
+                    action(colors, "chat-dashboard", "Dashboard", false)
+                        .on_click(cx.listener(|s, _, _, cx| s.open_panel(Panel::Dashboard, cx))),
+                );
+            }
             buttons = buttons.child(crate::motion::pressable(
                 action(colors, "chat-artifacts", "Artifacts", false)
                     .text_color(rgb(colors.artifact))
