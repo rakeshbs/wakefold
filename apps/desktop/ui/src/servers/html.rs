@@ -4,6 +4,24 @@ use super::web_app::WebApp;
 use super::*;
 use std::sync::Arc;
 
+const PICKER: &str = include_str!("html_picker.js");
+
+#[cfg(target_os = "macos")]
+enum ReviewEvent {
+    Loaded,
+    Target(Uuid, super::review::ElementTarget),
+}
+
+#[cfg(target_os = "macos")]
+#[derive(serde::Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+enum PickerMessage {
+    ReviewTarget {
+        session: Uuid,
+        target: super::review::ElementTarget,
+    },
+}
+
 #[derive(Debug)]
 pub(super) struct HtmlDocument {
     pub(super) source: String,
@@ -27,7 +45,9 @@ impl HtmlDocument {
             .replace('<', "\\u003c")
     }
     pub(super) fn page(&self) -> String {
-        include_str!("html_viewer.html").replace("__DOCUMENT__", &self.payload())
+        include_str!("html_viewer.html")
+            .replace("__PICKER__", PICKER)
+            .replace("__DOCUMENT__", &self.payload())
     }
 }
 
@@ -39,6 +59,10 @@ pub(super) struct HtmlSurface {
     stream: Option<(Uuid, i64, String)>,
     #[cfg(target_os = "macos")]
     view: Option<Entity<gpui_webview::WebView>>,
+    #[cfg(target_os = "macos")]
+    view_id: Option<Uuid>,
+    #[cfg(target_os = "macos")]
+    picker_session: Option<Uuid>,
 }
 
 impl HtmlSurface {
@@ -91,9 +115,34 @@ impl HtmlSurface {
             }
             self.stream = stream;
             self.view = None;
+            self.view_id = None;
+            self.picker_session = None;
             self.current = document;
             if let Some(document) = &self.current {
+                let (tx, mut rx) = mpsc::channel(16);
+                let load_tx = tx.clone();
+                let app_url = document.app.as_ref().map(|app| app.url().to_owned());
                 let builder = wry::WebViewBuilder::new()
+                    .with_on_page_load_handler(move |event, _| {
+                        if matches!(event, wry::PageLoadEvent::Finished) {
+                            let _ = load_tx.try_send(ReviewEvent::Loaded);
+                        }
+                    })
+                    .with_ipc_handler(move |message| {
+                        if message.body().len() > 4096
+                            || app_url
+                                .as_ref()
+                                .is_some_and(|url| !message.uri().to_string().starts_with(url))
+                        {
+                            return;
+                        }
+                        if let Ok(PickerMessage::ReviewTarget { session, target }) =
+                            serde_json::from_str(message.body())
+                            && target.valid()
+                        {
+                            let _ = tx.try_send(ReviewEvent::Target(session, target));
+                        }
+                    })
                     .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
                 let builder = if let Some(app) = &document.app {
                     let origin = app.url().to_owned();
@@ -102,6 +151,9 @@ impl HtmlSurface {
                         None => builder.with_incognito(true),
                     };
                     builder
+                        .with_initialization_script(format!(
+                            "window.setWakefoldReview = ({PICKER})(data => window.ipc.postMessage(JSON.stringify(data)));"
+                        ))
                         .with_url(app.url())
                         .with_navigation_handler(move |url| url.starts_with(&origin))
                 } else {
@@ -112,15 +164,68 @@ impl HtmlSurface {
                             matches!(url.as_str(), "about:blank" | "about:srcdoc")
                         })
                 };
-                if !cfg!(test) {
-                    self.view = gpui_webview::WebView::build(builder, window, cx)
-                        .ok()
-                        .map(|view| cx.new(|_| view));
+                if !cfg!(test)
+                    && let Ok(view) = gpui_webview::WebView::build(builder, window, cx)
+                {
+                    let id = Uuid::new_v4();
+                    self.view = Some(cx.new(|_| view));
+                    self.view_id = Some(id);
+                    cx.spawn_in(window, async move |servers, cx| {
+                        while let Some(event) = rx.recv().await {
+                            let current = cx.update(|window, cx| {
+                                servers.update(cx, |s, cx| {
+                                    if s.html.view_id != Some(id) {
+                                        return false;
+                                    }
+                                    match event {
+                                        ReviewEvent::Loaded => s.html.update_picker(cx),
+                                        ReviewEvent::Target(session, target)
+                                            if s.html.picker_session == Some(session) =>
+                                        {
+                                            s.select_review_target(session, target, window, cx);
+                                        }
+                                        ReviewEvent::Target(..) => {}
+                                    }
+                                    true
+                                })
+                            });
+                            if !matches!(current, Ok(Ok(true))) {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
                 }
             }
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (document, stream, state, window, cx);
+    }
+
+    pub(super) fn can_review(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.view.is_some();
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
+    pub(super) fn set_picker_session(&mut self, session: Option<Uuid>, cx: &mut Context<Servers>) {
+        #[cfg(target_os = "macos")]
+        if self.picker_session != session {
+            self.picker_session = session;
+            self.update_picker(cx);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (session, cx);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn update_picker(&self, cx: &mut Context<Servers>) {
+        if let Some(view) = &self.view {
+            let session = serde_json::json!(self.picker_session);
+            let script = format!("window.setWakefoldReview?.({session})");
+            let _ = view.update(cx, |view, _| view.raw().evaluate_script(&script));
+        }
     }
 
     pub(super) fn element(&self, cx: &Context<Servers>) -> Div {

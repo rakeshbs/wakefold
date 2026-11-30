@@ -8,16 +8,20 @@
 </style>
 <body><output role="status"></output>
 <script>
-let active, pending, dashboardState;
+let active, pending, dashboardState, reviewSession;
 const status = document.querySelector('output');
+const installPicker = __PICKER__;
 
-// This function runs inside the opaque frame. Only the declared JSON bytes enter its file API.
-function bootstrap(input) {
+// This function runs inside the opaque frame.
+function bootstrap(input, installPicker) {
   let failed = false;
+  const setReview = installPicker(data => parent.postMessage(data, '*'));
   addEventListener('error', event => { if (event.message) failed = true; });
   addEventListener('load', () => parent.postMessage({type: 'preview-ready', failed}, '*'), {once:true});
   addEventListener('message', event => {
-    if (event.source === parent && event.data?.type === 'dashboard-update') {
+    if (event.source !== parent) return;
+    if (event.data?.type === 'review-mode') setReview(event.data.session);
+    if (event.data?.type === 'dashboard-update') {
       dispatchEvent(new CustomEvent('wakefold-dashboard', {detail:event.data.state}));
     }
   });
@@ -37,7 +41,8 @@ function showDocument([source, input]) {
   policy.httpEquiv = 'Content-Security-Policy';
   policy.content = "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; connect-src https:; img-src data: blob: https:; font-src data: https:; media-src blob: data: https:; object-src 'none'; base-uri 'none'; form-action 'none'";
   const bridge = doc.createElement('script');
-  bridge.textContent = '(' + bootstrap.toString() + ')(' + JSON.stringify(input).replace(/</g, '\\u003c') + ');';
+  bridge.textContent = '(' + bootstrap.toString() + ')(' +
+    JSON.stringify(input).replace(/</g, '\\u003c') + ', ' + installPicker.toString() + ');';
   doc.head.prepend(policy, bridge);
   pending?.remove();
   pending = document.createElement('iframe');
@@ -54,7 +59,17 @@ function updateDashboard(state) {
   active?.contentWindow.postMessage({type:'dashboard-update', state}, '*');
 }
 
+window.setWakefoldReview = session => {
+  reviewSession = session;
+  active?.contentWindow.postMessage({type: 'review-mode', session}, '*');
+};
+
 addEventListener('message', event => {
+  if (reviewSession && active && event.source === active.contentWindow &&
+      event.data?.type === 'review-target' && event.data.session === reviewSession) {
+    window.ipc?.postMessage(JSON.stringify(event.data));
+    return;
+  }
   if (!pending || event.source !== pending.contentWindow || event.data?.type !== 'preview-ready') return;
   if (event.data.failed && active) {
     pending.remove();
@@ -65,6 +80,7 @@ addEventListener('message', event => {
     active.className = '';
     status.textContent = event.data.failed ? 'The page reported a script error.' : '';
     if (dashboardState) updateDashboard(dashboardState);
+    window.setWakefoldReview(reviewSession);
   }
   pending = undefined;
 });

@@ -8,6 +8,7 @@ mod dock;
 mod html;
 mod mcp;
 mod pdf;
+mod review;
 mod transcript;
 pub(crate) mod web_app;
 #[cfg(test)]
@@ -94,6 +95,7 @@ pub(crate) struct Servers {
     dock: Dock,
     dashboard: DashboardState,
     html: html::HtmlSurface,
+    review: Option<review::Review>,
     app_previews: web_app::AppPreviews,
     viewport: Option<gpui::Size<gpui::Pixels>>,
     sidebar_expanded: Option<bool>,
@@ -164,6 +166,7 @@ impl Servers {
             dock: Dock::default(),
             dashboard: DashboardState::default(),
             html: html::HtmlSurface::default(),
+            review: None,
             app_previews,
             viewport: None,
             sidebar_expanded: None,
@@ -230,6 +233,7 @@ impl Servers {
         self.conversation.reset_view();
         self.dock.clear();
         self.dashboard.reset();
+        self.review = None;
         self.active = profile.clone();
         self.ensure_draft(cx);
         self.status = Status::Connecting;
@@ -368,6 +372,7 @@ impl Servers {
                     self.watch(cx);
                 }
                 self.sync_conversation(cx);
+                self.sync_artifact_review(cx);
                 if runs_changed {
                     self.sync_children(cx);
                 }
@@ -582,6 +587,7 @@ impl Servers {
             self.artifacts = Default::default();
             self.dock.clear();
             self.dashboard.reset();
+            self.review = None;
             self.chat = Some(id);
             self.welcomed = None;
             self.run = None;
@@ -1133,6 +1139,7 @@ impl Render for Servers {
             .as_ref()
             .filter(|_| draft_open)
             .and_then(|draft| Some((self.chat?, draft.agent_id, draft.dashboard_id.clone())));
+        let review_session = document.as_ref().and(self.review_session());
         self.html.sync(
             document,
             stream,
@@ -1143,6 +1150,7 @@ impl Render for Servers {
             window,
             cx,
         );
+        self.html.set_picker_session(review_session, cx);
         let title = if chat_visible {
             self.chats
                 .iter()

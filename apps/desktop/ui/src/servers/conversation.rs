@@ -12,6 +12,12 @@ pub(super) struct Draft {
     error: Option<String>,
 }
 
+impl Draft {
+    pub(super) fn send_failed(&self) -> bool {
+        self.error.is_some()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Conversation {
     drafts: BTreeMap<(String, Uuid), Draft>,
@@ -154,7 +160,7 @@ impl Servers {
             .find(|r| r.parent_agent_id.is_none())
             .map(|r| r.run_id)
     }
-    fn pending_request(&self, server: &str, chat: Uuid) -> Option<Uuid> {
+    pub(super) fn pending_request(&self, server: &str, chat: Uuid) -> Option<Uuid> {
         self.profiles
             .pending_requests
             .get(server)?
@@ -270,15 +276,9 @@ impl Servers {
             && self.current_draft().is_some_and(|d| !d.sending)
     }
     pub(super) fn send_prompt(&mut self, cx: &mut Context<Self>) {
-        if !self.can_send() {
+        if !self.can_send() || self.reviewing_submission() {
             return;
         }
-        let Some((url, chat)) = self.draft_key() else {
-            return;
-        };
-        let Some(client) = self.client.clone() else {
-            return;
-        };
         let prompt = self
             .current_draft()
             .expect("selected chat has a draft")
@@ -287,9 +287,14 @@ impl Servers {
             .text()
             .trim()
             .to_string();
-        if prompt.is_empty() {
-            return;
+        self.submit_prompt(prompt, cx);
+    }
+    pub(super) fn submit_prompt(&mut self, prompt: String, cx: &mut Context<Self>) -> Option<Uuid> {
+        if !self.can_send() || prompt.is_empty() {
+            return None;
         }
+        let (url, chat) = self.draft_key()?;
+        let client = self.client.clone()?;
         let request = match self.pending_request(&url, chat) {
             Some(request) => request,
             None => {
@@ -302,7 +307,7 @@ impl Servers {
                 if let Err(e) = self.save_profiles(next) {
                     self.config_error = Some(e.to_string());
                     cx.notify();
-                    return;
+                    return None;
                 }
                 request
             }
@@ -353,6 +358,7 @@ impl Servers {
         })
         .detach();
         cx.notify();
+        Some(request)
     }
     fn decide(&mut self, id: String, approved: bool, cx: &mut Context<Self>) {
         let Some(key) = self.draft_key() else { return };
@@ -1073,16 +1079,17 @@ impl Servers {
         if !status.is_empty() {
             footer = footer.child(label(status, text::SMALL, colors.muted));
         }
+        let can_send = self.can_send() && !self.reviewing_submission();
         let mut send = hit("send")
             .size(px(33.))
             .justify_center()
-            .bg(rgb(if self.can_send() {
+            .bg(rgb(if can_send {
                 colors.accent
             } else {
                 colors.muted
             }))
             .child(Icon::Arrow.draw(17., colors.on_accent));
-        if self.can_send() {
+        if can_send {
             send = send.on_click(cx.listener(|s, _, _, cx| s.send_prompt(cx)));
         }
         Some(

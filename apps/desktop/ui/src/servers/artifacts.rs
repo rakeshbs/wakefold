@@ -383,10 +383,16 @@ impl Servers {
             return label("Loading revision…", text::BODY, colors.muted);
         };
         let pdf = matches!(preview, Some(Preview::Pdf(_)));
+        let panel = Panel::File(id, rev);
         let mut body = column().min_w_0();
         if !pdf {
             let mut actions = row()
                 .gap_1()
+                .when(
+                    matches!(preview, Some(Preview::Html(_, HtmlMode::Page)))
+                        && self.html.can_review(),
+                    |actions| actions.child(self.review_button(panel, cx)),
+                )
                 .child(self.download_button(file, cx))
                 .when(document_extension(&file.filename).is_some(), |r| {
                     r.child(self.open_external_button(file, cx))
@@ -422,7 +428,11 @@ impl Servers {
         match preview {
             Some(Preview::Html(doc, mode)) => {
                 if doc.app.is_some() {
-                    return body.flex_1().min_h_0().child(self.html.element(cx));
+                    return body
+                        .children(self.review_controls(panel, cx))
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.html.element(cx));
                 }
                 let mut tabs = row().gap_1();
                 for (choice, title) in [
@@ -449,7 +459,11 @@ impl Servers {
                 }
                 body = body.child(tabs);
                 if *mode == HtmlMode::Page {
-                    return body.flex_1().min_h_0().child(self.html.element(cx));
+                    return body
+                        .children(self.review_controls(panel, cx))
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.html.element(cx));
                 }
                 let content = if *mode == HtmlMode::Input {
                     doc.input.as_deref().unwrap_or_default()
