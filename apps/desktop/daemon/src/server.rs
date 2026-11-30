@@ -112,7 +112,8 @@ async fn drive(runtime: &Runtime, stop: &CancellationToken) -> Result<(), Daemon
                 runtime.max_concurrent,
                 stop,
                 |run| {
-                    tracing::info!(agent_id = run.agent_id, parent_agent_id = run.parent_agent_id,
+                    tracing::info!(agent_id = %run.agent_id, run_id = %run.run_id,
+                        parent_agent_id = run.parent_agent_id.map(tracing::field::display),
                         chat_id = %run.chat_id, "dispatching ready run");
                     let settings = run.settings.as_deref()?;
                     let profile = runtime.profiles.get(settings)?;
@@ -140,7 +141,8 @@ async fn drive(runtime: &Runtime, stop: &CancellationToken) -> Result<(), Daemon
             Err(error) => return Err(error.into()),
         };
         tracing::warn!(
-            agent_id = run.agent_id,
+            agent_id = %run.agent_id,
+            run_id = %run.run_id,
             chat_id = %run.chat_id,
             run_key = run.run_key.as_str(),
             "run execution failed"

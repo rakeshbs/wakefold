@@ -130,7 +130,7 @@ async fn workspace_permissions_and_limits_survive_reuse() {
     let config: Config = serde_json::from_value(json!({
         "backend": test_backend(), "memory_mib": 96, "call_timeout_seconds": 2,
         "idle_seconds": 1,
-        "read_peers": {restricted.agent_id().to_string(): [peer.agent_id()]},
+        "read_peers": {restricted.agent_id().get().to_string(): [peer.agent_id()]},
     }))
     .unwrap();
     let sandbox = Sandbox::new(config, state.path()).await.unwrap();

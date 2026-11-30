@@ -11,8 +11,8 @@ use super::{
 use crate::context::Compaction;
 use crate::skill::{LOADER, RunSkills};
 use crate::{
-    ArtifactPublication, CancellationToken, JsonValue, Message, ModelTurn, PendingWait, RunEvent,
-    RunJournal, ToolCall, ToolCallId, ToolRecovery, ToolResult, WaitOn,
+    AgentId, ArtifactPublication, CancellationToken, JsonValue, Message, ModelTurn, PendingWait,
+    RunEvent, RunId, RunJournal, ToolCall, ToolCallId, ToolRecovery, ToolResult, WaitOn,
 };
 
 /// A durable model-call boundary containing the compacted transcript and run bookkeeping.
@@ -111,11 +111,11 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                 }
                 (
                     journal.recovery_entries()?,
-                    journal.run_id,
+                    Some(journal.run_id),
                     journal.time_zone()?,
                 )
             }
-            None => (Vec::new(), 0, chrono_tz::UTC),
+            None => (Vec::new(), None, chrono_tz::UTC),
         };
         let mut run = Self {
             journal,
@@ -131,7 +131,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
             return Ok(run);
         }
         for entry in entries {
-            run.apply(entry.event, entry.run_id != run_id)?;
+            run.apply(entry.event, Some(entry.run_id) != run_id)?;
             run.tail = entry.sequence;
         }
         if let RunPhase::ToolPrepared { call, recovery, .. } = &run.phase
@@ -146,7 +146,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
         Ok(run)
     }
 
-    pub fn run_id(&self) -> Option<i64> {
+    pub fn run_id(&self) -> Option<RunId> {
         self.journal.as_ref().map(|journal| journal.run_id)
     }
 
@@ -258,7 +258,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
         &mut self,
         effect: impl FnOnce(
             &crate::journal::JournalTransaction<'_>,
-            i64,
+            AgentId,
             &str,
             u64,
         ) -> Result<JsonValue, crate::JournalError>,

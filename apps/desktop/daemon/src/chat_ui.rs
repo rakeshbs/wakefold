@@ -5,7 +5,7 @@ use schemars::schema_for;
 use serde_json::{Value, json};
 use std::{collections::HashMap, num::NonZeroUsize};
 use wakefold::{
-    ChatId, JournalError, RunEvent, Tool, ToolCallId, ToolContext, ToolError, ToolOutput,
+    ChatId, JournalError, RunEvent, RunId, Tool, ToolCallId, ToolContext, ToolError, ToolOutput,
     ToolRecovery, ToolSpec, WaitOn, WorkspaceStore,
 };
 use wakefold_chat_ui::{Block, Choice, Comparison};
@@ -150,7 +150,7 @@ impl RunBlocks {
 #[derive(Default)]
 pub(crate) struct Cache {
     chat: Option<ChatId>,
-    runs: HashMap<i64, RunBlocks>,
+    runs: HashMap<RunId, RunBlocks>,
 }
 
 impl Cache {
@@ -164,7 +164,7 @@ impl Cache {
             self.runs.clear();
             self.chat = Some(chat);
         }
-        let Some(id) = run["run_id"].as_i64() else {
+        let Some(id) = run["run_id"].as_i64().map(RunId::from) else {
             return Ok(&[]);
         };
         if run["reply_deleted"] == true {

@@ -197,7 +197,7 @@ pub(crate) fn valid_key(key: &str) -> bool {
 pub(crate) fn open_agent(workspace: &RunWorkspace) -> io::Result<Dir> {
     Dir::open_ambient_dir(workspace.chat_root(), cap_std::ambient_authority())?
         .open_dir_nofollow("agents")?
-        .open_dir_nofollow(workspace.agent_id().to_string())
+        .open_dir_nofollow(workspace.agent_id().get().to_string())
 }
 
 fn split_path(path: &str) -> Result<Vec<&str>, DaemonError> {

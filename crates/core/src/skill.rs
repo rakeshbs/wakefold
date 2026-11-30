@@ -6,7 +6,7 @@ use std::fmt::{self, Write};
 use serde_json::json;
 
 use crate::{
-    JsonValue, ModelToolSpec, RunError, RunEvent, RunOptions, Tool, ToolCall, ToolContext,
+    AgentId, JsonValue, ModelToolSpec, RunError, RunEvent, RunOptions, Tool, ToolCall, ToolContext,
     ToolError, ToolOutput, ToolRecovery, ToolResult, ToolSpec, WaitOn,
 };
 
@@ -69,14 +69,14 @@ pub(crate) enum ToolExecution {
     SpawnAgent(String),
     /// Check for a matching message without waiting.
     CheckMailbox {
-        from_agent_id: Option<i64>,
+        from_agent_id: Option<AgentId>,
         completion_only: bool,
     },
     Completed(Vec<RunEvent>),
     PublishArtifact(crate::ArtifactPublication),
     Waiting(WaitOn),
     SendMessage {
-        to_agent_id: i64,
+        to_agent_id: AgentId,
         payload: JsonValue,
     },
 }

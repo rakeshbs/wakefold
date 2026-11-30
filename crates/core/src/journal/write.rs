@@ -7,7 +7,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use super::{JournalError, RunEvent};
 use crate::skill::DISPATCHER;
 use crate::wait::record_transition;
-use crate::{TokenUsage, ToolCallId};
+use crate::{AgentId, RunId, TokenUsage, ToolCallId};
 
 pub(crate) struct JournalTransaction<'a> {
     transaction: Transaction<'a>,
@@ -28,11 +28,11 @@ impl<'a> JournalTransaction<'a> {
 
     pub(crate) fn append(
         &self,
-        run_id: i64,
+        run_id: RunId,
         expected_last_sequence: u64,
         events: &[RunEvent],
     ) -> Result<u64, JournalError> {
-        let (agent_id, terminal): (i64, bool) = self.transaction.query_row(
+        let (agent_id, terminal): (AgentId, bool) = self.transaction.query_row(
             "SELECT agent_id, status IN ('completed','failed') FROM agent_runs WHERE run_id=?1",
             [run_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -59,7 +59,7 @@ impl<'a> JournalTransaction<'a> {
             if tracing::enabled!(target: "wakefold::journal", tracing::Level::INFO) {
                 self.traces
                     .borrow_mut()
-                    .push(EventTrace::new(agent_id, sequence, event));
+                    .push(EventTrace::new(agent_id, run_id, sequence, event));
             }
             record_transition(self, run_id, agent_id, sequence, event)?;
             insert.execute(params![
@@ -82,7 +82,8 @@ impl<'a> JournalTransaction<'a> {
 }
 
 struct EventTrace {
-    agent_id: i64,
+    agent_id: AgentId,
+    run_id: RunId,
     sequence: u64,
     kind: &'static str,
     details: TraceDetails,
@@ -98,12 +99,12 @@ struct TraceDetails {
     message_id: Option<String>,
     artifact_id: Option<i64>,
     artifact_revision: Option<u64>,
-    to_agent_id: Option<i64>,
+    to_agent_id: Option<AgentId>,
     usage: Option<TokenUsage>,
 }
 
 impl EventTrace {
-    fn new(agent_id: i64, sequence: u64, event: &RunEvent) -> Self {
+    fn new(agent_id: AgentId, run_id: RunId, sequence: u64, event: &RunEvent) -> Self {
         let mut details = TraceDetails::default();
         let kind = match event {
             RunEvent::StartupContext { .. } => "startup_context",
@@ -164,6 +165,7 @@ impl EventTrace {
         };
         Self {
             agent_id,
+            run_id,
             sequence,
             kind,
             details,
@@ -174,7 +176,8 @@ impl EventTrace {
         let details = self.details;
         tracing::info!(
             target: "wakefold::journal",
-            agent_id = self.agent_id,
+            agent_id = %self.agent_id,
+            run_id = %self.run_id,
             sequence = self.sequence,
             event = self.kind,
             call_id = details.call_id.as_ref().map(ToolCallId::as_str),
@@ -185,7 +188,7 @@ impl EventTrace {
             message_id = details.message_id.as_deref(),
             artifact_id = details.artifact_id,
             artifact_revision = details.artifact_revision,
-            to_agent_id = details.to_agent_id,
+            to_agent_id = details.to_agent_id.map(tracing::field::display),
             input_tokens = details.usage.map(|usage| usage.input_tokens),
             output_tokens = details.usage.map(|usage| usage.output_tokens),
             "journal event committed"

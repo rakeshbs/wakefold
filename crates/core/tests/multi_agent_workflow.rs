@@ -6,8 +6,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::json;
 use wakefold::{
-    CancellationToken, JsonValue, Message, ModelRequest, ModelResponse, ModelTurn, Provider,
-    ProviderError, RunError, RunEvent, RunOptions, RunOutcome, ScheduledRunConfig, Skill,
+    AgentId, CancellationToken, JsonValue, Message, ModelRequest, ModelResponse, ModelTurn,
+    Provider, ProviderError, RunError, RunEvent, RunOptions, RunOutcome, ScheduledRunConfig, Skill,
     SpawnAgent, TokenUsage, Tool, ToolCall, ToolError, ToolGrant, ToolSpec, WaitForMessage, WaitOn,
     WakeEvent, WorkspaceStore,
 };
@@ -247,9 +247,9 @@ async fn drive_scheduler(state: &Path, stop: StopAt) {
     let worker_skills = [Skill::new("order", "Handle an order", &order_tools)];
     let store = WorkspaceStore::open(state).unwrap();
     let tree = store.chat_runs(CHAT).unwrap();
-    let worker = |agent_id| {
+    let worker = |agent_id: AgentId| {
         tree.iter()
-            .find(|r| r["agent_id"] == agent_id && r["parent_agent_id"].is_number())
+            .find(|r| r["agent_id"] == agent_id.get() && r["parent_agent_id"].is_number())
             .and_then(|r| r["task"].as_str())
     };
     let cancellation = CancellationToken::new();

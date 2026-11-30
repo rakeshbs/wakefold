@@ -14,8 +14,8 @@ use serde_json::json;
 use thiserror::Error;
 
 use crate::{
-    ChatId, JsonValue, RunWorkspace, Tool, ToolContext, ToolError, ToolOutput, ToolRecovery,
-    ToolSpec, WorkspaceStore,
+    AgentId, ChatId, JsonValue, RunId, RunWorkspace, Tool, ToolContext, ToolError, ToolOutput,
+    ToolRecovery, ToolSpec, WorkspaceStore,
 };
 
 const FILE_DIRECTORY: &str = "artifact-files";
@@ -37,14 +37,14 @@ pub struct ArtifactRevision {
     /// The length in bytes of the published copy.
     pub size_bytes: u64,
     /// The agent that published this revision.
-    pub agent_id: i64,
+    pub agent_id: AgentId,
 }
 
 /// An immutable revision and the specific run that published it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PublishedArtifactRevision {
     /// The publishing run, including its identity within a multi-turn chat.
-    pub run_id: i64,
+    pub run_id: RunId,
     /// The metadata of the file at publication time.
     #[serde(flatten)]
     pub artifact: ArtifactRevision,
@@ -153,7 +153,11 @@ pub(crate) fn directory(state: &Path) -> PathBuf {
     state.join(FILE_DIRECTORY)
 }
 
-fn copy_path(directory: &Path, agent_id: i64, call_key: &str) -> Result<PathBuf, ArtifactError> {
+fn copy_path(
+    directory: &Path,
+    agent_id: AgentId,
+    call_key: &str,
+) -> Result<PathBuf, ArtifactError> {
     if call_key.is_empty()
         || !call_key
             .bytes()
@@ -161,14 +165,14 @@ fn copy_path(directory: &Path, agent_id: i64, call_key: &str) -> Result<PathBuf,
     {
         return Err(ArtifactError::InvalidCallKey);
     }
-    Ok(directory.join(format!("{agent_id}-{call_key}")))
+    Ok(directory.join(format!("{}-{call_key}", agent_id.get())))
 }
 
 impl ArtifactPublication {
     pub(crate) fn validate_target(
         &self,
         connection: &Connection,
-        agent_id: i64,
+        agent_id: AgentId,
     ) -> Result<(), ArtifactError> {
         if let Some(artifact_id) = self.artifact_id {
             let exists: bool = connection.query_row(
@@ -256,7 +260,7 @@ impl ArtifactPublication {
             }
         }
         let size_bytes = fs::metadata(&destination)?.len();
-        tracing::info!(target: "wakefold::artifact", agent_id, "artifact copy saved");
+        tracing::info!(target: "wakefold::artifact", %agent_id, "artifact copy saved");
         Ok(SavedArtifact {
             publication: self,
             filename,
@@ -292,8 +296,8 @@ impl SavedArtifact {
     pub(crate) fn record(
         self,
         connection: &Connection,
-        agent_id: i64,
-        run_id: i64,
+        agent_id: AgentId,
+        run_id: RunId,
     ) -> Result<ArtifactRevision, ArtifactError> {
         let Self {
             publication,

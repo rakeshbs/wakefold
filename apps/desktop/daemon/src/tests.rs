@@ -397,7 +397,7 @@ async fn approvals(client: &Client, address: SocketAddr) -> Vec<Value> {
 
 fn saved_replay(state: &Path, agent_id: i64) -> Vec<Value> {
     let mut output = Vec::new();
-    replay::write(state, agent_id, &mut output).unwrap();
+    replay::write(state, agent_id.into(), &mut output).unwrap();
     String::from_utf8(output)
         .unwrap()
         .lines()
@@ -429,7 +429,11 @@ async fn http_workflow_survives_daemon_restart() {
         assert_eq!(response.status(), StatusCode::ACCEPTED);
         let started: Value = response.json().await.unwrap();
         let id = started["agent_id"].as_i64().unwrap();
-        let (mut socket, _) = connect_async(format!("ws://{address}/runs/{id}/events")).await.unwrap();
+        let run_id = started["run_id"].as_i64().unwrap();
+        let chats: Vec<Value> = client.get(format!("http://{address}/chats?before={id}"))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert!(chats.is_empty(), "the chat cursor excludes its own row");
+        let (mut socket, _) = connect_async(format!("ws://{address}/runs/{run_id}/events")).await.unwrap();
         let mut after = 0;
         loop {
             let event = next_event(&mut socket).await;
@@ -470,7 +474,7 @@ async fn http_workflow_survives_daemon_restart() {
         assert_eq!(retry.status(), StatusCode::ACCEPTED);
         assert_eq!(retry.json::<Value>().await.unwrap(), started);
 
-        let (mut socket, _) = connect_async(format!("ws://{address}/runs/{id}/events?after={after}")).await.unwrap();
+        let (mut socket, _) = connect_async(format!("ws://{address}/runs/{run_id}/events?after={after}")).await.unwrap();
         let decision = client.post(format!("http://{address}/approvals/{wait}"))
             .json(&json!({"approved": true})).send().await.unwrap();
         assert_eq!(decision.status(), StatusCode::NO_CONTENT);
@@ -504,13 +508,15 @@ async fn http_workflow_survives_daemon_restart() {
         for frame in &events {
             assert!(logs.iter().any(|log| {
                 let fields = &log["fields"];
-                fields["agent_id"] == frame["agent_id"] && fields["sequence"] == frame["sequence"]
+                fields["agent_id"] == format!("agent-{}", frame["agent_id"])
+                    && fields["run_id"] == format!("run-{}", frame["run_id"])
+                    && fields["sequence"] == frame["sequence"]
                     && fields["event"] == frame["event"]["kind"]
             }), "missing committed trace for agent {} sequence {}", frame["agent_id"], frame["sequence"]);
         }
-        assert!(logs.iter().any(|log| log["fields"]["agent_id"] == review_id
-            && log["fields"]["parent_agent_id"] == id));
-        assert!(logs.iter().any(|log| log["fields"]["agent_id"] == review_id
+        assert!(logs.iter().any(|log| log["fields"]["agent_id"] == format!("agent-{review_id}")
+            && log["fields"]["parent_agent_id"] == format!("agent-{id}")));
+        assert!(logs.iter().any(|log| log["fields"]["agent_id"] == format!("agent-{review_id}")
             && log["fields"]["wait_id"] == wait && log["fields"]["approved"] == true));
         assert!(!log.contains(PROMPT));
         let repeated = client.post(format!("http://{address}/approvals/{wait}"))

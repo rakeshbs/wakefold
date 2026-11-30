@@ -7,18 +7,18 @@ use std::{
 
 use cap_fs_ext::DirExt as _;
 use cap_std::fs::Dir;
-use wakefold::{ChatId, RunWorkspace};
+use wakefold::{AgentId, ChatId, RunWorkspace};
 
 use crate::files;
 
 pub(crate) const ROOT: &str = ".wakefold";
-pub(crate) fn relative(id: i64) -> PathBuf {
-    Path::new(ROOT).join(id.to_string())
+pub(crate) fn relative(id: AgentId) -> PathBuf {
+    Path::new(ROOT).join(id.get().to_string())
 }
 
 pub(crate) fn open(workspace: &RunWorkspace) -> io::Result<Dir> {
     let chat = Dir::open_ambient_dir(workspace.chat_root(), cap_std::ambient_authority())?;
-    agent_dir(&chat, &workspace.agent_id().to_string())
+    agent_dir(&chat, &workspace.agent_id().get().to_string())
 }
 
 fn agent_dir(chat: &Dir, id: &str) -> io::Result<Dir> {
@@ -113,7 +113,7 @@ mod tests {
         fs::write(agent.join("input.json"), "[]")?;
         migrate(state.path())?;
         let saved = chat
-            .join(relative(5))
+            .join(relative(5.into()))
             .join(".wakefold-file-operations/saved");
         assert_eq!(fs::read(&saved)?, b"checkpoint");
         assert_eq!(fs::read(agent.join("input.json"))?, b"[]");

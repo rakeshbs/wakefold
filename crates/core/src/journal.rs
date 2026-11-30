@@ -13,8 +13,9 @@ use thiserror::Error;
 use crate::artifact::SavedArtifact;
 use crate::mailbox;
 use crate::{
-    ArtifactPublication, ArtifactRevision, JsonValue, ModelTurn, PendingWait, RunCheckpoint,
-    RunError, RunWorkspace, ToolCall, ToolCallId, ToolRecovery, ToolResult, WorkspaceStore,
+    AgentId, ArtifactPublication, ArtifactRevision, JsonValue, ModelTurn, PendingWait,
+    RunCheckpoint, RunError, RunId, RunWorkspace, ToolCall, ToolCallId, ToolRecovery, ToolResult,
+    WorkspaceStore,
 };
 
 mod write;
@@ -60,7 +61,7 @@ pub enum RunEvent {
         /// Stable ID from the sending tool call.
         message_id: String,
         /// Recipient's stable agent ID in this chat.
-        to_agent_id: i64,
+        to_agent_id: AgentId,
         /// Message queued for the recipient.
         payload: JsonValue,
     },
@@ -89,7 +90,7 @@ pub enum RunEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JournalEntry {
     /// Run responsible for this event.
-    pub run_id: i64,
+    pub run_id: RunId,
     /// Position in the agent’s journal assigned when the transaction committed.
     pub sequence: u64,
     /// The recorded transition.
@@ -119,25 +120,25 @@ pub enum JournalError {
         actual: u64,
     },
     /// A completed or failed run cannot accept further events.
-    #[error("run {run_id} has ended")]
+    #[error("{run_id} has ended")]
     RunEnded {
         /// ID of the completed or failed request.
-        run_id: i64,
+        run_id: RunId,
     },
     /// A live driver already owns this run.
-    #[error("run {agent_id} is already active")]
+    #[error("{agent_id} already has an active run")]
     AlreadyRunning {
         /// The stable agent ID of the active run.
-        agent_id: i64,
+        agent_id: AgentId,
     },
     /// A wait transition conflicts with the durable wait for the run.
     #[error("journal wait transition is invalid: {0}")]
     InvalidWait(&'static str),
     /// The message recipient does not exist in the sender's chat.
-    #[error("agent {agent_id} is unavailable in the sender's chat")]
+    #[error("{agent_id} is unavailable in the sender's chat")]
     InvalidMailboxRecipient {
         /// The requested recipient.
-        agent_id: i64,
+        agent_id: AgentId,
     },
     /// The operating system could not open or lock the run's lock file.
     #[error("run lock: {0}")]
@@ -154,7 +155,7 @@ pub enum JournalError {
 #[derive(Debug)]
 pub struct RunJournal<'a> {
     connection: &'a mut Connection,
-    pub(crate) run_id: i64,
+    pub(crate) run_id: RunId,
     pub(crate) workspace: RunWorkspace,
     lock_path: PathBuf,
     pub(crate) artifact_directory: PathBuf,
@@ -164,7 +165,7 @@ pub struct RunJournal<'a> {
 impl<'a> RunJournal<'a> {
     pub(crate) fn new(
         connection: &'a mut Connection,
-        run_id: i64,
+        run_id: RunId,
         workspace: RunWorkspace,
         lock_path: PathBuf,
         artifact_directory: PathBuf,
@@ -311,7 +312,7 @@ impl<'a> RunJournal<'a> {
         &mut self,
         expected: u64,
         call_id: ToolCallId,
-        effect: impl FnOnce(&JournalTransaction<'_>, i64) -> Result<JsonValue, JournalError>,
+        effect: impl FnOnce(&JournalTransaction<'_>, AgentId) -> Result<JsonValue, JournalError>,
     ) -> Result<(u64, RunEvent), JournalError> {
         let tx = JournalTransaction::begin(self.connection)?;
         let id = self.workspace.agent_id();
@@ -392,7 +393,7 @@ impl WorkspaceStore {
         after: u64,
         limit: NonZeroUsize,
     ) -> Result<Option<Vec<JournalEntry>>, JournalError> {
-        let agent: Option<i64> = self
+        let agent: Option<AgentId> = self
             .connection
             .query_row(
                 "SELECT agent_id FROM agent_sessions WHERE chat_id=?1 AND is_chat_root=1",
@@ -414,7 +415,7 @@ impl WorkspaceStore {
     /// Returns a journal error if the page cannot be read or decoded.
     pub fn run_event_page(
         &self,
-        run_id: i64,
+        run_id: RunId,
         after: u64,
         limit: NonZeroUsize,
     ) -> Result<Option<RunEventPage>, JournalError> {
@@ -457,7 +458,7 @@ impl JournalReplay {
     /// Returns a journal error if the events cannot be read or decoded.
     pub fn run_event_page(
         &self,
-        run_id: i64,
+        run_id: RunId,
         after: u64,
         limit: NonZeroUsize,
     ) -> Result<Option<RunEventPage>, JournalError> {
@@ -467,7 +468,7 @@ impl JournalReplay {
     /// Follow an agent's journal across all its requests in this snapshot.
     pub fn agent_events(
         &self,
-        agent: i64,
+        agent: AgentId,
         after: u64,
         limit: NonZeroUsize,
     ) -> Result<Vec<JournalEntry>, JournalError> {
@@ -475,7 +476,7 @@ impl JournalReplay {
     }
 
     /// List children in creation order in this replay snapshot.
-    pub fn child_ids(&self, parent: i64) -> Result<Vec<i64>, JournalError> {
+    pub fn child_ids(&self, parent: AgentId) -> Result<Vec<AgentId>, JournalError> {
         let mut stmt = self.connection.prepare(
             "SELECT agent_id FROM agent_sessions WHERE parent_agent_id=?1 ORDER BY agent_id",
         )?;
@@ -487,7 +488,7 @@ impl JournalReplay {
 
 fn read_run_page(
     connection: &Connection,
-    run_id: i64,
+    run_id: RunId,
     after: u64,
     limit: NonZeroUsize,
 ) -> Result<Option<RunEventPage>, JournalError> {
@@ -509,7 +510,7 @@ fn read_run_page(
 
 pub(crate) fn tail(
     connection: &Connection,
-    agent_id: i64,
+    agent_id: AgentId,
 ) -> Result<Option<(u64, bool)>, JournalError> {
     Ok(connection
         .query_row(
@@ -521,7 +522,7 @@ pub(crate) fn tail(
         .optional()?)
 }
 
-fn run_tail(connection: &Connection, run: i64) -> Result<Option<(u64, bool)>, JournalError> {
+fn run_tail(connection: &Connection, run: RunId) -> Result<Option<(u64, bool)>, JournalError> {
     Ok(connection
         .query_row(
             "SELECT sequence, json_extract(event_json, '$.kind') IN ('run_finished','run_failed')
@@ -534,7 +535,7 @@ fn run_tail(connection: &Connection, run: i64) -> Result<Option<(u64, bool)>, Jo
 
 pub(crate) fn run_prompt(
     connection: &Connection,
-    run: i64,
+    run: RunId,
 ) -> Result<Option<String>, JournalError> {
     let raw: Option<String> = connection
         .query_row(
@@ -551,7 +552,7 @@ pub(crate) fn run_prompt(
 
 fn read_entry_page(
     connection: &Connection,
-    run_id: i64,
+    run_id: RunId,
     sequence: u64,
     limit: i64,
 ) -> Result<Vec<JournalEntry>, JournalError> {
@@ -567,7 +568,7 @@ fn read_entry_page(
 
 fn read_agent_entries(
     connection: &Connection,
-    agent: i64,
+    agent: AgentId,
     after: u64,
     limit: NonZeroUsize,
 ) -> Result<Vec<JournalEntry>, JournalError> {

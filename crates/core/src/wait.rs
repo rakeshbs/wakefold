@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{JsonValue, Tool, ToolContext, ToolError, ToolOutput, ToolRecovery, ToolSpec};
+use crate::{AgentId, JsonValue, Tool, ToolContext, ToolError, ToolOutput, ToolRecovery, ToolSpec};
 
 mod store;
 pub(crate) use store::record_transition;
@@ -25,10 +25,10 @@ pub enum WaitOn {
     /// Receive the oldest matching message from this run's durable mailbox.
     MailboxMessage {
         /// Restrict the wait to this sender. With no filter, accept any sender.
-        from_agent_id: Option<i64>,
+        from_agent_id: Option<AgentId>,
     },
     /// Wait for a runtime-authored child outcome.
-    ChildOutcome { from_agent_id: Option<i64> },
+    ChildOutcome { from_agent_id: Option<AgentId> },
     /// Resume with an external event delivered by the host.
     Webhook,
     /// Resume with a human decision delivered by the host.

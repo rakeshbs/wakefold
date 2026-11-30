@@ -242,6 +242,10 @@ impl Servers {
         }
     }
     pub(super) fn busy(&self) -> bool {
+        self.active_root().is_some()
+    }
+
+    fn active_root(&self) -> Option<&Run> {
         let root = self
             .chats
             .iter()
@@ -256,7 +260,7 @@ impl Servers {
             });
         self.runs
             .iter()
-            .any(|r| Some(r.agent_id) == root && !r.finished())
+            .rfind(|r| Some(r.agent_id) == root && !r.finished())
     }
     pub(super) fn can_send(&self) -> bool {
         self.form.is_none()
@@ -485,12 +489,17 @@ impl Servers {
         }
     }
 
-    fn approval_card(&self, approval: &Approval, cx: &mut Context<Self>) -> Option<Div> {
+    fn approval_card(&self, approval: &Approval, run: &Run, cx: &mut Context<Self>) -> Option<Div> {
         let colors = crate::theme::palette(cx);
         let id = approval.wait["id"].as_str()?;
         let tool = &approval.wait["on"]["ToolApproval"];
         let name = tool["tool_name"].as_str()?;
         let args = serde_json::to_string_pretty(tool.get("arguments")?).ok()?;
+        let requester = if run.parent_agent_id.is_some() {
+            self.child_name(run)
+        } else {
+            "Nori".into()
+        };
         let pending = self
             .conversation
             .decisions
@@ -508,7 +517,7 @@ impl Servers {
                     .child(Icon::Gate.draw(16., colors.warning))
                     .child(heading(
                         colors,
-                        format!("Agent {} requests approval", approval.agent_id),
+                        format!("{requester} requests approval"),
                         text::BODY,
                     )),
             )
@@ -704,10 +713,10 @@ impl Servers {
             ));
         }
         for a in &self.approvals {
-            if std::iter::once(root)
+            if let Some(requester) = std::iter::once(root)
                 .chain(children.iter().copied())
-                .any(|r| r.status == "waiting" && r.agent_id == a.agent_id)
-                && let Some(card) = self.approval_card(a, cx)
+                .find(|r| r.status == "waiting" && r.agent_id == a.agent_id)
+                && let Some(card) = self.approval_card(a, requester, cx)
                 && let Some(key) = approval_key(a)
             {
                 let first = self.conversation.arriving(key.clone());
@@ -1035,8 +1044,15 @@ impl Servers {
         let colors = crate::theme::palette(cx);
         let status = if draft.sending {
             "Sending…"
-        } else if self.busy() {
-            "Run in progress"
+        } else if let Some(run) = self.active_root() {
+            match self.phase(run) {
+                activity::Phase::Choice => "Nori is waiting for your choice",
+                activity::Phase::Approval => "Nori is waiting for your approval",
+                activity::Phase::WaitingForMessage => "Nori is waiting for a message",
+                activity::Phase::Waiting => "Nori is waiting",
+                activity::Phase::Queued => "Nori is queued",
+                _ => "Nori is working",
+            }
         } else if !self.conversation.loaded {
             "Loading chat…"
         } else if self

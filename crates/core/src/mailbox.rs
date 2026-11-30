@@ -8,8 +8,8 @@ use thiserror::Error;
 
 use crate::journal::JournalTransaction;
 use crate::{
-    JournalEntry, JournalError, JsonValue, PendingWait, RunEvent, Tool, ToolContext, ToolError,
-    ToolOutput, ToolRecovery, ToolSpec, WaitOn, WorkspaceStore,
+    AgentId, JournalEntry, JournalError, JsonValue, PendingWait, RunEvent, RunId, Tool,
+    ToolContext, ToolError, ToolOutput, ToolRecovery, ToolSpec, WaitOn, WorkspaceStore,
 };
 
 /// A failure to post a client message to a run's mailbox.
@@ -52,11 +52,11 @@ impl WorkspaceStore {
     /// and attempts to reuse a key with a different payload are rejected.
     pub fn post_client_message(
         &mut self,
-        agent_id: i64,
+        agent_id: AgentId,
         message_key: &str,
         payload: &JsonValue,
     ) -> Result<String, ClientMessageError> {
-        let run: Option<i64> = self
+        let run: Option<RunId> = self
             .connection
             .query_row(
                 "SELECT run_id FROM agent_runs WHERE agent_id=?1 ORDER BY run_id DESC LIMIT 1",
@@ -74,7 +74,7 @@ impl WorkspaceStore {
     /// Send a host message to a particular run, including retries after it finishes.
     pub fn post_run_message(
         &mut self,
-        run_id: i64,
+        run_id: RunId,
         message_key: &str,
         payload: &JsonValue,
     ) -> Result<String, ClientMessageError> {
@@ -99,7 +99,7 @@ impl WorkspaceStore {
                 Err(ClientMessageError::KeyConflict)
             };
         }
-        let saved: Option<(i64, String)> = tx
+        let saved: Option<(AgentId, String)> = tx
             .sql()
             .query_row(
                 "SELECT agent_id,status FROM agent_runs WHERE run_id=?1",
@@ -142,7 +142,7 @@ pub struct SendMessage;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SendArguments {
-    to_agent_id: i64,
+    to_agent_id: AgentId,
     payload: JsonValue,
 }
 
@@ -176,7 +176,7 @@ impl Tool for SendMessage {
             payload,
         } = SendArguments::deserialize(arguments)
             .map_err(|error| ToolError::with_source("invalid mailbox send arguments", error))?;
-        if to_agent_id <= 0 {
+        if to_agent_id.get() <= 0 {
             return Err(ToolError::new("to_agent_id must be a positive integer"));
         }
         Ok(ToolOutput::SendMessage {
@@ -198,7 +198,7 @@ struct ReceiveArguments {
     wait: Option<bool>,
     #[serde(default)]
     completion_only: bool,
-    from_agent_id: Option<i64>,
+    from_agent_id: Option<AgentId>,
 }
 
 #[async_trait]
@@ -233,7 +233,7 @@ impl Tool for WaitForMessage {
             completion_only,
         } = ReceiveArguments::deserialize(arguments)
             .map_err(|error| ToolError::with_source("invalid mailbox receive arguments", error))?;
-        if from_agent_id.is_some_and(|id| id <= 0) {
+        if from_agent_id.is_some_and(|id| id.get() <= 0) {
             return Err(ToolError::new("from_agent_id must be a positive integer"));
         }
         if wait == Some(false) {
@@ -252,14 +252,14 @@ impl Tool for WaitForMessage {
 
 pub(crate) enum MessageKind {
     Message,
-    ChildOutcome(i64),
+    ChildOutcome(RunId),
 }
 
 pub(crate) fn record_sent_message(
     tx: &JournalTransaction<'_>,
     message_id: &str,
-    from_agent_id: i64,
-    to_agent_id: i64,
+    from_agent_id: AgentId,
+    to_agent_id: AgentId,
     kind: MessageKind,
     payload: &JsonValue,
 ) -> Result<(), JournalError> {
@@ -289,7 +289,7 @@ pub(crate) fn record_sent_message(
 
 pub(crate) fn deliver_waiting_message(
     tx: &JournalTransaction<'_>,
-    to_agent_id: i64,
+    to_agent_id: AgentId,
 ) -> Result<Option<JournalEntry>, JournalError> {
     let pending = tx
         .sql()
@@ -303,7 +303,7 @@ pub(crate) fn deliver_waiting_message(
                 Ok((
                     row.get::<_, u64>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
+                    row.get::<_, RunId>(2)?,
                 ))
             },
         )
@@ -336,8 +336,8 @@ pub(crate) fn deliver_waiting_message(
 
 pub(crate) fn take_message(
     tx: &JournalTransaction<'_>,
-    run_id: i64,
-    from_agent_id: Option<i64>,
+    run_id: RunId,
+    from_agent_id: Option<AgentId>,
     completion_only: bool,
     sequence: u64,
 ) -> Result<Option<JsonValue>, JournalError> {
@@ -353,7 +353,7 @@ pub(crate) fn take_message(
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
-                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<AgentId>>(1)?,
                     row.get::<_, String>(2)?,
                 ))
             },
@@ -374,13 +374,17 @@ pub(crate) fn take_message(
 
 impl WorkspaceStore {
     /// Read a page of mailbox history without consuming messages.
-    pub fn mailbox_messages(&self, agent: i64, after: i64) -> Result<Vec<JsonValue>, JournalError> {
+    pub fn mailbox_messages(
+        &self,
+        agent: AgentId,
+        after: i64,
+    ) -> Result<Vec<JsonValue>, JournalError> {
         self.read_mailbox(agent, None, after)
     }
 
     /// Read messages addressed to this run, along with messages shared by the agent.
-    pub fn run_mailbox(&self, run_id: i64, after: i64) -> Result<Vec<JsonValue>, JournalError> {
-        let agent: Option<i64> = self
+    pub fn run_mailbox(&self, run_id: RunId, after: i64) -> Result<Vec<JsonValue>, JournalError> {
+        let agent: Option<AgentId> = self
             .connection
             .query_row(
                 "SELECT agent_id FROM agent_runs WHERE run_id=?1",
@@ -396,8 +400,8 @@ impl WorkspaceStore {
 
     fn read_mailbox(
         &self,
-        agent: i64,
-        run: Option<i64>,
+        agent: AgentId,
+        run: Option<RunId>,
         after: i64,
     ) -> Result<Vec<JsonValue>, JournalError> {
         let mut query = self.connection.prepare(
@@ -412,10 +416,10 @@ impl WorkspaceStore {
             messages.push(json!({
                 "arrival_order": row.get::<_, i64>(0)?,
                 "message_id": row.get::<_, String>(1)?,
-                "from_agent_id": row.get::<_, Option<i64>>(2)?,
+                "from_agent_id": row.get::<_, Option<AgentId>>(2)?,
                 "payload": serde_json::from_str::<JsonValue>(&row.get::<_, String>(3)?)?,
                 "message_kind": row.get::<_, String>(5)?,
-                "to_run_id": row.get::<_, Option<i64>>(6)?,
+                "to_run_id": row.get::<_, Option<RunId>>(6)?,
                 "consumed_sequence": row.get::<_, Option<i64>>(4)?,
                 "received_event_sequence": row.get::<_, Option<i64>>(4)?,
             }));

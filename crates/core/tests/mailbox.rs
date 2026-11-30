@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use futures_executor::block_on;
 use serde_json::json;
 use wakefold::{
-    CancellationToken, ClientMessageError, JournalError, JsonValue, Message, ModelRequest,
+    AgentId, CancellationToken, ClientMessageError, JournalError, JsonValue, Message, ModelRequest,
     ModelResponse, Provider, ProviderError, RunError, RunEvent, RunOptions, RunOutcome,
     ScheduledRunConfig, SendMessage, Skill, Tool, ToolCall, WaitForMessage, WaitOn, WakeEvent,
     WorkspaceStore,
@@ -26,8 +26,8 @@ fn mailbox_skills() -> [Skill<'static>; 1] {
 fn retrying_an_accepted_client_message_after_the_run_ends_returns_the_saved_id() {
     let state = tempfile::tempdir().unwrap();
     let mut store = WorkspaceStore::open(state.path()).unwrap();
-    let id = store
-        .queue_root(
+    let (agent_id, run_id) = store
+        .queue_chat_turn(
             CHAT,
             "receiver",
             PROMPT,
@@ -39,7 +39,9 @@ fn retrying_an_accepted_client_message_after_the_run_ends_returns_the_saved_id()
         )
         .unwrap();
     let payload = json!({"price_cents": 350});
-    let posted = store.post_client_message(id, "client-1", &payload).unwrap();
+    let posted = store
+        .post_client_message(agent_id, "client-1", &payload)
+        .unwrap();
     assert!(
         store
             .open_journal(CHAT, "receiver")
@@ -48,19 +50,21 @@ fn retrying_an_accepted_client_message_after_the_run_ends_returns_the_saved_id()
             .unwrap()
     );
     assert_eq!(
-        store.post_client_message(id, "client-1", &payload).unwrap(),
+        store
+            .post_client_message(agent_id, "client-1", &payload)
+            .unwrap(),
         posted
     );
     assert!(matches!(
-        store.post_client_message(id, "client-1", &json!(0)),
+        store.post_client_message(agent_id, "client-1", &json!(0)),
         Err(ClientMessageError::KeyConflict)
     ));
     assert!(matches!(
-        store.post_client_message(id, "client-2", &payload),
+        store.post_client_message(agent_id, "client-2", &payload),
         Err(ClientMessageError::RunEnded)
     ));
     assert!(matches!(
-        store.post_client_message(id + 1, "client-2", &payload),
+        store.post_run_message((run_id.get() + 1).into(), "client-2", &payload),
         Err(ClientMessageError::UnknownRun)
     ));
 }
@@ -79,7 +83,7 @@ fn load_mailbox() -> ModelResponse {
 }
 
 struct Sender {
-    recipient: i64,
+    recipient: AgentId,
     exit_after_send: bool,
 }
 
@@ -98,7 +102,7 @@ impl Provider for Sender {
             ),
             Message::Tool(result) => {
                 assert_eq!(result.call_id, "send".into());
-                assert_eq!(result.value["to_agent_id"], self.recipient);
+                assert_eq!(result.value["to_agent_id"], self.recipient.get());
                 assert!(result.value["message_id"].is_string());
                 if self.exit_after_send {
                     std::process::exit(76);
@@ -111,7 +115,7 @@ impl Provider for Sender {
 }
 
 struct Receiver {
-    expected_sender: i64,
+    expected_sender: AgentId,
     wait_again: bool,
 }
 
@@ -134,7 +138,7 @@ impl Provider for Receiver {
                     "receive".into(),
                     "the message must not be delivered twice"
                 );
-                assert_eq!(result.value["from_agent_id"], self.expected_sender);
+                assert_eq!(result.value["from_agent_id"], self.expected_sender.get());
                 assert_eq!(result.value["payload"], json!({ "price_cents": 350 }));
                 assert!(result.value["message_id"].is_string());
                 if self.wait_again {
@@ -162,7 +166,7 @@ fn run(
     ))
 }
 
-fn send(store: &mut WorkspaceStore, key: &str, recipient: i64) -> Result<RunOutcome, RunError> {
+fn send(store: &mut WorkspaceStore, key: &str, recipient: AgentId) -> Result<RunOutcome, RunError> {
     run(
         store,
         CHAT,

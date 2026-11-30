@@ -12,10 +12,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::json;
 use wakefold::{
-    CancellationToken, JsonValue, ModelRequest, ModelResponse, ModelRetryPolicy, OpenAiProvider,
-    Provider, ProviderError, ReasoningEffort, RunError, RunEvent, RunOptions, RunOutcome,
-    ScheduledRunConfig, Skill, SpawnAgent, Tool, ToolError, ToolGrant, ToolSpec, WaitForMessage,
-    WaitOn, WakeEvent, WorkspaceStore,
+    AgentId, CancellationToken, JsonValue, ModelRequest, ModelResponse, ModelRetryPolicy,
+    OpenAiProvider, Provider, ProviderError, ReasoningEffort, RunError, RunEvent, RunOptions,
+    RunOutcome, ScheduledRunConfig, Skill, SpawnAgent, Tool, ToolError, ToolGrant, ToolSpec,
+    WaitForMessage, WaitOn, WakeEvent, WorkspaceStore,
 };
 
 const STATE: &str = "WAKEFOLD_LIVE_WORKFLOW_STATE";
@@ -160,9 +160,9 @@ async fn schedule(state: &Path, stage: Stage) -> Result<String, Box<dyn Error>> 
         &worker_tools,
     )];
     let tree = WorkspaceStore::open(state)?.chat_runs(CHAT)?;
-    let worker = |id| {
+    let worker = |id: AgentId| {
         tree.iter()
-            .find(|r| r["agent_id"] == id && r["parent_agent_id"].is_number())
+            .find(|r| r["agent_id"] == id.get() && r["parent_agent_id"].is_number())
             .map(|r| {
                 if r["task"] == PRICE_TASK {
                     CATALOG
@@ -313,7 +313,7 @@ async fn live_order_workflow_survives_two_restarts() -> Result<(), Box<dyn Error
     let tree = store.chat_runs(CHAT)?;
     let review = tree
         .iter()
-        .find(|r| r["agent_id"] == *review_id)
+        .find(|r| r["agent_id"] == review_id.get())
         .expect("saved reviewer");
     let review_key = review["run_key"].as_str().unwrap();
     let review_prompt = review["task"].as_str().unwrap();

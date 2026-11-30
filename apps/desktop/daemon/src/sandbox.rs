@@ -18,7 +18,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
-use wakefold::{CancellationToken, RunWorkspace, Tool, ToolContext, ToolError, ToolSpec};
+use wakefold::{AgentId, CancellationToken, RunWorkspace, Tool, ToolContext, ToolError, ToolSpec};
 
 use crate::DaemonError;
 
@@ -78,7 +78,7 @@ pub(crate) struct Config {
     #[serde(default = "default_timeout")]
     call_timeout_seconds: NonZeroU32,
     #[serde(default)]
-    pub(crate) read_peers: BTreeMap<i64, Vec<i64>>,
+    pub(crate) read_peers: BTreeMap<AgentId, Vec<AgentId>>,
 }
 
 // Standalone configurations opt in explicitly. The desktop launcher selects a
@@ -121,13 +121,13 @@ fn default_timeout() -> NonZeroU32 {
 #[derive(Serialize)]
 struct Mount(PathBuf, PathBuf, bool);
 
-fn agent_folder(id: i64) -> PathBuf {
-    PathBuf::from("agents").join(id.to_string())
+fn agent_folder(id: AgentId) -> PathBuf {
+    PathBuf::from("agents").join(id.get().to_string())
 }
 
 fn mounts(
     workspace: &RunWorkspace,
-    peers: Option<&[i64]>,
+    peers: Option<&[AgentId]>,
     guest: bool,
 ) -> Result<Vec<Mount>, DaemonError> {
     let root = workspace.chat_root();
@@ -160,7 +160,7 @@ fn mounts(
         // The workspace's immediate agent directories are managed by Wakefold.
         // A peer from another chat has no directory beneath this root.
         if !fs::symlink_metadata(&host_path)?.is_dir() {
-            return Err(format!("agent {id} does not have a real folder in this chat").into());
+            return Err(format!("{id} does not have a real folder in this chat").into());
         }
         mounts.push(Mount(
             source.join(&folder),
@@ -173,7 +173,7 @@ fn mounts(
 
 #[derive(Serialize)]
 struct Profile {
-    agent: i64,
+    agent: AgentId,
     mounts: Vec<Mount>,
     guest_cgroup: bool,
     memory_bytes: u64,
@@ -193,7 +193,7 @@ pub(crate) struct Sandbox {
     config: Config,
     runner: tempfile::TempDir,
     containers: PathBuf,
-    agents: Mutex<BTreeMap<i64, AgentSession>>,
+    agents: Mutex<BTreeMap<AgentId, AgentSession>>,
     chats: Mutex<BTreeMap<PathBuf, Arc<Chat>>>,
 }
 
@@ -215,7 +215,7 @@ impl Sandbox {
             }
         }
         for (&id, peers) in &config.read_peers {
-            if id <= 0 || peers.iter().any(|&peer| peer <= 0 || peer == id) {
+            if id.get() <= 0 || peers.iter().any(|&peer| peer.get() <= 0 || peer == id) {
                 return Err("sandbox peer grants require positive, distinct agent IDs".into());
             }
         }
@@ -306,7 +306,7 @@ impl Sandbox {
 
     async fn start(&self, workspace: &RunWorkspace) -> Result<Session, DaemonError> {
         let agent = workspace.agent_id();
-        if !(1..(i64::from(u32::MAX) - 10000)).contains(&agent) {
+        if !(1..(i64::from(u32::MAX) - 10000)).contains(&agent.get()) {
             return Err("agent ID cannot be mapped to a sandbox user".into());
         }
         let peers = self.config.read_peers.get(&agent).map(Vec::as_slice);

@@ -6,6 +6,7 @@ mod context;
 mod dynamic;
 pub use chrono_tz::Tz as ChatTimeZone;
 pub use dynamic::{AgentSettings, QueueRunError, SpawnAgent};
+mod identity;
 mod journal;
 mod mailbox;
 mod provider;
@@ -34,6 +35,7 @@ pub use artifact::{
     ArtifactError, ArtifactPublication, ArtifactRevision, PublishArtifact,
     PublishedArtifactRevision,
 };
+pub use identity::{AgentId, RunId};
 pub use journal::{JournalEntry, JournalError, JournalReplay, RunEvent, RunEventPage, RunJournal};
 pub use mailbox::{ClientMessageError, SendMessage, WaitForMessage};
 pub use provider::{

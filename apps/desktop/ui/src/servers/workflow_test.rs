@@ -701,10 +701,13 @@ fn compare_and_choose_with_the_keyboard(cx: &mut TestAppContext) {
         |s| matches!(s.runs[0].ui_blocks.as_slice(),[Block::Comparison{comparison},Block::Choice{selected:None,..}] if comparison.rows.len()==1),
     );
     let (chat, wait_id) = cx.update(|_, app| {
-        let Block::Choice { wait_id, .. } = &view.read(app).runs[0].ui_blocks[1] else {
+        let server = view.read(app);
+        let run = &server.runs[0];
+        assert_eq!(server.phase(run).label(), "Waiting for your choice");
+        let Block::Choice { wait_id, .. } = &run.ui_blocks[1] else {
             unreachable!()
         };
-        (view.read(app).chat.unwrap(), wait_id.clone())
+        (server.chat.unwrap(), wait_id.clone())
     });
     let key = gpui::SharedString::from(format!("choice-{wait_id}-low"));
     let focused = |cx: &mut VisualTestContext| {

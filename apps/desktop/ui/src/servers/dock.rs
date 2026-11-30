@@ -17,7 +17,7 @@ impl Panel {
             Self::Artifacts => "artifacts".into(),
             Self::Dashboard(slot) => format!("dashboard-{slot}"),
             Self::File(id, rev) => format!("file-{id}-{rev}"),
-            Self::Child(id) => format!("agent-{id}"),
+            Self::Child(run) => format!("run-{run}"),
         }
     }
 }
@@ -612,7 +612,7 @@ mod tests {
         check_edge_gesture(cx, "panel-scrollbar", "panel-scroll", -100.);
         assert_eq!(scroll.scroll_px_offset_for_scrollbar().y, reading);
         click(cx, "tab-artifacts");
-        click(cx, "tab-agent-2");
+        click(cx, "tab-run-2");
         assert!(panel_scroll.offset().y < px(-100.));
         let handle = cx.debug_bounds("resize-workspace").unwrap().center();
         cx.simulate_mouse_down(handle, MouseButton::Left, Default::default());

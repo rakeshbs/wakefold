@@ -8,12 +8,12 @@ use serde_json::json;
 
 use super::{WaitOn, WakeEvent, current_millis, deadline_millis};
 use crate::journal::JournalTransaction;
-use crate::{JournalError, JsonValue, PendingWait, RunEvent, WorkspaceStore};
+use crate::{AgentId, JournalError, JsonValue, PendingWait, RunEvent, RunId, WorkspaceStore};
 
 pub(crate) fn record_transition(
     tx: &JournalTransaction<'_>,
-    run_id: i64,
-    agent_id: i64,
+    run_id: RunId,
+    agent_id: AgentId,
     sequence: u64,
     event: &RunEvent,
 ) -> Result<(), JournalError> {
@@ -79,7 +79,11 @@ pub(crate) fn record_transition(
     Ok(())
 }
 
-fn finish_run(tx: &JournalTransaction<'_>, run_id: i64, status: &str) -> Result<(), JournalError> {
+fn finish_run(
+    tx: &JournalTransaction<'_>,
+    run_id: RunId,
+    status: &str,
+) -> Result<(), JournalError> {
     tx.sql().execute(
         "UPDATE agent_runs SET status=?2, wait_id=NULL, wait_kind=NULL,
              wake_at_ms=NULL, wait_event_sequence=NULL WHERE run_id=?1",
@@ -104,7 +108,7 @@ impl WorkspaceStore {
         };
         let (source, payload) = event.into_result();
         let tx = JournalTransaction::begin(&mut self.connection)?;
-        let pending: Option<(i64, i64, u64)> = tx
+        let pending: Option<(RunId, AgentId, u64)> = tx
             .sql()
             .query_row(
                 "SELECT run_id, agent_id, wait_event_sequence FROM agent_runs
@@ -119,7 +123,7 @@ impl WorkspaceStore {
         }
         tx.commit()?;
         if let (Some((_, agent_id, _)), Some(approved)) = (pending, approval) {
-            tracing::info!(target: "wakefold::journal", agent_id, wait_id, approved, "approval decision committed");
+            tracing::info!(target: "wakefold::journal", %agent_id, wait_id, approved, "approval decision committed");
         }
         Ok(pending.is_some())
     }
@@ -132,7 +136,7 @@ impl WorkspaceStore {
     /// # Errors
     ///
     /// Returns a journal error if an approval cannot be read or decoded.
-    pub fn pending_tool_approvals(&self) -> Result<Vec<(i64, PendingWait)>, JournalError> {
+    pub fn pending_tool_approvals(&self) -> Result<Vec<(AgentId, PendingWait)>, JournalError> {
         let mut query = self.connection.prepare_cached(
             "SELECT rw.agent_id, e.event_json FROM agent_runs rw
              JOIN run_events e ON e.run_id = rw.run_id AND e.sequence = rw.wait_event_sequence
@@ -197,7 +201,7 @@ impl WorkspaceStore {
 
 fn record_wake(
     tx: &JournalTransaction<'_>,
-    run_id: i64,
+    run_id: RunId,
     sequence: u64,
     wait_id: String,
     payload: JsonValue,

@@ -26,7 +26,7 @@ use std::error::Error;
 use std::path::Path;
 
 use tokio::net::TcpListener;
-use wakefold::{CancellationToken, OpenAiProvider};
+use wakefold::{AgentId, CancellationToken, OpenAiProvider};
 
 use crate::config::{Config, Runtime};
 
@@ -56,10 +56,14 @@ async fn main() -> Result<(), DaemonError> {
         [command, state, id] if command == "replay" => {
             let id = id
                 .to_str()
-                .and_then(|id| id.parse::<i64>().ok())
+                .and_then(|id| id.strip_prefix("agent-").unwrap_or(id).parse::<i64>().ok())
                 .filter(|&id| id > 0)
-                .ok_or("agent-id must be a positive integer")?;
-            replay::write(Path::new(state), id, std::io::stdout().lock())?;
+                .ok_or("expected a positive agent ID, such as agent-42")?;
+            replay::write(
+                Path::new(state),
+                AgentId::from(id),
+                std::io::stdout().lock(),
+            )?;
         }
         [command, path] if command == "serve" => {
             init_logging()?;

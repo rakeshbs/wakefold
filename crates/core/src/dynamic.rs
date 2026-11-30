@@ -11,8 +11,8 @@ use thiserror::Error;
 
 use crate::journal::JournalTransaction;
 use crate::{
-    ChatId, JournalError, JsonValue, RunEvent, Tool, ToolContext, ToolError, ToolGrant, ToolOutput,
-    ToolRecovery, ToolSpec, WorkspaceStore,
+    AgentId, ChatId, JournalError, JsonValue, RunEvent, RunId, Tool, ToolContext, ToolError,
+    ToolGrant, ToolOutput, ToolRecovery, ToolSpec, WorkspaceStore,
 };
 
 /// A failure to admit a run to the scheduler.
@@ -67,7 +67,7 @@ impl WorkspaceStore {
         task: &str,
         settings: &AgentSettings,
         time_zone: Option<chrono_tz::Tz>,
-    ) -> Result<i64, QueueRunError> {
+    ) -> Result<AgentId, QueueRunError> {
         self.queue_chat_turn(chat_id, run_key, task, settings, time_zone)
             .map(|(agent_id, _)| agent_id)
     }
@@ -83,7 +83,7 @@ impl WorkspaceStore {
         task: &str,
         settings: &AgentSettings,
         time_zone: Option<chrono_tz::Tz>,
-    ) -> Result<(i64, i64), QueueRunError> {
+    ) -> Result<(AgentId, RunId), QueueRunError> {
         let tx = JournalTransaction::begin(&mut self.connection)?;
         if crate::workspace::chat_deleted(tx.sql(), chat_id)? {
             return Err(QueueRunError::Deleted);
@@ -191,10 +191,10 @@ impl WorkspaceStore {
         while let Some(row) = rows.next()? {
             let activity: JsonValue = serde_json::from_str(&row.get::<_, String>(11)?)?;
             runs.push(json!({
-                "agent_id": row.get::<_, i64>(0)?,
-                "run_id": row.get::<_, i64>(6)?,
-                "parent_agent_id": row.get::<_, Option<i64>>(1)?,
-                "spawned_by_run_id": row.get::<_, Option<i64>>(7)?,
+                "agent_id": row.get::<_, AgentId>(0)?,
+                "run_id": row.get::<_, RunId>(6)?,
+                "parent_agent_id": row.get::<_, Option<AgentId>>(1)?,
+                "spawned_by_run_id": row.get::<_, Option<RunId>>(7)?,
                 "run_key": row.get::<_, String>(2)?,
                 "status": row.get::<_, String>(3)?,
                 "task": row.get::<_, String>(4)?,
@@ -222,9 +222,9 @@ fn zone_for_chat(tx: &JournalTransaction<'_>, chat: ChatId) -> Result<chrono_tz:
 
 fn admit(
     tx: &JournalTransaction<'_>,
-    run: i64,
-    agent: i64,
-    parent: Option<i64>,
+    run: RunId,
+    agent: AgentId,
+    parent: Option<AgentId>,
     task: &str,
     settings: &AgentSettings,
 ) -> Result<(), JournalError> {
@@ -241,9 +241,9 @@ fn admit(
             instructions.push_str(&format!("\n{name}: {description}"));
         }
     }
-    let mut run_details = format!("Your agent ID is {agent}.");
+    let mut run_details = format!("Your agent ID is {}.", agent.get());
     if let Some(parent) = parent {
-        run_details.push_str(&format!(" Your parent agent ID is {parent}."));
+        run_details.push_str(&format!(" Your parent agent ID is {}.", parent.get()));
     }
     tx.append(
         run,
@@ -261,11 +261,11 @@ fn admit(
 
 pub(crate) fn spawn(
     tx: &JournalTransaction<'_>,
-    parent: i64,
+    parent: AgentId,
     key: &str,
     task: &str,
 ) -> Result<JsonValue, JournalError> {
-    let (chat, parent_run, saved): (ChatId, i64, String) = tx
+    let (chat, parent_run, saved): (ChatId, RunId, String) = tx
         .sql()
         .query_row(
             "SELECT s.chat_id, r.run_id, s.settings_json FROM agent_sessions s
@@ -296,10 +296,10 @@ pub(crate) fn spawn(
 
 pub(crate) fn finish(
     tx: &JournalTransaction<'_>,
-    child: i64,
+    child: AgentId,
     result: Result<&str, &str>,
 ) -> Result<(), JournalError> {
-    let parent: Option<(i64, i64)> = tx.sql().query_row(
+    let parent: Option<(AgentId, RunId)> = tx.sql().query_row(
         "SELECT parent_agent_id, spawned_by_run_id FROM agent_sessions WHERE agent_id = ?1 AND parent_agent_id IS NOT NULL",
         [child], |row| Ok((row.get(0)?,row.get(1)?)),
     ).optional()?;
@@ -310,7 +310,7 @@ pub(crate) fn finish(
         };
         crate::mailbox::record_sent_message(
             tx,
-            &format!("outcome-{child}"),
+            &format!("outcome-{}", child.get()),
             child,
             parent,
             crate::mailbox::MessageKind::ChildOutcome(parent_run),
@@ -394,7 +394,7 @@ mod tests {
         else {
             panic!("expected spawn result")
         };
-        let child = result.value["agent_id"].as_i64().unwrap();
+        let child: AgentId = serde_json::from_value(result.value["agent_id"].clone()).unwrap();
         let tx = JournalTransaction::begin(&mut store.connection).unwrap();
         assert!(matches!(
             spawn(&tx, child, "nested", "grandchild"),

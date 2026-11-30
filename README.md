@@ -230,6 +230,10 @@ and IDs of newly launched child runs.
 requests. `GET /runs/{run_id}/events` streams events for one request over
 WebSocket. History and run events use the agent's journal sequence numbers.
 
+Daemon logs show references such as `agent-75` and `run-75`. The HTTP API
+uses numeric IDs scoped to the daemon. `wakefold replay` accepts an agent
+reference in either form, such as `agent-75` or `75`.
+
 `DELETE /chats/{chat_id}` removes a saved conversation, its runs, and its
 artifact catalog entries. It returns `204 No Content`, including on retries,
 or `409 Conflict` while a root or child run is unfinished. The deleted chat ID

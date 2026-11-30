@@ -11,8 +11,8 @@ use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
 use serde_json::Value;
 use wakefold::{
-    ArtifactPublication, RunWorkspace, Tool, ToolContext, ToolError, ToolOutput, ToolRecovery,
-    ToolSpec,
+    AgentId, ArtifactPublication, RunWorkspace, Tool, ToolContext, ToolError, ToolOutput,
+    ToolRecovery, ToolSpec,
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -25,7 +25,7 @@ const DIRECTORY: &str = ".wakefold-packages";
 const FILENAME: &str = "dashboard.wakefold.zip";
 
 pub(crate) struct Publish {
-    pub(crate) read_peers: BTreeMap<i64, Vec<i64>>,
+    pub(crate) read_peers: BTreeMap<AgentId, Vec<AgentId>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -116,7 +116,7 @@ fn workspace_path(path: &str) -> Result<PathBuf, DaemonError> {
 fn open_source(
     workspace: &RunWorkspace,
     path: &Path,
-    peers: Option<&[i64]>,
+    peers: Option<&[AgentId]>,
 ) -> Result<File, DaemonError> {
     let chat = Dir::open_ambient_dir(workspace.chat_root(), cap_std::ambient_authority())?;
     let mut parts = path.iter();
@@ -131,9 +131,9 @@ fn open_source(
                 .next()
                 .and_then(|p| p.to_str())
                 .ok_or("Missing agent ID")?;
-            let id: i64 = owner.parse()?;
-            if id <= 0
-                || owner != id.to_string()
+            let id = AgentId::from(owner.parse::<i64>()?);
+            if id.get() <= 0
+                || owner != id.get().to_string()
                 || (id != workspace.agent_id() && peers.is_some_and(|ids| !ids.contains(&id)))
             {
                 return Err("File is outside this agent’s readable workspace".into());
@@ -173,7 +173,7 @@ fn open_source(
 fn dashboard_bytes(
     workspace: &RunWorkspace,
     path: &Path,
-    peers: Option<&[i64]>,
+    peers: Option<&[AgentId]>,
 ) -> Result<Vec<u8>, DaemonError> {
     let mut data = Vec::new();
     open_source(workspace, path, peers)?
@@ -190,7 +190,7 @@ fn freeze(
     key: &str,
     source: &str,
     input: Option<&str>,
-    peers: Option<&[i64]>,
+    peers: Option<&[AgentId]>,
 ) -> Result<PathBuf, DaemonError> {
     let source = workspace_path(source)?;
     let filename = if input.is_some() {
@@ -234,7 +234,7 @@ fn write_snapshot(
     workspace: &RunWorkspace,
     source: &Path,
     input: Option<&str>,
-    peers: Option<&[i64]>,
+    peers: Option<&[AgentId]>,
 ) -> Result<(), DaemonError> {
     if let Some(input) = input {
         let html = dashboard_bytes(workspace, source, peers)?;

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, ErrorCode, TransactionBehavior, params};
 use thiserror::Error;
 
-use crate::ChatId;
+use crate::{AgentId, ChatId, RunId};
 
 const SCHEMA_VERSION: i64 = 5;
 
@@ -47,7 +47,7 @@ pub enum DeleteChatError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunWorkspace {
     chat_root: PathBuf,
-    agent_id: i64,
+    agent_id: AgentId,
 }
 
 impl RunWorkspace {
@@ -57,13 +57,13 @@ impl RunWorkspace {
     }
 
     /// The stable ID assigned to this run's agent by the store.
-    pub fn agent_id(&self) -> i64 {
+    pub fn agent_id(&self) -> AgentId {
         self.agent_id
     }
 
     /// The agent's directory relative to the chat root.
     pub fn agent_relative_directory(&self) -> PathBuf {
-        Path::new("agents").join(self.agent_id.to_string())
+        Path::new("agents").join(self.agent_id.get().to_string())
     }
 }
 
@@ -78,7 +78,7 @@ pub struct WorkspaceStore {
 #[derive(Debug, serde::Serialize)]
 pub struct SavedChat {
     pub chat_id: ChatId,
-    pub root_agent_id: i64,
+    pub root_agent_id: AgentId,
     /// A model-written title, or the first visible user request shortened for display
     /// until one is written. Empty chats have no title yet.
     pub title: Option<String>,
@@ -96,7 +96,7 @@ impl WorkspaceStore {
     /// Read a page of chat roots in descending creation order.
     pub fn saved_chats(
         &self,
-        before: Option<i64>,
+        before: Option<AgentId>,
         limit: std::num::NonZeroUsize,
     ) -> Result<Vec<SavedChat>, WorkspaceError> {
         let mut query = self.connection.prepare(
@@ -272,7 +272,7 @@ impl WorkspaceStore {
         let (run_id, run) = self.open_workspace(chat_id, run_key)?;
         let locks = self.state.join("run-locks");
         fs::create_dir_all(&locks)?;
-        let lock_path = locks.join(run.agent_id().to_string());
+        let lock_path = locks.join(run.agent_id().get().to_string());
         let artifact_directory = crate::artifact::directory(&self.state);
         Ok(crate::RunJournal::new(
             &mut self.connection,
@@ -305,7 +305,7 @@ impl WorkspaceStore {
         &mut self,
         chat_id: ChatId,
         run_key: &str,
-    ) -> Result<(i64, RunWorkspace), WorkspaceError> {
+    ) -> Result<(RunId, RunWorkspace), WorkspaceError> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -392,7 +392,7 @@ pub(crate) fn find_run(
     db: &Connection,
     chat: ChatId,
     key: &str,
-) -> rusqlite::Result<Option<(i64, i64)>> {
+) -> rusqlite::Result<Option<(RunId, AgentId)>> {
     use rusqlite::OptionalExtension;
     db.query_row(
         "SELECT run_id, agent_id FROM agent_runs WHERE chat_id=?1 AND run_key=?2",
@@ -402,7 +402,7 @@ pub(crate) fn find_run(
     .optional()
 }
 
-fn next_id(db: &Connection) -> rusqlite::Result<i64> {
+fn next_run_id(db: &Connection) -> rusqlite::Result<RunId> {
     db.query_row(
         "SELECT MAX((SELECT COALESCE(MAX(agent_id),0) FROM agent_sessions),
                     (SELECT COALESCE(MAX(run_id),0) FROM agent_runs),
@@ -420,7 +420,7 @@ pub(crate) fn chat_deleted(db: &Connection, chat: ChatId) -> rusqlite::Result<bo
     )
 }
 
-pub(crate) fn ensure_root(db: &Connection, chat: ChatId) -> rusqlite::Result<i64> {
+pub(crate) fn ensure_root(db: &Connection, chat: ChatId) -> rusqlite::Result<AgentId> {
     use rusqlite::OptionalExtension;
     let agent = db
         .query_row(
@@ -439,8 +439,8 @@ pub(crate) fn create_session(
     db: &Connection,
     chat: ChatId,
     is_root: bool,
-    parent: Option<(i64, i64)>,
-) -> rusqlite::Result<i64> {
+    parent: Option<(AgentId, RunId)>,
+) -> rusqlite::Result<AgentId> {
     db.query_row(
         "INSERT INTO agent_sessions(agent_id,chat_id,is_chat_root,parent_agent_id,spawned_by_run_id)
          SELECT MAX((SELECT COALESCE(MAX(agent_id),0) FROM agent_sessions),
@@ -455,15 +455,19 @@ pub(crate) fn create_session(
 pub(crate) fn insert_run(
     db: &Connection,
     chat: ChatId,
-    agent: i64,
+    agent: AgentId,
     key: &str,
-) -> rusqlite::Result<i64> {
+) -> rusqlite::Result<RunId> {
     let has_run: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE agent_id=?1 OR run_id=?1)",
         [agent],
         |row| row.get(0),
     )?;
-    let run = if has_run { next_id(db)? } else { agent };
+    let run = if has_run {
+        next_run_id(db)?
+    } else {
+        RunId::from(agent.get())
+    };
     db.execute(
         "INSERT INTO agent_runs(run_id,agent_id,chat_id,run_key) VALUES (?1,?2,?3,?4)",
         params![run, agent, chat, key],

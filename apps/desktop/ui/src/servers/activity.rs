@@ -55,6 +55,7 @@ pub(super) enum Phase<'a> {
     Tool(Option<&'a str>),
     Waiting,
     WaitingForMessage,
+    Choice,
     Approval,
     Complete,
     Failed,
@@ -72,6 +73,16 @@ impl<'a> Phase<'a> {
             "completed" => Self::Complete,
             "failed" => Self::Failed,
             "waiting" if asking => Self::Approval,
+            "waiting"
+                if run.ui_blocks.iter().any(|block| {
+                    matches!(
+                        block,
+                        wakefold_chat_ui::Block::Choice { selected: None, .. }
+                    )
+                }) =>
+            {
+                Self::Choice
+            }
             "waiting" if last_tool() == Some("mailbox.receive") => Self::WaitingForMessage,
             "waiting" => Self::Waiting,
             _ => match run.latest_event.as_str() {
@@ -93,6 +104,7 @@ impl<'a> Phase<'a> {
             Self::Tool(None) => "Using a tool",
             Self::Waiting => "Waiting",
             Self::WaitingForMessage => "Waiting for a message",
+            Self::Choice => "Waiting for your choice",
             Self::Approval => "Waiting for your approval",
             Self::Complete => "Complete",
             Self::Failed => "Failed",
@@ -120,7 +132,11 @@ impl<'a> Phase<'a> {
     pub(super) fn intent(self, run: &Run) -> Intent {
         let mut intent = Intent::default();
         match self {
-            Self::Queued | Self::Waiting | Self::WaitingForMessage | Self::Approval => {
+            Self::Queued
+            | Self::Waiting
+            | Self::WaitingForMessage
+            | Self::Choice
+            | Self::Approval => {
                 intent.activity = AvatarActivity::Waiting;
                 if self == Self::Approval {
                     intent.attentive = true;

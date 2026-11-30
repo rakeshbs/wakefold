@@ -5,7 +5,7 @@ use std::fmt;
 use async_trait::async_trait;
 use thiserror::Error;
 
-use crate::{CancellationToken, JsonValue, RunWorkspace, WaitOn};
+use crate::{AgentId, CancellationToken, JsonValue, RunWorkspace, WaitOn};
 
 /// Identifies a model-requested tool call within a run.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
@@ -207,7 +207,7 @@ pub enum ToolOutput {
     SpawnAgent(String),
     /// Check for a matching message without waiting.
     CheckMailbox {
-        from_agent_id: Option<i64>,
+        from_agent_id: Option<AgentId>,
         completion_only: bool,
     },
     /// Deliver an immediate result to the model.
@@ -219,7 +219,7 @@ pub enum ToolOutput {
     /// Queue a message for another run in the same chat.
     SendMessage {
         /// Recipient's stable agent ID.
-        to_agent_id: i64,
+        to_agent_id: AgentId,
         /// Message to deliver.
         payload: JsonValue,
     },

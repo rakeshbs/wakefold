@@ -16,8 +16,8 @@ use thiserror::Error;
 
 use crate::wait::current_millis;
 use crate::{
-    CancellationToken, ChatId, JournalError, Provider, RunError, RunOptions, RunOutcome, Skill,
-    WorkspaceError, WorkspaceStore,
+    AgentId, CancellationToken, ChatId, JournalError, Provider, RunError, RunId, RunOptions,
+    RunOutcome, Skill, WorkspaceError, WorkspaceStore,
 };
 
 // Independent store handles and wall-clock adjustments can change the next wake time.
@@ -29,15 +29,15 @@ const MIN_IDLE_DELAY: Duration = Duration::from_millis(1);
 #[non_exhaustive]
 pub struct ScheduledRun {
     /// Identity of the particular request being scheduled.
-    pub run_id: i64,
+    pub run_id: RunId,
     /// ID assigned by the workspace store.
-    pub agent_id: i64,
+    pub agent_id: AgentId,
     /// Chat UUID used to open the journal.
     pub chat_id: ChatId,
     /// Run key used to open the journal.
     pub run_key: String,
     /// The root that spawned this child, if any.
-    pub parent_agent_id: Option<i64>,
+    pub parent_agent_id: Option<AgentId>,
     /// Settings saved at admission. Direct SDK runs supply their configuration through the host.
     pub settings: Option<Box<crate::AgentSettings>>,
 }

@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio_util::io::ReaderStream;
 use wakefold::{
-    ArtifactRevision, CancellationToken, ChatId, ClientMessageError, DeleteChatError, PendingWait,
-    QueueRunError, RunEvent, RunEventPage, WakeEvent, WorkspaceStore,
+    AgentId, ArtifactRevision, CancellationToken, ChatId, ClientMessageError, DeleteChatError,
+    PendingWait, QueueRunError, RunEvent, RunEventPage, RunId, WakeEvent, WorkspaceStore,
 };
 
 const PAGE_SIZE: NonZeroUsize = NonZeroUsize::new(128).expect("page size is nonzero");
@@ -145,7 +145,7 @@ async fn dashboard_drafts(
 
 async fn dashboard_draft(
     State(state): State<AppState>,
-    Path((chat, agent, draft)): Path<(ChatId, i64, String)>,
+    Path((chat, agent, draft)): Path<(ChatId, AgentId, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let workspace = state.workspace_root.clone();
     state
@@ -310,7 +310,7 @@ struct PostMessage {
 }
 
 async fn post_message(
-    Path(run_id): Path<i64>,
+    Path(run_id): Path<RunId>,
     State(state): State<AppState>,
     Json(request): Json<PostMessage>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
@@ -336,13 +336,13 @@ async fn post_message(
                 })
         })
         .await?;
-    tracing::info!(run_id, message_id = id.as_str(), "client message accepted");
+    tracing::info!(%run_id, message_id = id.as_str(), "client message accepted");
     Ok((StatusCode::ACCEPTED, Json(json!({ "message_id": id }))))
 }
 
 #[derive(Deserialize)]
 struct ChatCursor {
-    before: Option<i64>,
+    before: Option<AgentId>,
 }
 
 async fn saved_chats(
@@ -514,7 +514,7 @@ struct ChoiceAnswer {
 
 async fn answer_choice(
     State(state): State<AppState>,
-    Path((chat, run_id, wait_id)): Path<(ChatId, i64, String)>,
+    Path((chat, run_id, wait_id)): Path<(ChatId, RunId, String)>,
     Json(answer): Json<ChoiceAnswer>,
 ) -> Result<StatusCode, ApiError> {
     let ui = state.ui.clone();
@@ -527,7 +527,7 @@ async fn answer_choice(
                 .chat_runs(chat)
                 .map_err(ApiError::internal)?
                 .into_iter()
-                .find(|r| r["run_id"] == run_id)
+                .find(|r| r["run_id"] == run_id.get())
                 .ok_or(ApiError(StatusCode::NOT_FOUND, "unknown run in this chat"))?;
             let mut ui = ui.lock().map_err(ApiError::internal)?;
             let blocks = ui.blocks(store, chat, &run).map_err(ApiError::internal)?;
@@ -613,7 +613,7 @@ struct MessageCursor {
 }
 async fn messages(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    Path(id): Path<RunId>,
     Query(cursor): Query<MessageCursor>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     state
@@ -627,7 +627,7 @@ async fn messages(
 
 #[derive(Serialize)]
 struct Approval {
-    agent_id: i64,
+    agent_id: AgentId,
     wait: PendingWait,
 }
 
@@ -684,7 +684,7 @@ struct EventCursor {
     after: u64,
 }
 
-async fn page(state: &AppState, run_id: i64, after: u64) -> Result<RunEventPage, ApiError> {
+async fn page(state: &AppState, run_id: RunId, after: u64) -> Result<RunEventPage, ApiError> {
     state
         .database(move |store| {
             store
@@ -696,7 +696,7 @@ async fn page(state: &AppState, run_id: i64, after: u64) -> Result<RunEventPage,
 }
 
 async fn events(
-    Path(run_id): Path<i64>,
+    Path(run_id): Path<RunId>,
     Query(cursor): Query<EventCursor>,
     State(state): State<AppState>,
     upgrade: WebSocketUpgrade,
@@ -710,14 +710,14 @@ async fn events(
 #[derive(Serialize)]
 struct StreamEvent {
     sequence: u64,
-    run_id: i64,
+    run_id: RunId,
     event: RunEvent,
 }
 
 async fn stream_events(
     mut socket: WebSocket,
     state: AppState,
-    run_id: i64,
+    run_id: RunId,
     mut after: u64,
     mut batch: RunEventPage,
 ) {

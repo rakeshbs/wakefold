@@ -184,7 +184,7 @@ impl Tool for DraftReport {
         arguments: &Value,
     ) -> Result<Value, ToolError> {
         let workspace = context.workspace().unwrap();
-        let path = format!("agents/{}/{DRAFT_NAME}", workspace.agent_id());
+        let path = workspace.agent_relative_directory().join(DRAFT_NAME);
         let bytes = if arguments["updated"].as_bool().unwrap() {
             UPDATED
         } else {
