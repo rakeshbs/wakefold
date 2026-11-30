@@ -4,3 +4,21 @@
 /apps/desktop/daemon/dashboard-viewer/dist/
 /apps/desktop/daemon/src/sandbox/web-app/node_modules/
 /apps/desktop/daemon/src/sandbox/web-app/dist/
+
+# macOS metadata
+.DS_Store
+.AppleDouble
+._*
+.LSOverride
+.VolumeIcon.icns
+.DocumentRevisions-V100/
+.fseventsd/
+.Spotlight-V100/
+.TemporaryItems/
+.Trashes/
+.AppleDB/
+.AppleDesktop/
+Network Trash Folder/
+Temporary Items/
+.apdisk
+__MACOSX/
