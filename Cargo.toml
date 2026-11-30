@@ -6,3 +6,8 @@ resolver = "3"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+
+# Nori draws its soft fold shadows with tiny-skia every frame; unoptimized,
+# that alone can drop frames in debug builds.
+[profile.dev.package.tiny-skia]
+opt-level = 3
