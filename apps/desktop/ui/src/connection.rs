@@ -131,6 +131,8 @@ pub struct ArtifactRevision {
     pub run_id: i64,
     pub title: String,
     pub filename: String,
+    #[serde(default)]
+    pub media_type: String,
     pub size_bytes: u64,
 }
 

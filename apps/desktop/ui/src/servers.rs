@@ -4,6 +4,7 @@ mod artifacts;
 mod conversation;
 mod dashboard;
 mod dock;
+mod html;
 mod mcp;
 mod pdf;
 mod transcript;
@@ -87,6 +88,7 @@ pub(crate) struct Servers {
     conversation: Conversation,
     dock: Dock,
     dashboard: DashboardState,
+    html: html::HtmlSurface,
     viewport: Option<gpui::Size<gpui::Pixels>>,
     sidebar_expanded: Option<bool>,
     watch_version: u64,
@@ -153,6 +155,7 @@ impl Servers {
             conversation: Conversation::default(),
             dock: Dock::default(),
             dashboard: DashboardState::default(),
+            html: html::HtmlSurface::default(),
             viewport: None,
             sidebar_expanded: None,
             watch_version: 0,
@@ -1102,6 +1105,8 @@ impl Render for Servers {
             Some(window),
             cx,
         );
+        let document = self.dock.html_document().filter(|_| chat_visible);
+        self.html.sync(document, window, cx);
         let title = if chat_visible {
             self.chats
                 .iter()

@@ -55,6 +55,28 @@ impl Dock {
         self.active = None;
         self.tab_scroll = ScrollHandle::new();
     }
+    pub(super) fn html_document(&self) -> Option<std::sync::Arc<super::html::HtmlDocument>> {
+        match self
+            .tabs
+            .iter()
+            .find(|tab| Some(tab.panel) == self.active)?
+            .preview
+            .as_ref()?
+        {
+            Preview::Html(document, super::artifacts::HtmlMode::Page) => Some(document.clone()),
+            _ => None,
+        }
+    }
+    pub(super) fn set_html_mode(&mut self, mode: super::artifacts::HtmlMode) {
+        if let Some(Preview::Html(_, current)) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| Some(tab.panel) == self.active)
+            .and_then(|tab| tab.preview.as_mut())
+        {
+            *current = mode;
+        }
+    }
     fn select(&mut self, panel: Panel, title: String) -> bool {
         let existing = self.tabs.iter().position(|t| t.panel == panel);
         let index = existing.unwrap_or_else(|| {
@@ -338,7 +360,12 @@ impl Servers {
                     }),
             )
             .child(
-                if active == Panel::Dashboard || matches!(&tab.preview, Some(Preview::Pdf(_))) {
+                if active == Panel::Dashboard
+                    || matches!(
+                        &tab.preview,
+                        Some(Preview::Pdf(_) | Preview::Html(_, super::artifacts::HtmlMode::Page))
+                    )
+                {
                     body.into_any_element()
                 } else {
                     scroll_pane(

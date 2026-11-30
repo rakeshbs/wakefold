@@ -1,7 +1,8 @@
 //! Immutable publications in the selected chat.
+use super::html::HtmlDocument;
 use super::*;
 use crate::connection::ArtifactRevision;
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Artifacts {
@@ -29,11 +30,31 @@ fn document_extension(name: &str) -> Option<String> {
             | "webp"
             | "gif"
             | "json"
+            | "html"
+            | "htm"
     )
     .then_some(ext)
 }
 
 impl Servers {
+    pub(super) fn open_artifact_link(&mut self, id: i64, turn: i64, cx: &mut Context<Self>) {
+        let revision = self
+            .artifacts
+            .revisions
+            .iter()
+            .filter(|file| file.artifact_id == id)
+            .max_by_key(|file| {
+                let from_reply = file.run_id == turn
+                    || self.runs.iter().any(|run| {
+                        run.run_id == file.run_id && run.spawned_by_run_id == Some(turn)
+                    });
+                (from_reply, file.revision)
+            });
+        if let Some(file) = revision {
+            self.open_panel(Panel::File(id, file.revision), cx);
+        }
+    }
+
     fn transfer_artifact(&mut self, file: ArtifactRevision, open: bool, cx: &mut Context<Self>) {
         let (Some(client), Some(chat)) = (self.client.clone(), self.chat) else {
             return;
@@ -281,8 +302,12 @@ impl Servers {
     ) -> impl IntoElement {
         let file = file.clone();
         let colors = crate::theme::palette(cx);
+        let button = match document_extension(&file.filename).as_deref() {
+            Some("htm" | "html") => action(colors, "open-externally", "Open in browser", false),
+            _ => icon_button("open-externally", Icon::External, "Open in app", colors),
+        };
         crate::motion::glowing(
-            icon_button("open-externally", Icon::External, "Open in app", colors).on_click(
+            button.on_click(
                 cx.listener(move |s, _, _, cx| s.transfer_artifact(file.clone(), true, cx)),
             ),
             "open-externally",
@@ -332,6 +357,34 @@ impl Servers {
             body = body.child(label(msg.clone(), text::SMALL, colors.muted));
         }
         match preview {
+            Some(Preview::Html(doc, mode)) => {
+                let next = match mode {
+                    HtmlMode::Page => HtmlMode::Source,
+                    HtmlMode::Source => HtmlMode::Page,
+                };
+                body = body.child(
+                    action(
+                        colors,
+                        "html-mode",
+                        if next == HtmlMode::Source {
+                            "View source"
+                        } else {
+                            "Preview"
+                        },
+                        false,
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.dock.set_html_mode(next);
+                        cx.notify();
+                    })),
+                );
+                match mode {
+                    HtmlMode::Page => body.flex_1().min_h_0().child(self.html.element(cx)),
+                    HtmlMode::Source => body.child(
+                        label(doc.source.clone(), text::UI, colors.text).font_family("monospace"),
+                    ),
+                }
+            }
             Some(Preview::Pdf(reader)) => body.p_0().flex_1().min_h_0().child(reader.clone()),
             None => body.child(label("Loading preview…", text::BODY, colors.muted)),
             Some(Preview::Notice(message)) => {
@@ -365,7 +418,14 @@ impl Servers {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HtmlMode {
+    Page,
+    Source,
+}
+
 pub(super) enum Preview {
+    Html(Arc<HtmlDocument>, HtmlMode),
     Pdf(Entity<super::pdf::PdfReader>),
     Text { text: String, markdown: bool },
     Image(std::sync::Arc<gpui::Image>, Option<&'static str>),
@@ -378,6 +438,8 @@ async fn preview_revision(client: &Daemon, chat: Uuid, file: &ArtifactRevision) 
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    let html = file.media_type.eq_ignore_ascii_case("text/html")
+        || (file.media_type.is_empty() && matches!(ext.as_str(), "html" | "htm"));
     let image = match ext.as_str() {
         "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
         "png" => Some(ImageFormat::Png),
@@ -398,6 +460,7 @@ async fn preview_revision(client: &Daemon, chat: Uuid, file: &ArtifactRevision) 
             | "toml"
             | "log"
             | "html"
+            | "htm"
             | "xml"
             | "svg"
             | "rs"
@@ -407,10 +470,16 @@ async fn preview_revision(client: &Daemon, chat: Uuid, file: &ArtifactRevision) 
     );
     let document = cfg!(target_os = "macos")
         && matches!(ext.as_str(), "docx" | "pptx" | "xlsx" | "odt" | "ods");
-    if !(text || image.is_some() || document) {
+    if !(html || text || image.is_some() || document) {
         return Ok(Preview::Notice("Download this file to view it.".into()));
     }
-    let limit = if text { 256 * 1024 } else { 16 * 1024 * 1024 };
+    let limit = if html {
+        8 * 1024 * 1024
+    } else if text {
+        256 * 1024
+    } else {
+        16 * 1024 * 1024
+    };
     if file.size_bytes > limit {
         return Ok(Preview::Notice(
             "This file is too large for an inline preview. Download it to see the full revision."
@@ -445,6 +514,15 @@ async fn preview_revision(client: &Daemon, chat: Uuid, file: &ArtifactRevision) 
         return Ok(Preview::Notice("Open in app to view this document.".into()));
     }
     let bytes = tokio::fs::read(path).await?;
+    if html {
+        return Ok(Preview::Html(
+            Arc::new(HtmlDocument {
+                source: String::from_utf8(bytes)?,
+                input: None,
+            }),
+            HtmlMode::Page,
+        ));
+    }
     if let Some(format) = image {
         Ok(Preview::Image(
             gpui::Image::from_bytes(format, bytes).into(),

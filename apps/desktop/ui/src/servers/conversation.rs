@@ -676,8 +676,21 @@ impl Servers {
             if root.status == "failed" {
                 body = body.child(heading(colors, "Run failed", text::UI));
             }
+            let view = cx.weak_entity();
+            let chat = self.chat;
             body = body.child(crate::motion::pop_in(
-                crate::markdown::markdown(colors, format!("reply-{id}"), outcome),
+                crate::markdown::markdown_with_artifact_links(
+                    colors,
+                    format!("reply-{id}"),
+                    outcome,
+                    move |artifact_id, app| {
+                        let _ = view.update(app, |server, cx| {
+                            if server.chat == chat {
+                                server.open_artifact_link(artifact_id, id, cx);
+                            }
+                        });
+                    },
+                ),
                 format!("reply-pop-{id}"),
                 self.conversation.arriving(format!("reply-{id}")),
                 12.,

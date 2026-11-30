@@ -5,8 +5,8 @@ use gpui::base::text::{
     TextViewStyle, markdown_ast::Node,
 };
 use gpui::{
-    Div, FontWeight, HighlightStyle, SharedString, StyleRefinement, div, prelude::*, px, rems, rgb,
-    rgba,
+    App, Div, FontWeight, HighlightStyle, SharedString, StyleRefinement, div, prelude::*, px, rems,
+    rgb, rgba,
 };
 use std::sync::LazyLock;
 
@@ -36,6 +36,15 @@ static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
 });
 
 pub(crate) fn markdown(colors: Palette, id: impl Into<SharedString>, source: &str) -> Div {
+    markdown_with_artifact_links(colors, id, source, |_, _| {})
+}
+
+pub(crate) fn markdown_with_artifact_links(
+    colors: Palette,
+    id: impl Into<SharedString>,
+    source: &str,
+    on_artifact_link: impl Fn(i64, &mut App) + Send + Sync + 'static,
+) -> Div {
     let id = id.into();
     let style = TextViewStyle::default()
         .with_foreground(rgb(colors.text).into())
@@ -74,9 +83,15 @@ pub(crate) fn markdown(colors: Palette, id: impl Into<SharedString>, source: &st
         .line_height(px(24.))
         .style(style)
         .markdown_extensions(EXTENSIONS.clone())
-        .on_link_click(|url, _, _, cx| {
+        .on_link_click(move |url, _, _, cx| {
             if url.starts_with("https://") || url.starts_with("http://") {
                 cx.open_url(url);
+            } else if let Some(id) = url
+                .strip_prefix("artifact://")
+                .and_then(|id| id.parse::<i64>().ok())
+                .filter(|id| *id > 0)
+            {
+                on_artifact_link(id, cx);
             }
         });
     div()
