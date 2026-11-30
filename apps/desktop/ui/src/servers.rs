@@ -28,7 +28,9 @@ use conversation::Conversation;
 use dashboard::DashboardState;
 use dock::{Dock, Panel};
 use gpui::component::scroll::ScrollableElement;
-use gpui::{Context, Div, Entity, Focusable, Render, Task, Window, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Div, Entity, Focusable, Render, ScrollHandle, Task, Window, div, prelude::*, px, rgb,
+};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -36,12 +38,13 @@ use std::{
 use tokio::{runtime::Runtime, sync::mpsc};
 use uuid::Uuid;
 
-const SIDEBAR_WIDTH: f32 = 232.;
+const SIDEBAR_WIDTH: f32 = 212.;
 const SERVER_ROW_HEIGHT: f32 = height::ROW;
 const COLLAPSED_SIDEBAR_WIDTH: f32 = 76.;
 /// Nori's size on the welcome, and beside a turn.
 const WELCOME_SIZE: (f32, f32) = (220., 210.);
-const PORTRAIT_SIZE: (f32, f32) = (40., 34.);
+const PORTRAIT_SIZE: (f32, f32) = (58., 50.);
+const CHAT_HEADER_HEIGHT: f32 = 66.;
 
 enum Status {
     Connecting,
@@ -99,12 +102,13 @@ pub(crate) struct Servers {
     app_previews: web_app::AppPreviews,
     viewport: Option<gpui::Size<gpui::Pixels>>,
     sidebar_expanded: Option<bool>,
+    sidebar_search: Option<Entity<TextInput>>,
+    sidebar_chats_scroll: ScrollHandle,
     watch_version: u64,
     artifacts: artifacts::Artifacts,
     opened_files: Vec<tempfile::TempDir>,
     opened_apps: Vec<std::sync::Arc<web_app::WebApp>>,
     mcp: Option<mcp::McpView>,
-    moving_window: bool,
     /// Whether the open chat was running at the last snapshot, so the avatar
     /// reacts to a run starting or ending rather than to opening a chat.
     busy_seen: Option<bool>,
@@ -170,12 +174,13 @@ impl Servers {
             app_previews,
             viewport: None,
             sidebar_expanded: None,
+            sidebar_search: None,
+            sidebar_chats_scroll: ScrollHandle::new(),
             watch_version: 0,
             artifacts: Default::default(),
             opened_files: Vec::new(),
             opened_apps: Vec::new(),
             mcp: None,
-            moving_window: false,
             busy_seen: None,
             welcomed: None,
         };
@@ -671,30 +676,44 @@ impl Servers {
             window.focus(&draft.input.focus_handle(cx), cx);
         }
     }
-    /// Empty space in a top bar moves the window and double-click zooms it,
-    /// as the hidden native title bar would. Wrap only space without
-    /// controls: mouse-downs on a nested button would bubble here.
-    fn title_bar(&self, bar: Div, cx: &mut Context<Self>) -> Div {
-        use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent};
-        bar.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|s, e: &MouseDownEvent, window, _| {
-                if e.click_count == 2 {
-                    window.titlebar_double_click();
-                } else {
-                    s.moving_window = true;
-                }
-            }),
-        )
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|s, _, _, _| s.moving_window = false),
-        )
-        .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, window, _| {
-            if std::mem::take(&mut s.moving_window) && e.pressed_button == Some(MouseButton::Left) {
-                window.start_window_move();
-            }
-        }))
+    fn toggle_chat_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_search.take().is_none() {
+            let search = cx.new(|cx| TextInput::with_placeholder("Search chats…", cx));
+            cx.observe(&search, |s, _, cx| {
+                s.sidebar_chats_scroll.set_offset(gpui::Point::default());
+                cx.notify();
+            })
+            .detach();
+            window.focus(&search.focus_handle(cx), cx);
+            self.sidebar_search = Some(search);
+        }
+        cx.notify();
+    }
+
+    fn show_chat_history(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_search = None;
+        self.sidebar_expanded = Some(true);
+        self.sidebar_chats_scroll.set_offset(gpui::Point::default());
+        cx.notify();
+    }
+
+    fn chat_visible(&self) -> bool {
+        self.chat.is_some()
+            && self.form.is_none()
+            && self.mcp.is_none()
+            && !matches!(self.status, Status::NeedsLocalKey(_))
+    }
+
+    fn chat_gutter(&self) -> f32 {
+        if self.dock.rendered_panel().is_some()
+            || self
+                .viewport
+                .is_some_and(|viewport| viewport.width < px(1080.))
+        {
+            18.
+        } else {
+            38.
+        }
     }
     /// The sidebar, sliding between its rail and full widths. The content
     /// switches at once and the frame reveals or clips it as it moves.
@@ -728,7 +747,7 @@ impl Servers {
                 .items_center()
                 .gap_3()
                 .pb_4()
-                .child(self.title_bar(div().w_full().h(px(height::HEADER)).flex_none(), cx))
+                .pt_3()
                 .child(crate::motion::glowing(
                     hit("expand-sidebar")
                         .p_2()
@@ -756,10 +775,7 @@ impl Servers {
                         .size(px(height::ROW))
                         .justify_center()
                         .child(sidebar_icon(Icon::History, colors.warning))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.sidebar_expanded = Some(true);
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|s, _, _, cx| s.show_chat_history(cx))),
                     "rail-show-history",
                     2.,
                     Glow::clear(colors.tint),
@@ -787,19 +803,28 @@ impl Servers {
             .flex_none()
             .h_full()
             .px_3()
+            .pt_3()
             .pb_3()
             .child(
-                // The traffic lights sit over the empty, draggable start of this row.
                 row()
                     .h(px(height::HEADER))
+                    .gap_2()
+                    .pl_2()
                     .flex_none()
-                    .child(self.title_bar(div().flex_1().h_full(), cx))
+                    .child(self.character.read(cx).still(Default::default(), 36., 32.))
+                    .child(
+                        heading(colors, "Wakefold", 22.)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
                     .child(crate::motion::glowing(
                         hit("collapse-sidebar")
                             .p_2()
                             .child(Icon::Sidebar.draw(16., colors.muted))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.sidebar_expanded = Some(false);
+                                s.sidebar_search = None;
                                 cx.notify();
                             })),
                         "collapse-sidebar",
@@ -807,6 +832,7 @@ impl Servers {
                         Glow::clear(colors.tint),
                     )),
             )
+            .child(div().h(px(20.)).flex_none())
             .child(crate::motion::glowing(
                 nav(
                     colors,
@@ -816,22 +842,69 @@ impl Servers {
                     "New chat",
                     false,
                 )
-                .border_1()
-                .border_color(rgb(colors.artifact_border))
                 .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
                 "new-chat",
                 2.,
                 nav_glow(colors, false),
             ))
-            .child(
-                section("Servers", colors).child(crate::motion::glowing(
-                    icon_button("add-server", Icon::Plus, "Add server", colors)
-                        .on_click(cx.listener(|s, _, _, cx| s.show_form(cx))),
-                    "add-server",
-                    2.,
-                    Glow::clear(colors.tint),
-                )),
+            .child(crate::motion::glowing(
+                nav(
+                    colors,
+                    "search-chats",
+                    Icon::Search,
+                    colors.icon_blue,
+                    "Search",
+                    self.sidebar_search.is_some(),
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_chat_search(w, cx))),
+                "search-chats",
+                0.,
+                nav_glow(colors, self.sidebar_search.is_some()),
+            ))
+            .child(crate::motion::glowing(
+                nav(
+                    colors,
+                    "show-history",
+                    Icon::History,
+                    colors.warning,
+                    "History",
+                    false,
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.show_chat_history(cx))),
+                "show-history",
+                0.,
+                nav_glow(colors, false),
+            ));
+        if self.chat_visible() {
+            let selected = self.dock.active == Some(Panel::Artifacts);
+            side = side.child(crate::motion::glowing(
+                nav(
+                    colors,
+                    "show-artifacts",
+                    Icon::Library,
+                    colors.artifact,
+                    "Artifacts",
+                    selected,
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.open_panel(Panel::Artifacts, cx))),
+                "show-artifacts",
+                0.,
+                nav_glow(colors, selected),
+            ));
+        }
+        if let Some(search) = &self.sidebar_search {
+            side = side.child(
+                div()
+                    .debug_selector(|| "chat-search-input".into())
+                    .mt_2()
+                    .p_1()
+                    .rounded_md()
+                    .bg(rgb(colors.surface))
+                    .border_1()
+                    .border_color(rgb(colors.border))
+                    .child(search.clone()),
             );
+        }
         // Show the actual rows, with scrolling once the list reaches five servers.
         let visible_servers = (1 + self.profiles.servers.len()).min(5);
         let mut servers = column()
@@ -881,16 +954,34 @@ impl Servers {
                 nav_glow(colors, selected),
             ));
         }
-        side = side.child(servers).child(section("Saved chats", colors));
+        side = side.child(
+            label("Recent chats", text::CAPTION, colors.muted)
+                .px(px(ROW_INSET))
+                .mt_6()
+                .mb_2(),
+        );
+        let query = self
+            .sidebar_search
+            .as_ref()
+            .map_or_else(String::new, |search| {
+                search.read(cx).text().trim().to_lowercase()
+            });
         let mut chats = column()
             .id("saved-chats")
-            .gap(px(space::HAIRLINE))
+            .gap_1()
             .flex_1()
             .min_h_0()
-            .overflow_y_scrollbar();
+            .overflow_y_scroll()
+            .track_scroll(&self.sidebar_chats_scroll);
+        let mut matches = false;
         for c in &self.chats {
             let id = c.chat_id;
             let title = c.title.as_deref().unwrap_or("Empty chat");
+            if !query.is_empty() && !title.to_lowercase().contains(&query) {
+                continue;
+            }
+            matches = true;
+            let selected = self.chat == Some(id);
             let mut entry = row().flex_none().child(crate::motion::glowing_fill(
                 hit(format!("chat-{id}"))
                     .flex_1()
@@ -898,13 +989,29 @@ impl Servers {
                     .h(px(height::ROW))
                     .gap(px(space::ICON_GAP))
                     .px(px(ROW_INSET))
-                    .child(sidebar_icon(Icon::Chat, colors.accent))
-                    .child(label(title.to_owned(), text::UI, colors.text).truncate())
+                    .child(dot(if selected {
+                        colors.accent
+                    } else {
+                        colors.secondary
+                    }))
+                    .child(
+                        label(
+                            title.to_owned(),
+                            text::UI,
+                            if selected {
+                                colors.accent
+                            } else {
+                                colors.muted
+                            },
+                        )
+                        .min_w_0()
+                        .truncate(),
+                    )
                     .on_click(cx.listener(move |s, _, _, cx| s.select_chat(id, cx))),
                 format!("chat-{id}"),
                 1.,
                 Glow::new(
-                    if self.chat == Some(id) {
+                    if selected {
                         colors.conversation_surface
                     } else {
                         colors.sidebar
@@ -925,7 +1032,15 @@ impl Servers {
             }
             chats = chats.child(entry);
         }
-        side.child(chats).child(
+        if !matches && !query.is_empty() {
+            chats = chats.child(label("No matching chats", text::SMALL, colors.muted).px_3());
+        }
+        side.child(scroll_pane(
+            "saved-chats-scrollbar",
+            chats,
+            &self.sidebar_chats_scroll,
+        ))
+        .child(
             column()
                 .flex_none()
                 .mt(px(space::SM))
@@ -953,7 +1068,22 @@ impl Servers {
                     "toggle-theme",
                     1.,
                     Glow::clear(colors.tint),
-                )),
+                ))
+                .child(
+                    row()
+                        .mt_1()
+                        .pt_1()
+                        .pl(px(ROW_INSET))
+                        .justify_between()
+                        .border_t_1()
+                        .border_color(rgb(colors.border))
+                        .child(label("Servers", text::CAPTION, colors.muted))
+                        .child(
+                            icon_button("add-server", Icon::Plus, "Add server", colors)
+                                .on_click(cx.listener(|s, _, _, cx| s.show_form(cx))),
+                        ),
+                )
+                .child(servers),
         )
     }
     fn form(&self, form: &AddServer, cx: &mut Context<Self>) -> Div {
@@ -1122,10 +1252,7 @@ impl Render for Servers {
             self.dock.follow_child_if_near_bottom();
         }
         let width = f32::from(viewport.width);
-        let chat_visible = self.chat.is_some()
-            && self.form.is_none()
-            && self.mcp.is_none()
-            && !matches!(self.status, Status::NeedsLocalKey(_));
+        let chat_visible = self.chat_visible();
         let draft_open =
             chat_visible && matches!(self.dock.rendered_panel(), Some(Panel::Dashboard(_)));
         let document = if draft_open {
@@ -1197,27 +1324,31 @@ impl Render for Servers {
         let header = row()
             .justify_between()
             .gap(px(space::MD))
-            .px(px(space::XL))
-            .h(px(height::HEADER))
+            .px(px(self.chat_gutter()))
+            .h(px(CHAT_HEADER_HEIGHT))
             .flex_none()
             .border_b_1()
             .border_color(rgb(colors.border))
             .child(
-                self.title_bar(
-                    column()
-                        .min_w_0()
-                        .flex_1()
-                        .h_full()
-                        .justify_center()
-                        .child(heading(colors, title, text::TITLE).truncate())
-                        .when(!chat_visible, |c| {
-                            c.child(
-                                label(self.active.url.clone(), text::SMALL, colors.muted)
-                                    .truncate(),
-                            )
-                        }),
-                    cx,
-                ),
+                column()
+                    .min_w_0()
+                    .flex_1()
+                    .h_full()
+                    .justify_center()
+                    .gap_1()
+                    .child(heading(colors, title, text::TITLE).truncate())
+                    .child(
+                        label(
+                            if chat_visible {
+                                "Root agent".into()
+                            } else {
+                                self.active.url.clone()
+                            },
+                            text::SMALL,
+                            colors.muted,
+                        )
+                        .truncate(),
+                    ),
             )
             .child(buttons);
         if chat_visible {
@@ -1288,6 +1419,56 @@ impl Drop for Servers {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, size};
+
+    #[gpui::test]
+    fn sidebar_search_filters_recent_chats_and_history_restores_them(cx: &mut TestAppContext) {
+        cx.update(|app| app.set_reduce_motion(true));
+        let dir = tempfile::tempdir().unwrap();
+        let first = Uuid::from_u128(1);
+        let second = Uuid::from_u128(2);
+        let first_row = "chat-00000000-0000-0000-0000-000000000001";
+        let second_row = "chat-00000000-0000-0000-0000-000000000002";
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut servers = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(dir.path().join("servers.json")),
+                cx,
+            );
+            servers.load = None;
+            servers.select_chat(first, cx);
+            servers.chats = vec![
+                SavedChat {
+                    chat_id: first,
+                    root_agent_id: 1,
+                    title: Some("Field station brief".into()),
+                },
+                SavedChat {
+                    chat_id: second,
+                    root_agent_id: 2,
+                    title: Some("Deployment notes".into()),
+                },
+            ];
+            servers
+        });
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, id| {
+            let target = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(target, Default::default());
+            cx.run_until_parked();
+        };
+        click(cx, "search-chats");
+        cx.simulate_input("NOTES");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(first_row).is_none());
+        assert!(cx.debug_bounds(second_row).is_some());
+        click(cx, "show-history");
+        assert!(cx.debug_bounds("chat-search-input").is_none());
+        assert!(cx.debug_bounds(first_row).is_some());
+        assert!(cx.debug_bounds(second_row).is_some());
+        click(cx, "show-artifacts");
+        cx.update(|_, app| assert_eq!(view.read(app).dock.active, Some(Panel::Artifacts)));
+    }
 
     #[gpui::test]
     fn pressed_controls_sink_then_release_and_still_click(cx: &mut TestAppContext) {

@@ -15,8 +15,8 @@ mod style;
 mod theme;
 
 use gpui::{
-    App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, point,
-    prelude::*, px, size,
+    App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, prelude::*, px,
+    size,
 };
 
 actions!(workspace, [SendMessage, Quit]);
@@ -58,9 +58,8 @@ fn main() -> anyhow::Result<()> {
                     }
                     .into(),
                 ),
-                // The workspace draws its own top bar beside the traffic lights.
-                appears_transparent: !preview,
-                traffic_light_position: (!preview).then(|| point(px(16.), px(17.))),
+                appears_transparent: false,
+                traffic_light_position: None,
             }),
             window_min_size: Some(size(px(850.), px(560.))),
             window_bounds: Some(WindowBounds::Windowed(bounds)),

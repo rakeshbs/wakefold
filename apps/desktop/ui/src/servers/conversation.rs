@@ -638,7 +638,7 @@ impl Servers {
             .copied()
             .unwrap_or(!root.finished());
         let mut body = column()
-            .gap_2()
+            .gap_3()
             .flex_1()
             .min_w_0()
             .child(heading(colors, "Nori", text::BODY))
@@ -748,7 +748,11 @@ impl Servers {
             // Finished turns hold the pose their run ended in.
             self.character
                 .read(cx)
-                .still(self.phase(root).intent(root), 40., 34.)
+                .still(
+                    self.phase(root).intent(root),
+                    PORTRAIT_SIZE.0,
+                    PORTRAIT_SIZE.1,
+                )
                 .into_any_element()
         };
         let arriving = self.conversation.arriving(format!("turn-{id}"));
@@ -764,7 +768,8 @@ impl Servers {
             .gap(px(space::MD))
             .child(
                 div()
-                    .size(px(32.))
+                    .w(px(PORTRAIT_SIZE.0))
+                    .h(px(PORTRAIT_SIZE.1))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -777,7 +782,7 @@ impl Servers {
             .w_full()
             .min_w_0()
             // A prompt sits closer to its own answer than to the next turn.
-            .gap(px(space::LG))
+            .gap(px(space::XL))
             .flex_none()
             .when(!root.prompt_deleted, |turn| {
                 turn.child(crate::motion::pop_in(
@@ -989,7 +994,7 @@ impl Servers {
                 let children: Vec<_> = row.children.iter().map(|i| &server.runs[*i]).collect();
                 column()
                     .w_full()
-                    .px(px(space::XL))
+                    .px(px(server.chat_gutter()))
                     .items_center()
                     .when(index == 0, |e| e.pt(px(space::XL)))
                     .pb(px(if index + 1 == rows.len() {
@@ -1076,9 +1081,6 @@ impl Servers {
         if let Status::Reconnecting(e) | Status::Attention(e) = &self.status {
             footer = footer.child(label(e.clone(), text::SMALL, colors.warning));
         }
-        if !status.is_empty() {
-            footer = footer.child(label(status, text::SMALL, colors.muted));
-        }
         let can_send = self.can_send() && !self.reviewing_submission();
         let mut send = hit("send")
             .size(px(33.))
@@ -1092,58 +1094,76 @@ impl Servers {
         if can_send {
             send = send.on_click(cx.listener(|s, _, _, cx| s.send_prompt(cx)));
         }
+        let composer = row()
+            .min_h(px(54.))
+            .gap_2()
+            .p_2()
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(colors.border))
+            .bg(rgb(colors.surface))
+            .child(
+                div()
+                    .id("composer")
+                    .debug_selector(|| "composer".into())
+                    .flex_1()
+                    .min_w_0()
+                    .child(draft.input.clone()),
+            )
+            .child(crate::motion::glowing(
+                icon_button(
+                    "reference-artifact",
+                    Icon::Attach,
+                    "Reference a chat artifact",
+                    colors,
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.open_panel(Panel::Artifacts, cx))),
+                "reference-artifact",
+                2.,
+                Glow::clear(colors.tint),
+            ))
+            .child(crate::motion::glowing(
+                send,
+                "send",
+                2.,
+                if can_send {
+                    Glow::new(colors.accent, colors.accent_hover)
+                } else {
+                    Glow::new(colors.muted, colors.muted)
+                },
+            ));
+        footer = footer.child(composer);
+        if !status.is_empty() || can_send {
+            let ready = status.is_empty();
+            footer = footer.child(
+                row()
+                    .px_1()
+                    .gap_2()
+                    .child(dot(if ready { colors.accent } else { colors.warning }))
+                    .child(
+                        label(
+                            if ready { "Ready" } else { status },
+                            text::CAPTION,
+                            colors.muted,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                    )
+                    .when(can_send, |row| {
+                        row.child(label("Return to send", text::CAPTION, colors.secondary))
+                    }),
+            );
+        }
         Some(
             column()
                 .w_full()
                 .items_center()
                 .flex_none()
-                .px(px(space::XL))
+                .px(px(self.chat_gutter()))
                 .pt(px(space::SM))
                 .pb(px(space::LG))
-                .child(
-                    footer.child(
-                        row()
-                            .min_h(px(54.))
-                            .gap_2()
-                            .p_2()
-                            .rounded_xl()
-                            .border_1()
-                            .border_color(rgb(colors.border))
-                            .bg(rgb(colors.surface))
-                            .child(
-                                div()
-                                    .id("composer")
-                                    .debug_selector(|| "composer".into())
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(draft.input.clone()),
-                            )
-                            .child(crate::motion::glowing(
-                                icon_button(
-                                    "reference-artifact",
-                                    Icon::Attach,
-                                    "Reference a chat artifact",
-                                    colors,
-                                )
-                                .on_click(
-                                    cx.listener(|s, _, _, cx| s.open_panel(Panel::Artifacts, cx)),
-                                ),
-                                "reference-artifact",
-                                2.,
-                                Glow::clear(colors.tint),
-                            ))
-                            .child(crate::motion::glowing(
-                                send,
-                                "send",
-                                2.,
-                                if self.can_send() {
-                                    Glow::new(colors.accent, colors.accent_hover)
-                                } else {
-                                    Glow::new(colors.muted, colors.muted)
-                                },
-                            )),
-                    ),
-                ),
+                .child(footer),
         )
     }
 }

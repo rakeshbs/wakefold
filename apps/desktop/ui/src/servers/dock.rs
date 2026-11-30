@@ -316,7 +316,9 @@ impl Servers {
             return layout;
         };
         let active = tab.panel;
-        let mut strip = tab_strip("workspace-tabs").track_scroll(&self.dock.tab_scroll);
+        let mut strip = tab_strip("workspace-tabs")
+            .h(px(CHAT_HEADER_HEIGHT))
+            .track_scroll(&self.dock.tab_scroll);
         for t in &self.dock.tabs {
             let panel = t.panel;
             let selected = active == panel;

@@ -319,18 +319,6 @@ pub(crate) fn tile(icon: Icon, tint: u32, ink: u32) -> Div {
         .child(icon.draw(17., ink))
 }
 
-/// A muted label that heads a group of sidebar rows, with room for one
-/// trailing control.
-pub(crate) fn section(title: &'static str, colors: crate::theme::Palette) -> Div {
-    row()
-        .h(px(height::ICON_BUTTON))
-        .flex_none()
-        .mt(px(space::XL - space::XS))
-        .mb(px(space::XS))
-        .pl(px(ROW_INSET))
-        .justify_between()
-        .child(label(title, text::SMALL, colors.muted).font_weight(FontWeight::MEDIUM))
-}
 /// The glow for a [`nav`] row.
 pub(crate) fn nav_glow(colors: crate::theme::Palette, selected: bool) -> crate::motion::Glow {
     crate::motion::Glow::new(
