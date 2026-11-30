@@ -187,7 +187,7 @@ fn along_edge(s0: f32, s1: f32, detail: usize) -> Vec<(f32, f32)> {
     out
 }
 
-/// How a fold in motion is posed, for shading.
+/// The curl shared by a flap's geometry and shading.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Flap {
     /// In the sheet's plane, pointing from the crease into the flap.
@@ -198,6 +198,41 @@ pub(crate) struct Flap {
     pub turn: f32,
     pub tip_turn: f32,
     pub open: f32,
+}
+
+impl Flap {
+    fn new(fold: Fold, outward: V3) -> Self {
+        let open = fold.open.clamp(0., 1.);
+        let turn = (1. - open) * std::f32::consts::PI;
+        let curl = CURL * turn.sin().max(0.) * turn;
+        let tip_turn = if fold.place.is_corner() && fold.side > 0. {
+            // A forward corner leads the crease. Its tip levels with the sheet as it closes.
+            (turn + curl).min(std::f32::consts::PI)
+        } else {
+            turn - curl
+        };
+        Self {
+            outward,
+            side: fold.side,
+            turn,
+            tip_turn,
+            open,
+        }
+    }
+
+    /// Follow the circular arc of the paper a distance `out` from its crease.
+    fn offset_from_crease(&self, out: f32, height: f32) -> V3 {
+        let half_angle = 0.5 * (self.tip_turn - self.turn) * (out / height);
+        let chord = if half_angle.abs() < 1e-4 {
+            out
+        } else {
+            out * (half_angle.sin() / half_angle)
+        };
+        let (up, across) = (self.turn + half_angle).sin_cos();
+        self.outward
+            .scale(chord * across)
+            .add(V3::new(0., 0., self.side * chord * up))
+    }
 }
 
 /// One flat piece of paper to draw: the sheet, or a fold's flap.
@@ -219,34 +254,6 @@ impl Piece {
             }
         }
     }
-}
-
-/// A point on a flap, `along` its crease (0 to 1) and `out` from it, with
-/// the flap turned to `open`.
-fn flap_point(a: V3, b: V3, height: f32, side: f32, along: f32, out: f32, open: f32) -> V3 {
-    let hinge = b.sub(a);
-    let u = hinge.unit();
-    let outward = V3::new(u.y, -u.x, 0.);
-    let (turn, rate) = turning(open, height);
-    // Integrate the strip's direction from the crease out to this point.
-    let (across, up) = if rate.abs() < 1e-6 {
-        (out * turn.cos(), out * turn.sin())
-    } else {
-        (
-            (turn.sin() - (turn - rate * out).sin()) / rate,
-            ((turn - rate * out).cos() - turn.cos()) / rate,
-        )
-    };
-    a.add(hinge.scale(along))
-        .add(outward.scale(across))
-        .add(V3::new(0., 0., up * side))
-}
-
-/// A fold's turn at its crease, and how much less it turns per unit toward
-/// its tip.
-fn turning(open: f32, height: f32) -> (f32, f32) {
-    let turn = (1. - open) * std::f32::consts::PI;
-    (turn, CURL * turn.sin() * turn / height.max(1.))
 }
 
 /// The sheet and its flaps as posed by `folds`. `map` places flat sheet
@@ -294,7 +301,6 @@ pub(crate) fn pieces(folds: &[Fold], map: &dyn Fn((f32, f32)) -> V3, detail: usi
     }];
     for (fold, (c0, c1)) in cuts {
         let (a, b) = (map(edge_point(c0)), map(edge_point(c1)));
-        let open = fold.open.clamp(0., 1.);
         let hinge = b.sub(a);
         let length = hinge.dot(hinge);
         if length < 1e-6 {
@@ -312,7 +318,11 @@ pub(crate) fn pieces(folds: &[Fold], map: &dyn Fn((f32, f32)) -> V3, detail: usi
             .copied()
             .max_by(|p, q| local(*p).1.total_cmp(&local(*q).1))
             .unwrap_or(b);
-        let at = |along: f32, out: f32| flap_point(a, b, height, fold.side, along, out, open);
+        let flap = Flap::new(fold, outward);
+        let at = |along: f32, out: f32| {
+            a.add(hinge.scale(along))
+                .add(flap.offset_from_crease(out, height))
+        };
         // The crease is shared exactly with the sheet, so the paper never parts.
         let mut pts: Vec<V3> = (0..=detail)
             .map(|k| at(k as f32 / detail as f32, 0.))
@@ -322,17 +332,10 @@ pub(crate) fn pieces(folds: &[Fold], map: &dyn Fn((f32, f32)) -> V3, detail: usi
             pts.push(at(al, ou));
         }
         let (tip_along, tip_out) = local(tip);
-        let (turn, rate) = turning(open, height);
         out.push(Piece {
             pts,
             reference: [at(0., 0.), at(1., 0.), at(tip_along, tip_out)],
-            flap: Some(Flap {
-                outward,
-                side: fold.side,
-                turn,
-                tip_turn: turn - rate * height,
-                open,
-            }),
+            flap: Some(flap),
         });
     }
     out
@@ -525,18 +528,38 @@ mod tests {
     }
 
     #[test]
-    fn mid_fold_paper_curls_with_its_tip_trailing() {
-        let fold = Fold::strip(Place::Bottom, 15., 0., 0.5, 1.);
-        let flap = pieces(&[fold], &flat, 6)[1].flap.unwrap();
-        assert!(
-            flap.tip_turn < flap.turn,
-            "the tip turns less than the crease"
-        );
-        // Folded flat, it no longer curls.
-        let folded = pieces(&[Fold { open: 0., ..fold }], &flat, 6)[1]
-            .flap
-            .unwrap();
-        assert!((folded.turn - folded.tip_turn).abs() < 1e-4);
+    fn forward_corners_curl_inward_and_stay_above_the_sheet() {
+        for place in Place::CORNERS {
+            for step in 1..97 {
+                let open = step as f32 / 100.;
+                let fold = Fold::corner(place, 22., 30., open, 1.);
+                let pieces = pieces(&[fold], &flat, 6);
+                let corner = &pieces[1];
+                let flap = corner.flap.unwrap();
+                assert!(flap.tip_turn > flap.turn);
+                assert!(corner.pts.iter().all(|p| p.z >= -1e-5));
+                if step == 50 {
+                    // With the crease upright, the free tip is over the body of the sheet.
+                    let [a, _, tip] = corner.reference;
+                    assert!(tip.sub(a).dot(flap.outward) < 0.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn edge_strips_and_back_tucks_trail_the_crease() {
+        for fold in [
+            Fold::strip(Place::Bottom, 15., 0., 0.5, 1.),
+            Fold::corner(Place::BottomRight, 20., 20., 0.5, -1.),
+        ] {
+            let flap = pieces(&[fold], &flat, 6)[1].flap.unwrap();
+            assert!(flap.tip_turn < flap.turn);
+            let folded = pieces(&[Fold { open: 0., ..fold }], &flat, 6)[1]
+                .flap
+                .unwrap();
+            assert!((folded.turn - folded.tip_turn).abs() < 1e-4);
+        }
     }
 
     #[test]
