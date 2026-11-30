@@ -1,9 +1,10 @@
 //! Show validated dashboard checkpoints alongside the conversation.
 
 use super::html::HtmlDocument;
+use super::web_app::{AppFiles, WebApp};
 use crate::connection::DashboardDraft;
 use serde_json::Value;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use super::*;
 
@@ -18,10 +19,23 @@ pub(super) struct DashboardState {
     loading: Option<Task<()>>,
     pub(super) error: Option<String>,
     pub(super) document: Option<Arc<HtmlDocument>>,
+    apps: BTreeMap<(i64, String), Arc<WebApp>>,
+}
+
+enum LoadedDraft {
+    Page(Value),
+    App(Arc<WebApp>, Option<AppFiles>),
 }
 
 fn same_draft(a: &DashboardDraft, b: &DashboardDraft) -> bool {
     a.agent_id == b.agent_id && a.dashboard_id == b.dashboard_id
+}
+
+fn same_revision(a: &DashboardDraft, b: &DashboardDraft) -> bool {
+    same_draft(a, b)
+        && a.view_revision == b.view_revision
+        && a.input_revision == b.input_revision
+        && a.web_app == b.web_app
 }
 
 impl DashboardState {
@@ -118,31 +132,57 @@ impl Servers {
         ) else {
             return;
         };
-        if self.dashboard.requested.as_ref() == Some(&draft) {
+        if self
+            .dashboard
+            .requested
+            .as_ref()
+            .is_some_and(|old| same_revision(old, &draft))
+        {
             return;
         }
         self.dashboard.requested = Some(draft.clone());
         self.dashboard.error = None;
         let request = draft.clone();
-        let fetch = self
-            .runtime
-            .spawn(async move { client.dashboard_draft(chat, &request).await });
+        let key = (draft.agent_id, draft.dashboard_id.clone());
+        let previous = self.dashboard.apps.get(&key).cloned();
+        let fetch = self.runtime.spawn(async move {
+            if !request.web_app {
+                return Ok(LoadedDraft::Page(
+                    client.dashboard_draft(chat, &request).await?,
+                ));
+            }
+            let bundle = client.draft_bundle(chat, &request).await?;
+            let files = tokio::task::spawn_blocking(move || AppFiles::read(bundle)).await??;
+            let (app, replacement) = if let Some(previous) = previous {
+                (previous, Some(files))
+            } else {
+                (Arc::new(WebApp::start(files).await?), None)
+            };
+            Ok::<_, anyhow::Error>(LoadedDraft::App(app, replacement))
+        });
         self.dashboard.loading = Some(cx.spawn(async move |this, cx| {
             let result = fetch
                 .await
-                .context("Read dashboard draft")
+                .context("Read live draft")
                 .and_then(|result| result);
             let _ = this.update(cx, |this, cx| {
-                if this.chat != Some(chat) || this.dashboard.requested.as_ref() != Some(&draft) {
+                if this.chat != Some(chat)
+                    || !this
+                        .dashboard
+                        .requested
+                        .as_ref()
+                        .is_some_and(|current| same_revision(current, &draft))
+                {
                     return;
                 }
                 this.dashboard.loading = None;
                 match result {
-                    Ok(snapshot) => {
+                    Ok(LoadedDraft::Page(snapshot)) => {
                         let document = if let Some(html) = snapshot["source"].as_str() {
                             HtmlDocument {
                                 source: html.into(),
                                 input: snapshot["input_text"].as_str().map(str::to_owned),
+                                app: None,
                             }
                         } else {
                             const VIEWER: &str =
@@ -154,10 +194,19 @@ impl Servers {
                                     1,
                                 ),
                                 input: None,
+                                app: None,
                             }
                         };
                         this.dashboard.document = Some(Arc::new(document));
                         this.dashboard.snapshot = Some(snapshot);
+                    }
+                    Ok(LoadedDraft::App(app, replacement)) => {
+                        if let Some(files) = replacement {
+                            app.replace(files);
+                        }
+                        this.dashboard.apps.insert(key, app.clone());
+                        this.dashboard.document = Some(Arc::new(HtmlDocument::web_app(app)));
+                        this.dashboard.snapshot = None;
                     }
                     Err(error) => this.dashboard.error = Some(error.to_string()),
                 }
@@ -182,6 +231,14 @@ impl Servers {
                         }),
                     )),
             );
+        }
+        if let Some(warning) = self
+            .dashboard
+            .selected
+            .as_ref()
+            .and_then(|draft| draft.warning.as_ref())
+        {
+            panel = panel.child(label(warning.clone(), text::SMALL, colors.warning).p_2());
         }
         if let Some(document) = &self.dashboard.document {
             let document = document.clone();
@@ -223,6 +280,8 @@ mod tests {
             title: title.into(),
             view_revision: key.into(),
             input_revision: None,
+            web_app: false,
+            warning: None,
         }
     }
 

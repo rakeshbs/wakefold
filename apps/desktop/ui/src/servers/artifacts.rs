@@ -1,5 +1,6 @@
 //! Immutable publications in the selected chat.
 use super::html::HtmlDocument;
+use super::web_app::{self, AppFiles, WebApp};
 use super::*;
 use crate::connection::ArtifactRevision;
 use std::{path::Path, sync::Arc};
@@ -11,6 +12,9 @@ pub(super) struct Artifacts {
 }
 
 fn document_extension(name: &str) -> Option<String> {
+    if name == web_app::FILENAME {
+        return None;
+    }
     if name.ends_with(".wakefold.zip") {
         return Some("html".into());
     }
@@ -379,12 +383,24 @@ impl Servers {
         let pdf = matches!(preview, Some(Preview::Pdf(_)));
         let mut body = column().min_w_0();
         if !pdf {
-            let actions = row()
+            let mut actions = row()
                 .gap_1()
                 .child(self.download_button(file, cx))
                 .when(document_extension(&file.filename).is_some(), |r| {
                     r.child(self.open_external_button(file, cx))
                 });
+            if let Some(Preview::Html(document, _)) = preview
+                && document.app.is_some()
+            {
+                let document = document.clone();
+                actions = actions.child(
+                    action(colors, "open-app-browser", "Open in browser", false).on_click(
+                        cx.listener(move |s, _, _, cx| {
+                            s.open_html_in_browser(document.clone(), cx)
+                        }),
+                    ),
+                );
+            }
             body = body.p_4().gap_3().child(
                 row()
                     .child(
@@ -403,6 +419,9 @@ impl Servers {
         }
         match preview {
             Some(Preview::Html(doc, mode)) => {
+                if doc.app.is_some() {
+                    return body.flex_1().min_h_0().child(self.html.element(cx));
+                }
                 let mut tabs = row().gap_1();
                 for (choice, title) in [
                     (HtmlMode::Page, "Preview"),
@@ -545,10 +564,20 @@ async fn package_document(
     Ok(HtmlDocument {
         source,
         input: Some(input),
+        app: None,
     })
 }
 async fn preview_revision(client: &Daemon, chat: Uuid, file: &ArtifactRevision) -> Result<Preview> {
     use gpui::ImageFormat;
+    if file.filename == web_app::FILENAME {
+        let bundle = client.artifact_bundle(chat, file).await?;
+        let files = tokio::task::spawn_blocking(move || AppFiles::read(bundle)).await??;
+        let app = Arc::new(WebApp::start(files).await?);
+        return Ok(Preview::Html(
+            Arc::new(HtmlDocument::web_app(app)),
+            HtmlMode::Page,
+        ));
+    }
     if file.filename.ends_with(".wakefold.zip") {
         return Ok(Preview::Html(
             Arc::new(package_document(client, chat, file).await?),
@@ -641,6 +670,7 @@ async fn preview_revision(client: &Daemon, chat: Uuid, file: &ArtifactRevision) 
             Arc::new(HtmlDocument {
                 source: String::from_utf8(bytes)?,
                 input: None,
+                app: None,
             }),
             HtmlMode::Page,
         ));

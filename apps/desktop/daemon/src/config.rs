@@ -307,6 +307,11 @@ impl Runtime {
         let mut guides = BTreeMap::new();
         for (name, description, instructions) in [
             (
+                "webapp",
+                "Create and iterate on browser apps with multi-file source, live previews, and downloadable revisions.",
+                include_str!("../skills/webapp/SKILL.md"),
+            ),
+            (
                 "dashboard",
                 "Build and revise an interactive HTML dashboard with separate JSON data and a live preview.",
                 include_str!("../skills/dashboard/SKILL.md"),

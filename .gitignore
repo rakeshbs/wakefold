@@ -2,3 +2,5 @@
 /PLAN.md
 /apps/desktop/daemon/dashboard-viewer/node_modules/
 /apps/desktop/daemon/dashboard-viewer/dist/
+/apps/desktop/daemon/src/sandbox/web-app/node_modules/
+/apps/desktop/daemon/src/sandbox/web-app/dist/

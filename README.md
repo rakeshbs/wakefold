@@ -265,6 +265,34 @@ to 4 MiB.
 
 Published copies survive restarts and workspace edits. The run's event stream records the revision it delivered.
 
+### Build and revise a web app
+
+In a new chat, load `webapp` and `artifacts`. Create a directory with an
+`index.html` entry point and its CSS, JavaScript, images, or data. Pass that
+agent-relative directory to `artifacts.preview` and use relative URLs for
+assets and links. Wakefold opens the app in the shared viewer and gives it
+its own local preview origin. Use hash-based routing for single-page apps.
+
+Register a compiled app's output directory with `build_only: true` after
+its first successful build. Use `workspace.run_command` with that directory
+as `preview_directory` for subsequent builds. A failed build leaves the last
+successful preview open, with the error visible in the preview panel.
+
+Pass `directory` to `artifacts.publish` to capture a runnable revision.
+Optionally pass `source_directory` to include an editable project under
+`source/` in the download. Build output goes at the root of the ZIP, and
+Wakefold serves that output in its viewer. The package excludes hidden files
+and `node_modules`. Reuse the returned `artifact_id` after a follow-up edit
+to keep the revisions together.
+
+The sandbox image includes Node, locked Svelte and Vite dependencies, and
+a shadcn-svelte task tracker starter. Rebuild the image to install the starter
+at `/usr/local/share/wakefold/web-app/starter`. On Linux with Bubblewrap,
+plain apps work with the existing tools. For the starter, provision its
+dependencies from the lockfile on the host before launching the guest.
+The preview runs browser code with local assets. Hosting backend processes
+or databases requires a separate runtime.
+
 ### Build an interactive dashboard
 
 In a new chat, load the `dashboard` and `artifacts` skills. Write

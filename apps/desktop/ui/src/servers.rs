@@ -9,6 +9,7 @@ mod html;
 mod mcp;
 mod pdf;
 mod transcript;
+pub(crate) mod web_app;
 #[cfg(test)]
 mod workflow_test;
 use crate::{
@@ -95,6 +96,7 @@ pub(crate) struct Servers {
     watch_version: u64,
     artifacts: artifacts::Artifacts,
     opened_files: Vec<tempfile::TempDir>,
+    opened_apps: Vec<std::sync::Arc<web_app::WebApp>>,
     mcp: Option<mcp::McpView>,
     moving_window: bool,
     /// Whether the open chat was running at the last snapshot, so the avatar
@@ -162,6 +164,7 @@ impl Servers {
             watch_version: 0,
             artifacts: Default::default(),
             opened_files: Vec::new(),
+            opened_apps: Vec::new(),
             mcp: None,
             moving_window: false,
             busy_seen: None,

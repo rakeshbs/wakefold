@@ -9757,6 +9757,7 @@ name = "wakefold-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "base64 0.22.1",
  "dirs 5.0.1",
  "futures-util",
@@ -9765,6 +9766,8 @@ dependencies = [
  "gpui-webview",
  "image",
  "lb-wry",
+ "mime_guess",
+ "percent-encoding",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
@@ -9778,6 +9781,7 @@ dependencies = [
  "unicode-segmentation",
  "uuid",
  "wakefold-chat-ui",
+ "zip",
 ]
 
 [[package]]

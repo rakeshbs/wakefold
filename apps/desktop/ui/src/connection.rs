@@ -145,6 +145,10 @@ pub struct DashboardDraft {
     pub title: String,
     pub view_revision: String,
     pub input_revision: Option<String>,
+    #[serde(default)]
+    pub web_app: bool,
+    #[serde(default)]
+    pub warning: Option<String>,
 }
 
 pub enum Update {
@@ -488,6 +492,45 @@ impl Daemon {
     }
 
     pub async fn dashboard_draft(&self, chat: Uuid, draft: &DashboardDraft) -> Result<Value> {
+        self.get(&Self::dashboard_path(chat, draft)?).await
+    }
+
+    pub(crate) async fn draft_bundle(&self, chat: Uuid, draft: &DashboardDraft) -> Result<Vec<u8>> {
+        let path = Self::dashboard_path(chat, draft)?;
+        let revision = &draft.view_revision;
+        ensure!(
+            revision.len() == 64 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid preview revision"
+        );
+        self.app_bundle(&format!("{path}/bundle/{revision}")).await
+    }
+
+    pub(crate) async fn artifact_bundle(
+        &self,
+        chat: Uuid,
+        file: &ArtifactRevision,
+    ) -> Result<Vec<u8>> {
+        self.app_bundle(&format!(
+            "artifacts/{}/revisions/{}?chat_id={chat}",
+            file.artifact_id, file.revision
+        ))
+        .await
+    }
+
+    async fn app_bundle(&self, path: &str) -> Result<Vec<u8>> {
+        let mut response = self.request(path)?.send().await?.error_for_status()?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            ensure!(
+                bytes.len() + chunk.len() <= crate::servers::web_app::MAX_BYTES,
+                "App archive is too large"
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+
+    fn dashboard_path(chat: Uuid, draft: &DashboardDraft) -> Result<String> {
         let id = &draft.dashboard_id;
         ensure!(
             id.strip_prefix("wakefold-").is_some_and(|key| {
@@ -495,8 +538,7 @@ impl Daemon {
             }),
             "Invalid dashboard ID"
         );
-        self.get(&format!("chats/{chat}/dashboards/{}/{id}", draft.agent_id))
-            .await
+        Ok(format!("chats/{chat}/dashboards/{}/{id}", draft.agent_id))
     }
     async fn socket(&self, run: i64, after: u64) -> Result<Socket> {
         let mut url = self.url.join(&format!("runs/{run}/events?after={after}"))?;

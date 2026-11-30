@@ -263,6 +263,11 @@ pub(crate) fn read(agent: &Dir, path: &str, limit: usize) -> Result<Vec<u8>, Dae
     read_limited(&dir, name, limit)
 }
 
+pub(crate) fn open_directory(agent: &Dir, path: &str) -> Result<Dir, DaemonError> {
+    let (parent, name) = parent(agent, path, false)?;
+    Ok(parent.open_dir_nofollow(name)?)
+}
+
 pub(crate) fn read_limited(dir: &Dir, name: &str, limit: usize) -> Result<Vec<u8>, DaemonError> {
     let mut bytes = Vec::new();
     regular_file(dir, name)?

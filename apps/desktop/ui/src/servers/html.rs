@@ -1,5 +1,6 @@
-//! Interactive HTML is always loaded into an opaque-origin frame, separate from the daemon.
+//! Display standalone HTML or a packaged app in a preview isolated from the daemon.
 
+use super::web_app::WebApp;
 use super::*;
 use std::sync::Arc;
 
@@ -7,9 +8,18 @@ use std::sync::Arc;
 pub(super) struct HtmlDocument {
     pub(super) source: String,
     pub(super) input: Option<String>,
+    pub(super) app: Option<Arc<WebApp>>,
 }
 
 impl HtmlDocument {
+    pub(super) fn web_app(app: Arc<WebApp>) -> Self {
+        Self {
+            source: String::new(),
+            input: None,
+            app: Some(app),
+        }
+    }
+
     fn payload(&self) -> String {
         // Escape '<' in JSON so neither file can end the host's script element.
         serde_json::json!([self.source, self.input])
@@ -54,13 +64,24 @@ impl HtmlSurface {
                 && stream == self.stream
                 && let (Some(view), Some(doc)) = (&self.view, &document)
             {
-                let script = match state {
-                    Some(snapshot) => format!("updateDashboard({snapshot})"),
-                    None => format!("showDocument({})", doc.payload()),
+                let script = match (&doc.app, state) {
+                    (Some(app), _)
+                        if self
+                            .current
+                            .as_ref()
+                            .and_then(|d| d.app.as_ref())
+                            .is_some_and(|old| Arc::ptr_eq(old, app)) =>
+                    {
+                        "location.reload()".into()
+                    }
+                    (Some(_), _) => String::new(),
+                    (None, Some(snapshot)) => format!("updateDashboard({snapshot})"),
+                    (None, None) => format!("showDocument({})", doc.payload()),
                 };
-                if view
-                    .update(cx, |v, _| v.raw().evaluate_script(&script))
-                    .is_ok()
+                if !script.is_empty()
+                    && view
+                        .update(cx, |v, _| v.raw().evaluate_script(&script))
+                        .is_ok()
                 {
                     self.current = document;
                     return;
@@ -72,11 +93,19 @@ impl HtmlSurface {
             if let Some(document) = &self.current {
                 let builder = wry::WebViewBuilder::new()
                     .with_incognito(true)
-                    .with_html(document.page())
-                    .with_navigation_handler(|url| {
-                        matches!(url.as_str(), "about:blank" | "about:srcdoc")
-                    })
                     .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
+                let builder = if let Some(app) = &document.app {
+                    let origin = app.url().to_owned();
+                    builder
+                        .with_url(app.url())
+                        .with_navigation_handler(move |url| url.starts_with(&origin))
+                } else {
+                    builder
+                        .with_html(document.page())
+                        .with_navigation_handler(|url| {
+                            matches!(url.as_str(), "about:blank" | "about:srcdoc")
+                        })
+                };
                 if !cfg!(test) {
                     self.view = gpui_webview::WebView::build(builder, window, cx)
                         .ok()
@@ -107,6 +136,13 @@ impl Servers {
         document: Arc<HtmlDocument>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(app) = &document.app {
+            if !self.opened_apps.iter().any(|open| Arc::ptr_eq(open, app)) {
+                self.opened_apps.push(app.clone());
+            }
+            cx.open_url(app.url());
+            return;
+        }
         let operation = self.runtime.spawn_blocking(move || -> Result<_> {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("preview.html");

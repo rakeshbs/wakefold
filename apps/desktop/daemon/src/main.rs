@@ -16,6 +16,7 @@ mod replay;
 mod sandbox;
 mod server;
 mod titles;
+mod web_app;
 mod web_search;
 
 #[cfg(test)]

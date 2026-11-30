@@ -18,6 +18,8 @@ struct Command {
     argv: Vec<String>,
     /// Optional guest working directory, relative to your agent folder or an absolute guest path.
     cwd: Option<String>,
+    /// Optional registered build output directory, relative to your agent folder.
+    preview_directory: Option<String>,
 }
 
 struct RunCommand(Arc<Sandbox>);
@@ -27,7 +29,11 @@ pub(super) async fn execute(
     workspace: &RunWorkspace,
     args: &Value,
 ) -> Result<Value, DaemonError> {
-    let Command { argv, cwd } = serde_json::from_value(args.clone())?;
+    let Command {
+        argv,
+        cwd,
+        preview_directory,
+    } = serde_json::from_value(args.clone())?;
     if argv.is_empty()
         || argv.len() > 128
         || argv[0].is_empty()
@@ -35,6 +41,9 @@ pub(super) async fn execute(
             .iter()
             .any(|arg| arg.contains('\0') || arg.len() > 128 * 1024)
         || cwd
+            .as_ref()
+            .is_some_and(|path| path.is_empty() || path.contains('\0') || path.len() > 4096)
+        || preview_directory
             .as_ref()
             .is_some_and(|path| path.is_empty() || path.contains('\0') || path.len() > 4096)
     {
@@ -56,8 +65,9 @@ pub(super) async fn execute(
         .await
         .unwrap_or_else(|e| json!({"error": e.to_string()}));
     tokio::task::spawn_blocking(move || {
-        // Even an unsuccessful command may have written valid output before it exited.
-        if let Err(e) = preview::after_command(&agent, &private, &mut result) {
+        if let Err(e) =
+            preview::after_command(&agent, &private, preview_directory.as_deref(), &mut result)
+        {
             result["preview_warning"] = json!(e.to_string());
         }
         drop(lock);
@@ -79,7 +89,7 @@ impl Tool for RunCommand {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             "run_command",
-            "Run a Linux executable with argv in your conversation sandbox. Starts in /workspace/agents/<your ID>. Use ls, cat, nl, grep, sed, awk, find, sh or python3. Each call is a fresh process. Returns exit_code, stdout, stderr, timed_out and truncation flags. Generated files persist. Use artifacts.edit_file for versioned source diffs and artifacts.publish to deliver files.",
+            "Run a Linux executable with argv in your conversation sandbox. Starts in /workspace/agents/<your ID>. Use ls, cat, nl, grep, sed, awk, find, sh or python3. Each call is a fresh process. Returns exit_code, stdout, stderr, timed_out and truncation flags. Generated files persist. Set preview_directory to the registered app directory to refresh its preview on a successful build. Use artifacts.edit_file for versioned source diffs and artifacts.publish to deliver files.",
             schema_for!(Command).to_value(),
         )
     }

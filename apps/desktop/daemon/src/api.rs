@@ -100,6 +100,10 @@ pub(crate) fn router(
             "/chats/{chat_id}/dashboards/{agent_id}/{dashboard_id}",
             get(dashboard_draft),
         )
+        .route(
+            "/chats/{chat_id}/dashboards/{agent_id}/{dashboard_id}/bundle/{revision}",
+            get(app_draft),
+        )
         .route("/approvals", get(pending_approvals))
         .route("/approvals/{wait_id}", post(resolve_approval))
         .route(
@@ -159,6 +163,35 @@ async fn dashboard_draft(
                 .ok_or(ApiError(StatusCode::NOT_FOUND, "unknown dashboard draft"))
         })
         .await
+}
+
+async fn app_draft(
+    State(state): State<AppState>,
+    Path((chat, agent, draft, revision)): Path<(ChatId, AgentId, String, String)>,
+) -> Result<Response, ApiError> {
+    let workspace = state.workspace_root.clone();
+    let bytes = state
+        .database(move |store| {
+            if store.chat_is_deleted(chat).map_err(ApiError::internal)? {
+                return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
+            }
+            crate::preview::app_bundle(&workspace, chat, agent, &draft, &revision)
+                .map_err(ApiError::internal)?
+                .ok_or(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "unknown app draft revision",
+                ))
+        })
+        .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip"),
+            (header::CONTENT_DISPOSITION, "attachment"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 async fn mcp_inventory(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {

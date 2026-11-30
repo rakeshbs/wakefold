@@ -1,4 +1,4 @@
-//! Track explicitly previewed agent files. The current pointer advances only after both files validate.
+//! Track explicitly previewed agent files and app directories as validated snapshots.
 
 use std::path::Path;
 
@@ -10,19 +10,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wakefold::{AgentId, ChatId, Tool, ToolContext, ToolError, ToolRecovery, ToolSpec};
 
-use crate::{DaemonError, files, package::LIMIT};
+use crate::{DaemonError, files, package::LIMIT, web_app};
 
 const DIRECTORY: &str = ".wakefold-previews";
 const CURRENT: &str = "current.json";
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Definition {
     title: String,
     /// The HTML file relative to your own workspace.
-    path: String,
+    path: Option<String>,
     /// The separate JSON source made available to the page as ./input.json.
     input_path: Option<String>,
+    /// The agent-relative directory containing a web app's index.html and assets.
+    directory: Option<String>,
+    /// For compiled apps, refresh only after a command names this preview_directory and succeeds.
+    #[serde(default)]
+    build_only: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -30,6 +35,8 @@ struct Checkpoint {
     definition: Definition,
     view_revision: String,
     input_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -39,6 +46,8 @@ pub(crate) struct DraftSummary {
     pub(crate) title: String,
     pub(crate) view_revision: String,
     pub(crate) input_revision: Option<String>,
+    pub(crate) web_app: bool,
+    pub(crate) warning: Option<String>,
 }
 
 impl Checkpoint {
@@ -54,6 +63,8 @@ impl Checkpoint {
             title: self.definition.title,
             view_revision: self.view_revision,
             input_revision: self.input_revision,
+            web_app: self.definition.directory.is_some(),
+            warning: self.warning,
         }
     }
 }
@@ -62,7 +73,7 @@ pub(crate) struct PreviewTool;
 #[async_trait]
 impl Tool for PreviewTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new("preview", "Open a live preview of an HTML page. For a dashboard, create the view and a separate input JSON first (empty data is fine), then call this once with their agent-relative paths. The page can fetch('./input.json'). Each successful file edit refreshes the open draft. Publish both files together when finished.", schema_for!(Definition).to_value()).with_recovery(ToolRecovery::RetryAfterCrash)
+        ToolSpec::new("preview", "Open a live preview. Pass path for an HTML file and input_path for optional dashboard data. For a web app with index.html and assets, pass directory instead of path. Use build_only for compiled projects and name the same directory in workspace.run_command's preview_directory after registration. Source edits refresh plain apps automatically.", schema_for!(Definition).to_value()).with_recovery(ToolRecovery::RetryAfterCrash)
     }
     async fn call(&self, _: &Value) -> Result<Value, ToolError> {
         Err(ToolError::new("Preview requires an agent workspace"))
@@ -96,9 +107,19 @@ pub(super) fn register(
     private: &Dir,
     definition: Definition,
 ) -> Result<Value, DaemonError> {
+    let (kind, target) = match (&definition.path, &definition.directory) {
+        (Some(path), None) if !definition.build_only => ("file", path),
+        (None, Some(directory)) if definition.input_path.is_none() => ("app", directory),
+        _ => {
+            return Err(
+                "Specify either path or directory, with build_only available for directories"
+                    .into(),
+            );
+        }
+    };
     if definition.title.trim().is_empty()
         || definition.title.len() > 512
-        || definition.path.len() > 4096
+        || target.len() > 4096
         || definition
             .input_path
             .as_ref()
@@ -107,15 +128,40 @@ pub(super) fn register(
         return Err("Use a short title and valid workspace paths".into());
     }
     let (_operations, _lock) = files::lock_workspace(private)?;
-    let id = format!(
-        "wakefold-{}",
-        &files::version(definition.path.as_bytes())[..32]
-    );
+    let id = if kind == "app" {
+        app_preview_id(target)
+    } else {
+        format!("wakefold-{}", &files::version(target.as_bytes())[..32])
+    };
     files::ensure_dir(private, DIRECTORY)?;
     let root = private.open_dir_nofollow(DIRECTORY)?;
     files::ensure_dir(&root, &id)?;
     snapshot(agent, &root.open_dir_nofollow(&id)?, definition)?;
     Ok(json!({"kind":"artifact_preview","preview_id":id}))
+}
+
+fn app_preview_id(directory: &str) -> String {
+    let identity = format!("app:{directory}");
+    format!("wakefold-{}", &files::version(identity.as_bytes())[..32])
+}
+
+// The caller holds the same workspace lock as successful builds and file edits.
+pub(crate) fn check_app_publication(
+    agent: &Dir,
+    private: &Dir,
+    directory: &str,
+) -> Result<(), DaemonError> {
+    if let Some((_, current)) = checkpoint(private, &app_preview_id(directory))?
+        && current.definition.build_only
+    {
+        if current.warning.is_some() {
+            return Err("The registered app build failed. Run a successful build with preview_directory before publishing.".into());
+        }
+        if files::version(&web_app::draft(agent, directory)?) != current.view_revision {
+            return Err("The app output differs from the last successful preview. Run the build with preview_directory before publishing.".into());
+        }
+    }
+    Ok(())
 }
 
 // Each blob is immutable. An interruption can leave an unused blob but never a mismatched pair.
@@ -129,10 +175,19 @@ fn blob(dir: &Dir, bytes: &[u8]) -> Result<String, DaemonError> {
 }
 
 fn snapshot(agent: &Dir, dir: &Dir, definition: Definition) -> Result<bool, DaemonError> {
-    let html = files::read(agent, &definition.path, LIMIT)?;
-    if std::str::from_utf8(&html)?.trim().is_empty() {
-        return Err("Empty HTML file".into());
-    }
+    let view = if let Some(directory) = &definition.directory {
+        web_app::draft(agent, directory)?
+    } else {
+        let html = files::read(
+            agent,
+            definition.path.as_deref().ok_or("Missing preview file")?,
+            LIMIT,
+        )?;
+        if std::str::from_utf8(&html)?.trim().is_empty() {
+            return Err("Empty HTML file".into());
+        }
+        html
+    };
     let input_revision = if let Some(path) = &definition.input_path {
         let input = files::read(agent, path, LIMIT)?;
         serde_json::from_slice::<Value>(&input)?;
@@ -140,12 +195,28 @@ fn snapshot(agent: &Dir, dir: &Dir, definition: Definition) -> Result<bool, Daem
     } else {
         None
     };
-    let current = Checkpoint {
+    let next = Checkpoint {
         definition,
         input_revision,
-        view_revision: blob(dir, &html)?,
+        view_revision: blob(dir, &view)?,
+        warning: None,
     };
-    let bytes = serde_json::to_vec(&current)?;
+    let previous = Checkpoint::read(dir).ok();
+    let changed = save_checkpoint(dir, &next)?;
+    if changed
+        && next.definition.directory.is_some()
+        && let Some(old) = previous
+        && old.view_revision != next.view_revision
+        && valid_revision(&old.view_revision)
+    {
+        // A reader with an already opened file can finish even after the previous draft expires.
+        let _ = dir.remove_file(old.view_revision);
+    }
+    Ok(changed)
+}
+
+fn save_checkpoint(dir: &Dir, current: &Checkpoint) -> Result<bool, DaemonError> {
+    let bytes = serde_json::to_vec(current)?;
     if dir.try_exists(CURRENT)? && files::read_limited(dir, CURRENT, 16384)? == bytes {
         return Ok(false);
     }
@@ -189,17 +260,24 @@ pub(crate) fn refresh(
         return Ok(());
     };
     let (_operations, _lock) = files::lock_workspace(private)?;
-    refresh_matching(agent, &root, Some(path), result)
+    refresh_matching(agent, &root, Refresh::Edit(path), result)
+}
+
+enum Refresh<'a> {
+    Edit(&'a str),
+    #[cfg(feature = "sandbox")]
+    Command(Option<&'a str>),
 }
 
 #[cfg(feature = "sandbox")]
 pub(crate) fn after_command(
     agent: &Dir,
     private: &Dir,
+    preview_directory: Option<&str>,
     result: &mut Value,
 ) -> Result<(), DaemonError> {
     if let Some(root) = registered(private)? {
-        refresh_matching(agent, &root, None, result)?;
+        refresh_matching(agent, &root, Refresh::Command(preview_directory), result)?;
     }
     Ok(())
 }
@@ -207,23 +285,69 @@ pub(crate) fn after_command(
 fn refresh_matching(
     agent: &Dir,
     root: &Dir,
-    path: Option<&str>,
+    refresh: Refresh<'_>,
     result: &mut Value,
 ) -> Result<(), DaemonError> {
-    each(root, |_, dir, current| {
-        let definition = current.definition;
-        if path.is_none_or(|p| definition.path == p || definition.input_path.as_deref() == Some(p))
-        {
-            match snapshot(agent, &dir, definition) {
-                Err(e) => {
-                    result["preview_warning"] = json!(format!("Showing the previous preview: {e}"))
-                }
-                Ok(true) => result["kind"] = json!("artifact_preview"),
-                Ok(false) => (),
+    let mut changed = false;
+    each(root, |_, dir, mut current| {
+        let definition = &current.definition;
+        let matches = match (&refresh, definition.directory.as_deref()) {
+            (Refresh::Edit(path), None) => {
+                definition.path.as_deref() == Some(path)
+                    || definition.input_path.as_deref() == Some(path)
             }
+            (Refresh::Edit(path), Some(directory)) => {
+                !definition.build_only && Path::new(path).starts_with(directory)
+            }
+            #[cfg(feature = "sandbox")]
+            (Refresh::Command(_), None) => true,
+            #[cfg(feature = "sandbox")]
+            (Refresh::Command(target), Some(directory)) => {
+                target.map_or(!definition.build_only, |target| target == directory)
+            }
+        };
+        if !matches {
+            return Ok(());
+        }
+        #[cfg(feature = "sandbox")]
+        if let (Refresh::Command(target), Some(directory)) = (&refresh, &definition.directory)
+            && (result["exit_code"] != 0 || result["timed_out"] == true)
+        {
+            if *target == Some(directory.as_str()) {
+                let detail = result["stderr"]
+                    .as_str()
+                    .or_else(|| result["error"].as_str())
+                    .unwrap_or("")
+                    .trim();
+                let detail: String = detail.chars().take(1500).collect();
+                let message = if detail.is_empty() {
+                    "Build failed. Showing the previous preview.".to_owned()
+                } else {
+                    format!("Build failed. Showing the previous preview.\n{detail}")
+                };
+                result["preview_warning"] = json!(&message);
+                current.warning = Some(message);
+                changed |= save_checkpoint(&dir, &current)?;
+            }
+            return Ok(());
+        }
+        match snapshot(agent, &dir, definition.clone()) {
+            Err(error) => {
+                let message = format!("Showing the previous preview. {error}");
+                result["preview_warning"] = json!(&message);
+                if current.definition.directory.is_some() {
+                    current.warning = Some(message);
+                    changed |= save_checkpoint(&dir, &current)?;
+                }
+            }
+            Ok(updated) => changed |= updated,
         }
         Ok(())
-    })
+    })?;
+    if changed {
+        result["kind"] = json!("artifact_preview");
+    }
+    Ok(())
 }
 
 fn list(agent: &Dir, agent_id: AgentId, drafts: &mut Vec<DraftSummary>) -> Result<(), DaemonError> {
@@ -237,6 +361,30 @@ fn list(agent: &Dir, agent_id: AgentId, drafts: &mut Vec<DraftSummary>) -> Resul
 }
 
 pub(crate) fn load(agent: &Dir, id: &str) -> Result<Option<Value>, DaemonError> {
+    let Some((dir, current)) = checkpoint(agent, id)? else {
+        return Ok(None);
+    };
+    if current.definition.directory.is_some() {
+        return Ok(Some(
+            json!({"web_app":true, "title":current.definition.title}),
+        ));
+    }
+    let read = |hash: &str| -> Result<String, DaemonError> {
+        if !valid_revision(hash) {
+            return Err("Invalid preview revision".into());
+        }
+        Ok(String::from_utf8(files::read_limited(&dir, hash, LIMIT)?)?)
+    };
+    Ok(Some(
+        json!({"source":read(&current.view_revision)?, "input_text":current.input_revision.as_deref().map(read).transpose()?, "title":current.definition.title}),
+    ))
+}
+
+fn valid_revision(revision: &str) -> bool {
+    revision.len() == 64 && revision.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+fn checkpoint(agent: &Dir, id: &str) -> Result<Option<(Dir, Checkpoint)>, DaemonError> {
     if !files::valid_key(id) {
         return Ok(None);
     }
@@ -249,15 +397,7 @@ pub(crate) fn load(agent: &Dir, id: &str) -> Result<Option<Value>, DaemonError> 
         Err(e) => return Err(e.into()),
     };
     let current = Checkpoint::read(&dir)?;
-    let read = |hash: &str| -> Result<String, DaemonError> {
-        if hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return Err("Invalid preview revision".into());
-        }
-        Ok(String::from_utf8(files::read_limited(&dir, hash, LIMIT)?)?)
-    };
-    Ok(Some(
-        json!({"source":read(&current.view_revision)?, "input_text":current.input_revision.as_deref().map(read).transpose()?, "title":current.definition.title}),
-    ))
+    Ok(Some((dir, current)))
 }
 
 fn open_agents(root: &Path, chat: ChatId) -> std::io::Result<Dir> {
@@ -298,7 +438,46 @@ pub(crate) fn load_draft(
     agent: AgentId,
     id: &str,
 ) -> Result<Option<Value>, DaemonError> {
-    if agent.get() <= 0 || !files::valid_key(id) {
+    let Some(agent_dir) = draft_agent(root, chat, agent)? else {
+        return Ok(None);
+    };
+    load(&agent_dir, id)
+}
+
+pub(crate) fn app_bundle(
+    root: &Path,
+    chat: ChatId,
+    agent: AgentId,
+    id: &str,
+    revision: &str,
+) -> Result<Option<Vec<u8>>, DaemonError> {
+    let Some(agent_dir) = draft_agent(root, chat, agent)? else {
+        return Ok(None);
+    };
+    let Some((dir, current)) = checkpoint(&agent_dir, id)? else {
+        return Ok(None);
+    };
+    if current.definition.directory.is_none()
+        || !valid_revision(revision)
+        || current.view_revision != revision
+    {
+        return Ok(None);
+    }
+    match files::read_limited(&dir, revision, web_app::MAX_BYTES) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn draft_agent(root: &Path, chat: ChatId, agent: AgentId) -> Result<Option<Dir>, DaemonError> {
+    if agent.get() <= 0 {
         return Ok(None);
     }
     let agent_dir = match open_agents(root, chat)
@@ -308,5 +487,53 @@ pub(crate) fn load_draft(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    load(&agent_dir, id)
+    Ok(Some(agent_dir))
+}
+
+#[cfg(all(test, feature = "sandbox"))]
+mod tests {
+    use super::*;
+    use wakefold::WorkspaceStore;
+
+    #[test]
+    fn failed_build_keeps_last_app_checkpoint() -> Result<(), DaemonError> {
+        let temp = tempfile::tempdir()?;
+        let mut store = WorkspaceStore::open(temp.path())?;
+        let workspace = store.open_run_workspace(ChatId::new_v4(), "build")?;
+        let agent = files::open_agent(&workspace)?;
+        let private = crate::private_workspace::open(&workspace)?;
+        agent.create_dir("dist")?;
+        agent.write("dist/index.html", "<h1>Working build</h1>")?;
+        let result = register(
+            &agent,
+            &private,
+            serde_json::from_value(json!({
+                "title": "App", "directory": "dist", "build_only": true
+            }))?,
+        )?;
+        let id = result["preview_id"].as_str().unwrap();
+        let (_, first) = checkpoint(&private, id)?.unwrap();
+
+        agent.write("dist/index.html", "<h1>New build</h1>")?;
+        refresh(&agent, &private, "dist/index.html", &mut json!({}))?;
+        after_command(&agent, &private, None, &mut json!({"exit_code":0}))?;
+        assert_eq!(
+            checkpoint(&private, id)?.unwrap().1.view_revision,
+            first.view_revision
+        );
+        let mut failed = json!({"exit_code":1,"stderr":"Build stopped after writing HTML"});
+        after_command(&agent, &private, Some("dist"), &mut failed)?;
+        let (_, pending) = checkpoint(&private, id)?.unwrap();
+        assert_eq!(pending.view_revision, first.view_revision);
+        assert!(pending.warning.unwrap().contains("Build stopped"));
+        assert_eq!(failed["kind"], "artifact_preview");
+        assert!(check_app_publication(&agent, &private, "dist").is_err());
+
+        after_command(&agent, &private, Some("dist"), &mut json!({"exit_code":0}))?;
+        let (_, updated) = checkpoint(&private, id)?.unwrap();
+        assert_ne!(updated.view_revision, first.view_revision);
+        assert!(updated.warning.is_none());
+        check_app_publication(&agent, &private, "dist")?;
+        Ok(())
+    }
 }

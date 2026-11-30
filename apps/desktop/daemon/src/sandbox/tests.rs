@@ -64,6 +64,35 @@ fn test_backend() -> Value {
 }
 
 #[tokio::test]
+#[ignore = "requires the sandbox image with the offline web app starter"]
+async fn workspace_command_builds_a_svelte_app_with_default_limits() {
+    let state = tempfile::tempdir().unwrap();
+    let mut store = WorkspaceStore::open(state.path()).unwrap();
+    let workspace = store
+        .open_run_workspace(ChatId::new_v4(), "author")
+        .unwrap();
+    let config = serde_json::from_value(json!({
+        "backend":test_backend(), "memory_mib":256
+    }))
+    .unwrap();
+    let sandbox = Sandbox::new(config, state.path()).await.unwrap();
+    let result = super::command::execute(&sandbox, &workspace, &json!({
+        "argv":["sh", "-ec", concat!(
+            "mkdir tracker && cp -R /usr/local/share/wakefold/web-app/starter/. tracker/ ",
+            "&& ln -s /usr/local/share/wakefold/web-app/node_modules tracker/node_modules ",
+            "&& cd tracker && node --v8-pool-size=2 ./node_modules/vite/bin/vite.js build --configLoader runner ",
+            "&& test -s dist/index.html"
+        )]
+    })).await;
+    let stop = wakefold::CancellationToken::new();
+    stop.cancel();
+    sandbox.maintain(&stop).await;
+    let result = result.unwrap();
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert_eq!(result["timed_out"], false);
+}
+
+#[tokio::test]
 #[ignore = "requires a real sandbox with the PDF authoring toolchain"]
 async fn workspace_command_builds_pdfs_with_the_bundled_tools() {
     let state = tempfile::tempdir().unwrap();

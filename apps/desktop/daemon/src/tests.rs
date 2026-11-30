@@ -4,6 +4,7 @@ mod continuation;
 mod dashboard;
 mod dynamic;
 mod pdf;
+mod web_app;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

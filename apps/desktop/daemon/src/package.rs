@@ -16,7 +16,7 @@ use wakefold::{
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use crate::{DaemonError, files};
+use crate::{DaemonError, files, preview, web_app};
 
 pub(crate) const HTML: &str = "dashboard.html";
 pub(crate) const INPUT: &str = "input.json";
@@ -33,9 +33,13 @@ pub(crate) struct Publish {
 struct PublishFiles {
     title: String,
     /// File relative to your agent folder, an absolute /workspace/agents/... file, or the path returned by a file tool.
-    path: String,
+    path: Option<String>,
     /// For a dashboard pass its separate JSON file in the same call.
     input_path: Option<String>,
+    /// For a web app, pass the agent-relative directory containing index.html and its assets.
+    directory: Option<String>,
+    /// Optional agent-relative project directory for the editable sources of a built web app.
+    source_directory: Option<String>,
     /// Supply the existing artifact ID to publish its next revision.
     artifact_id: Option<i64>,
 }
@@ -43,7 +47,7 @@ struct PublishFiles {
 #[async_trait]
 impl Tool for Publish {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new("publish", "Publish a file or one interactive dashboard revision. For dashboards pass the HTML path and the separate input_path together. The page can fetch('./input.json').", schema_for!(PublishFiles).to_value())
+        ToolSpec::new("publish", "Publish a file, dashboard, or web app revision. Pass path for a file and input_path for its optional dashboard data. For a web app, pass directory instead of path. Include source_directory if the app was built from a separate project. Reuse artifact_id to publish a new revision.", schema_for!(PublishFiles).to_value())
             .with_recovery(ToolRecovery::RetryAfterCrash)
     }
     async fn call(&self, _: &Value) -> Result<Value, ToolError> {
@@ -66,14 +70,21 @@ impl Tool for Publish {
             .ok_or_else(|| ToolError::new("Missing durable publication key"))?
             .to_owned();
         let peers = self.read_peers.get(&workspace.agent_id()).cloned();
-        let path = tokio::task::spawn_blocking(move || {
-            freeze(
+        let path = tokio::task::spawn_blocking(move || match (&args.path, &args.directory) {
+            (Some(path), None) if args.source_directory.is_none() => {
+                let source = workspace_path(path)?;
+                freeze(
+                    &workspace,
+                    &key,
+                    Snapshot::File(&source, args.input_path.as_deref(), peers.as_deref()),
+                )
+            }
+            (None, Some(directory)) if args.input_path.is_none() => freeze(
                 &workspace,
                 &key,
-                &args.path,
-                args.input_path.as_deref(),
-                peers.as_deref(),
-            )
+                Snapshot::WebApp(directory, args.source_directory.as_deref()),
+            ),
+            _ => Err("Specify either path (with optional input_path) or directory (with optional source_directory)".into()),
         })
         .await
         .map_err(|e| ToolError::new(e.to_string()))?;
@@ -185,18 +196,20 @@ fn dashboard_bytes(
     Ok(data)
 }
 
+enum Snapshot<'a> {
+    File(&'a Path, Option<&'a str>, Option<&'a [AgentId]>),
+    WebApp(&'a str, Option<&'a str>),
+}
+
 fn freeze(
     workspace: &RunWorkspace,
     key: &str,
-    source: &str,
-    input: Option<&str>,
-    peers: Option<&[AgentId]>,
+    snapshot: Snapshot<'_>,
 ) -> Result<PathBuf, DaemonError> {
-    let source = workspace_path(source)?;
-    let filename = if input.is_some() {
-        FILENAME.as_ref()
-    } else {
-        source.file_name().ok_or("Expected a filename")?
+    let filename = match snapshot {
+        Snapshot::File(_, Some(_), _) => FILENAME.as_ref(),
+        Snapshot::File(source, None, _) => source.file_name().ok_or("Expected a filename")?,
+        Snapshot::WebApp(_, _) => web_app::FILENAME.as_ref(),
     };
     let private = crate::private_workspace::open(workspace)?;
     let (_operations, _lock) = files::lock_workspace(&private)?;
@@ -217,7 +230,16 @@ fn freeze(
     let staged = (|| -> Result<(), DaemonError> {
         let dir = packages.open_dir_nofollow(&staging)?;
         let mut output = dir.create(filename)?;
-        write_snapshot(&mut output, workspace, &source, input, peers)?;
+        match snapshot {
+            Snapshot::File(source, input, peers) => {
+                write_snapshot(&mut output, workspace, source, input, peers)?;
+            }
+            Snapshot::WebApp(directory, source) => {
+                let agent = files::open_agent(workspace)?;
+                preview::check_app_publication(&agent, &private, directory)?;
+                web_app::write(&mut output, &agent, directory, source)?;
+            }
+        }
         output.sync_all()?;
         packages.rename(&staging, &packages, key)?;
         Ok(())
@@ -318,15 +340,27 @@ mod tests {
         let dash = "wakefold-00000000000000000000000000000002";
         fs::write(root.join(&own).join(HTML), b"<h1>Visits</h1>")?;
         fs::write(root.join(&own).join(INPUT), b"[43]")?;
-        assert!(freeze(&owner, dash, HTML, Some("missing.json"), None).is_err());
-        let package = freeze(&owner, dash, HTML, Some(INPUT), None)?;
-        assert_eq!(member(fs::File::open(root.join(package))?, INPUT)?, b"[43]");
-        let frozen = freeze(&owner, key, "data/visits.tsv", None, None)?;
-        fs::write(root.join(&relative), b"44")?;
-        assert_eq!(
-            fs::read(root.join(freeze(&owner, key, "data/visits.tsv", None, None)?))?,
-            b"43"
+        let html = Path::new(HTML);
+        assert!(
+            freeze(
+                &owner,
+                dash,
+                Snapshot::File(html, Some("missing.json"), None)
+            )
+            .is_err()
         );
+        let package = freeze(&owner, dash, Snapshot::File(html, Some(INPUT), None))?;
+        assert_eq!(member(fs::File::open(root.join(package))?, INPUT)?, b"[43]");
+        let freeze_visits = || {
+            freeze(
+                &owner,
+                key,
+                Snapshot::File(Path::new("data/visits.tsv"), None, None),
+            )
+        };
+        let frozen = freeze_visits()?;
+        fs::write(root.join(&relative), b"44")?;
+        assert_eq!(fs::read(root.join(freeze_visits()?))?, b"43");
         assert!(open_source(&owner, &frozen, None).is_err());
         #[cfg(unix)]
         {
