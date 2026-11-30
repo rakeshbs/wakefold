@@ -287,10 +287,8 @@ to verify its page count and text. Publish the PDF with `artifacts.publish`.
 To revise it, apply a unified diff to the saved source with `artifacts.edit_file`,
 rerun the compiler, and publish using the same `artifact_id`.
 
-Saved agents with renderer grants can still use their original tools. The
-native PDF renderer is also available on installations without workspace
-commands. An explicit approval rule on a built-in renderer retains that
-tool and its approval flow.
+The daemon offers the PDF authoring skill when workspace commands are available.
+PDF viewing and HTML dashboard authoring also work with workspace commands disabled.
 
 ## Per-agent sandboxing
 

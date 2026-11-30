@@ -40,22 +40,6 @@ fn legacy_directory(name: &str) -> bool {
         .is_some_and(files::valid_key)
 }
 
-// Older tool receipts may still refer to a rendered file at its former location.
-pub(crate) fn rendered_path(path: &Path) -> PathBuf {
-    let mut parts = path.iter();
-    if parts.next() == Some("agents".as_ref())
-        && let (Some(id), Some(folder)) = (parts.next(), parts.next())
-        && id
-            .to_str()
-            .and_then(|id| id.parse::<i64>().ok())
-            .is_some_and(|id| id > 0)
-        && folder.to_str().is_some_and(legacy_directory)
-    {
-        return Path::new(ROOT).join(id).join(folder).join(parts.as_path());
-    }
-    path.into()
-}
-
 pub(crate) fn migrate(state: &Path) -> io::Result<()> {
     // Run once under the daemon state lock. Future command-created entries can never be imported.
     let marker = state.join("private-workspaces-v1");
@@ -123,24 +107,21 @@ mod tests {
             .join("workspaces")
             .join(ChatId::new_v4().to_string());
         let agent = chat.join("agents/5");
-        let legacy = Path::new("agents/5/.wakefold-dashboards");
+        let legacy = Path::new("agents/5/.wakefold-file-operations");
         fs::create_dir_all(chat.join(legacy))?;
         fs::write(chat.join(legacy).join("saved"), "checkpoint")?;
         fs::write(agent.join("input.json"), "[]")?;
         migrate(state.path())?;
-        assert_eq!(
-            fs::read(chat.join(rendered_path(&legacy.join("saved"))))?,
-            b"checkpoint"
-        );
+        let saved = chat
+            .join(relative(5))
+            .join(".wakefold-file-operations/saved");
+        assert_eq!(fs::read(&saved)?, b"checkpoint");
         assert_eq!(fs::read(agent.join("input.json"))?, b"[]");
         assert!(!chat.join(legacy).exists());
         fs::create_dir(chat.join(legacy))?;
         fs::write(chat.join(legacy).join("saved"), "user file")?;
         migrate(state.path())?;
-        assert_eq!(
-            fs::read(chat.join(rendered_path(&legacy.join("saved"))))?,
-            b"checkpoint"
-        );
+        assert_eq!(fs::read(saved)?, b"checkpoint");
         Ok(())
     }
 }

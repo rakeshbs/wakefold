@@ -2,11 +2,11 @@
 
 mod api;
 mod config;
+#[cfg(feature = "sandbox")]
 mod dashboard;
 mod files;
 mod mcp;
 mod package;
-mod pdf;
 mod preview;
 mod private_workspace;
 mod remote;

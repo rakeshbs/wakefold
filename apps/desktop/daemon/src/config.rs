@@ -107,12 +107,6 @@ pub(crate) struct RegisteredSkill {
     pub(crate) tools: Vec<Box<dyn Tool>>,
 }
 
-pub(crate) struct AuthoringGuide {
-    pub(crate) description: &'static str,
-    pub(crate) instructions: &'static str,
-    pub(crate) legacy_tool: &'static str,
-}
-
 pub(crate) struct SharedProfile {
     pub(crate) provider: Box<dyn Provider>,
     pub(crate) options: RunOptions,
@@ -125,7 +119,7 @@ pub(crate) struct Runtime {
     pub(crate) max_concurrent: NonZeroUsize,
     pub(crate) skills: BTreeMap<String, RegisteredSkill>,
     pub(crate) defaults: wakefold::AgentSettings,
-    pub(crate) guides: BTreeMap<&'static str, AuthoringGuide>,
+    pub(crate) guides: BTreeMap<&'static str, &'static str>,
     pub(crate) profiles: BTreeMap<wakefold::AgentSettings, SharedProfile>,
     pub(crate) mcp_servers: BTreeMap<String, McpServer>,
     pub(crate) chat_titles: bool,
@@ -244,12 +238,6 @@ impl Runtime {
                 return Err(format!("duplicate skill {name}").into());
             }
         }
-        let built_in_pdf = !skills.contains_key("pdf");
-        let built_in_dashboard = !skills.contains_key("dashboard");
-        skills.entry("pdf".into()).or_insert_with(crate::pdf::skill);
-        skills
-            .entry("dashboard".into())
-            .or_insert_with(crate::dashboard::skill);
         skills
             .entry("artifacts".into())
             .or_insert_with(|| crate::files::skill(publish));
@@ -260,25 +248,6 @@ impl Runtime {
                 .or_insert_with(|| sandbox::skill(sandbox.clone()));
         }
         let mut defaults = config.defaults;
-        // Keep explicit approval requirements when a built-in render tool replaces older tools.
-        for (built_in, old, render) in [
-            (built_in_pdf, ["pdf.create", "pdf.update"], "pdf.render"),
-            (
-                built_in_dashboard,
-                ["dashboard.view", "dashboard.input"],
-                "dashboard.render",
-            ),
-        ] {
-            if built_in {
-                for name in old {
-                    if defaults.tool_grants.remove(name) == Some(ToolGrant::RequireApproval) {
-                        defaults
-                            .tool_grants
-                            .insert(render.into(), ToolGrant::RequireApproval);
-                    }
-                }
-            }
-        }
         let saved =
             wakefold::WorkspaceStore::open(&config.state_directory)?.active_agent_settings()?;
         for (name, description, tools) in [
@@ -329,23 +298,26 @@ impl Runtime {
         if let Some(unknown) = defaults.tool_grants.keys().next() {
             return Err(format!("unknown tool {unknown}").into());
         }
-        // A saved catalog may still reference a renderer. Only those profiles
-        // receive its handler. Explicit renderer approvals keep the gated path.
+        defaults.tool_grants = grants;
         let mut guides = BTreeMap::new();
-        if built_in_dashboard {
-            guides.insert("dashboard", crate::dashboard::GUIDE);
-        }
-        if built_in_pdf {
-            guides.insert("pdf", crate::pdf::GUIDE);
-        }
-        defaults.tool_grants = grants.clone();
-        for (name, guide) in &guides {
-            let needs_command = *name == "pdf" && !grants.contains_key("workspace.run_command");
-            if !needs_command && grants.get(guide.legacy_tool) == Some(&ToolGrant::Allow) {
-                defaults.tool_grants.remove(guide.legacy_tool);
-                defaults
-                    .catalog
-                    .insert((*name).into(), guide.description.into());
+        for (name, description, instructions) in [
+            (
+                "dashboard",
+                "Build and revise an interactive HTML dashboard with separate JSON data and a live preview.",
+                include_str!("../skills/dashboard/SKILL.md"),
+            ),
+            (
+                "pdf",
+                "Create and revise PDF documents from editable source using Python or another offline compiler.",
+                include_str!("../skills/pdf/SKILL.md"),
+            ),
+        ] {
+            if name == "pdf" && !defaults.tool_grants.contains_key("workspace.run_command") {
+                continue;
+            }
+            if let Entry::Vacant(entry) = defaults.catalog.entry(name.to_owned()) {
+                entry.insert(description.into());
+                guides.insert(name, instructions);
             }
         }
         let mut profiles = BTreeMap::new();
@@ -356,7 +328,7 @@ impl Runtime {
                 let mut options = RunOptions::new(defaults.max_model_turns.get())
                     .with_token_budget(defaults.token_budget)
                     .with_tool_grants(settings.tool_grants.iter().filter_map(|(name, saved)| {
-                        let current = grants.get(name)?;
+                        let current = defaults.tool_grants.get(name)?;
                         let grant = if *current == ToolGrant::RequireApproval {
                             *current
                         } else {

@@ -1,14 +1,16 @@
 //! Track explicitly previewed agent files. The current pointer advances only after both files validate.
 
+use std::path::Path;
+
 use async_trait::async_trait;
 use cap_fs_ext::DirExt as _;
 use cap_std::fs::Dir;
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use wakefold::{Tool, ToolContext, ToolError, ToolRecovery, ToolSpec};
+use wakefold::{ChatId, Tool, ToolContext, ToolError, ToolRecovery, ToolSpec};
 
-use crate::{DaemonError, dashboard::DraftSummary, files, package::LIMIT};
+use crate::{DaemonError, files, package::LIMIT};
 
 const DIRECTORY: &str = ".wakefold-previews";
 const CURRENT: &str = "current.json";
@@ -28,6 +30,15 @@ struct Checkpoint {
     definition: Definition,
     view_revision: String,
     input_revision: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct DraftSummary {
+    pub(crate) agent_id: i64,
+    pub(crate) dashboard_id: String,
+    pub(crate) title: String,
+    pub(crate) view_revision: String,
+    pub(crate) input_revision: Option<String>,
 }
 
 impl Checkpoint {
@@ -215,11 +226,7 @@ fn refresh_matching(
     })
 }
 
-pub(crate) fn list(
-    agent: &Dir,
-    agent_id: i64,
-    drafts: &mut Vec<DraftSummary>,
-) -> Result<(), DaemonError> {
+fn list(agent: &Dir, agent_id: i64, drafts: &mut Vec<DraftSummary>) -> Result<(), DaemonError> {
     if let Some(root) = registered(agent)? {
         each(&root, |id, _, current| {
             drafts.push(current.summary(agent_id, id));
@@ -251,4 +258,50 @@ pub(crate) fn load(agent: &Dir, id: &str) -> Result<Option<Value>, DaemonError> 
     Ok(Some(
         json!({"source":read(&current.view_revision)?, "input_text":current.input_revision.as_deref().map(read).transpose()?, "title":current.definition.title}),
     ))
+}
+
+fn open_agents(root: &Path, chat: ChatId) -> std::io::Result<Dir> {
+    Dir::open_ambient_dir(root, cap_std::ambient_authority())?
+        .open_dir_nofollow(chat.to_string())?
+        .open_dir_nofollow(crate::private_workspace::ROOT)
+}
+
+pub(crate) fn list_drafts(root: &Path, chat: ChatId) -> Result<Vec<DraftSummary>, DaemonError> {
+    let agents = match open_agents(root, chat) {
+        Ok(agents) => agents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut drafts = Vec::new();
+    for entry in agents.entries()? {
+        let entry = entry?;
+        let agent = entry.file_name();
+        let Some(agent_id) = agent.to_str().and_then(|agent| agent.parse::<i64>().ok()) else {
+            continue;
+        };
+        let Ok(agent_dir) = agents.open_dir_nofollow(agent) else {
+            continue;
+        };
+        list(&agent_dir, agent_id, &mut drafts)?;
+    }
+    drafts.sort_by(|a, b| (a.agent_id, &a.dashboard_id).cmp(&(b.agent_id, &b.dashboard_id)));
+    Ok(drafts)
+}
+
+pub(crate) fn load_draft(
+    root: &Path,
+    chat: ChatId,
+    agent: i64,
+    id: &str,
+) -> Result<Option<Value>, DaemonError> {
+    if agent <= 0 || !files::valid_key(id) {
+        return Ok(None);
+    }
+    let agent_dir =
+        match open_agents(root, chat).and_then(|dir| dir.open_dir_nofollow(agent.to_string())) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+    load(&agent_dir, id)
 }

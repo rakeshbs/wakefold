@@ -208,11 +208,11 @@ fn previews_follow_only_declared_files_and_retain_last_readable_pair() -> Result
     );
     let id = result["preview_id"].as_str().unwrap();
     let draft =
-        || crate::dashboard::load_draft(root, chat, workspace.agent_id(), id).map(|v| v.unwrap());
-    let listings = || crate::dashboard::list_drafts(root, chat);
+        || crate::preview::load_draft(root, chat, workspace.agent_id(), id).map(|v| v.unwrap());
+    let listings = || crate::preview::list_drafts(root, chat);
     let original = listings()?.remove(0);
     assert_eq!(draft()?["input_text"], "25\n");
-    assert!(crate::dashboard::load_draft(root, chat, other.agent_id(), id)?.is_none());
+    assert!(crate::preview::load_draft(root, chat, other.agent_id(), id)?.is_none());
     let edit = |key, version: &Value, old, next| {
         run(
             FileTool::Edit,

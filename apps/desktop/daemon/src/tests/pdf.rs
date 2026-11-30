@@ -1,4 +1,4 @@
-//! Exercise the public PDF tools, publication and a follow-up against a restarted daemon.
+//! Exercise file publication and the desktop PDF reader with a portable two-page fixture.
 use super::*;
 
 const TEST: &str = "tests::pdf::published_reports_survive_restart_and_targeted_edits";
@@ -17,25 +17,6 @@ fn outcome<'a>(messages: &'a [Message], id: &str) -> &'a Value {
         .unwrap()
 }
 
-fn hours(time: &str) -> Value {
-    json!({"id":"hours","heading":"Saturday opening hours","new_page":true,"blocks":[
-        {"type":"paragraph","text":format!("Open the Central branch at {time} on Saturdays for a six-week trial. Record arrivals in the first hour to see whether the change serves readers who currently wait outside.")},
-        {"type":"table","headers":["Week","What to record"],"rows":[["1–2","Count arrivals at the front desk in 15-minute intervals."],["3–4","Ask early visitors which service they came to use."],["5–6","Compare the counts with earlier Saturdays and review staffing."]]},
-        {"type":"paragraph","text":"At the end of week six, compare visits during the extra hour with visits over the whole day. If the morning count rises while the daily total stays flat, the trial has changed when people come. A higher daily total would support extending the trial."}
-    ]})
-}
-
-fn report() -> Value {
-    json!({"title":"Library visits in autumn","sections":[
-        {"id":"attendance","heading":"Visits by branch","blocks":[
-            {"type":"paragraph","text":"Central recorded 420 more visits in October than in September. Riverside grew more slowly and Hilltop stayed nearly level. These illustrative counts measure visits, so a reader who comes twice counts twice."},
-            {"type":"bar_chart","caption":"October visits","items":[{"label":"Central","value":1860},{"label":"Riverside","value":1210},{"label":"Hilltop","value":840}]},
-            {"type":"table","headers":["Branch","September","October"],"rows":[["Central","1,440","1,860"],["Riverside","1,130","1,210"],["Hilltop","830","840"]]},
-            {"type":"paragraph","text":"The Saturday trial focuses on Central because its increase accounts for most of the district’s growth. The monthly totals alone do not reveal which hours are busiest. The next page sets out how the branch can collect that evidence."}
-        ]},hours("10 am")
-    ]})
-}
-
 #[async_trait]
 impl Provider for ReportProvider {
     async fn complete_response(
@@ -44,30 +25,36 @@ impl Provider for ReportProvider {
     ) -> Result<ModelResponse, ProviderError> {
         let messages = request.messages;
         let load = |id, name| ToolCall::new(id, "load_skill", json!({"name":name})).into();
-        let source = "report.json";
-        let render = |id| dispatch(id, "pdf.render", json!({"source_path":source})).into();
+        let path = "report.pdf";
+        let publish = |id, artifact_id| {
+            dispatch(
+                id,
+                "artifacts.publish",
+                json!({"title":"Library visits","path":path,"artifact_id":artifact_id}),
+            )
+            .into()
+        };
         Ok(match messages.last().unwrap() {
-            Message::Developer(_) => load("load_pdf", "pdf"),
+            Message::Developer(_) => load("load_artifacts", "artifacts"),
             Message::User(prompt) if prompt.contains(SECOND) => {
-                dispatch("read", "artifacts.read_file", json!({"path":source})).into()
+                dispatch("read", "artifacts.read_file", json!({"path":path})).into()
             }
             Message::Tool(t) => match t.call_id.as_str() {
-                "load_pdf" => {
-                    assert_eq!(t.value["tools"][0]["name"], "pdf.render");
-                    load("load_artifacts", "artifacts")
-                }
-                "load_artifacts" => dispatch("write", "artifacts.write_file", json!({
-                    "path":source, "content":serde_json::to_string_pretty(&report()).unwrap() + "\n",
-                })).into(),
-                "write" => render("render_first"),
-                "render_first" => dispatch("publish_first", "artifacts.publish", json!({
-                    "title":"Library visits", "path":t.value["path"]
-                })).into(),
-                "read" => edit_line("edit", source, &t.value, "10 am", "9 am").into(),
-                "edit" => render("render_edit"),
-                "render_edit" => dispatch("publish_edit", "artifacts.publish", json!({
-                    "title":"Library visits", "path":t.value["path"], "artifact_id":outcome(messages, "publish_first")["artifact_id"]
-                })).into(),
+                "load_artifacts" => dispatch(
+                    "write",
+                    "artifacts.write_file",
+                    json!({
+                        "path":path, "content":include_str!("../../tests/fixtures/library.pdf"),
+                    }),
+                )
+                .into(),
+                "write" => publish("publish_first", Value::Null),
+                // Equal-width text preserves the fixture's PDF stream lengths and offsets.
+                "read" => edit_line("edit", path, &t.value, "10 am", "09 am").into(),
+                "edit" => publish(
+                    "publish_edit",
+                    outcome(messages, "publish_first")["artifact_id"].clone(),
+                ),
                 "publish_first" | "publish_edit" => ModelResponse::Final("Report ready.".into()),
                 id => panic!("unexpected tool result {id}"),
             },

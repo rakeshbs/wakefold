@@ -123,14 +123,14 @@ pub(crate) fn router(
 async fn dashboard_drafts(
     State(state): State<AppState>,
     Path(chat): Path<ChatId>,
-) -> Result<Json<Vec<crate::dashboard::DraftSummary>>, ApiError> {
+) -> Result<Json<Vec<crate::preview::DraftSummary>>, ApiError> {
     let workspace = state.workspace_root.clone();
     state
         .database(move |store| {
             if store.chat_is_deleted(chat).map_err(ApiError::internal)? {
                 return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
             }
-            crate::dashboard::list_drafts(&workspace, chat)
+            crate::preview::list_drafts(&workspace, chat)
                 .map(Json)
                 .map_err(ApiError::internal)
         })
@@ -147,7 +147,7 @@ async fn dashboard_draft(
             if store.chat_is_deleted(chat).map_err(ApiError::internal)? {
                 return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
             }
-            crate::dashboard::load_draft(&workspace, chat, agent, &draft)
+            crate::preview::load_draft(&workspace, chat, agent, &draft)
                 .map_err(ApiError::internal)?
                 .map(Json)
                 .ok_or(ApiError(StatusCode::NOT_FOUND, "unknown dashboard draft"))

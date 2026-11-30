@@ -32,7 +32,7 @@ pub(crate) struct Publish {
 #[serde(deny_unknown_fields)]
 struct PublishFiles {
     title: String,
-    /// File relative to your agent folder, an absolute /workspace/agents/... file, or the path returned by a file tool or renderer.
+    /// File relative to your agent folder, an absolute /workspace/agents/... file, or the path returned by a file tool.
     path: String,
     /// For a dashboard pass its separate JSON file in the same call.
     input_path: Option<String>,
@@ -113,37 +113,20 @@ fn workspace_path(path: &str) -> Result<PathBuf, DaemonError> {
     Ok(path)
 }
 
-fn rendered_output(path: &Path) -> bool {
-    let fields: Vec<_> = path.iter().filter_map(|p| p.to_str()).collect();
-    match fields.as_slice() {
-        [folder, "report.pdf"] => folder
-            .strip_prefix(".wakefold-pdf-")
-            .is_some_and(files::valid_key),
-        [".wakefold-dashboards", id, revision, HTML | INPUT] => {
-            files::valid_key(id) && files::valid_key(revision)
-        }
-        _ => false,
-    }
-}
-
 fn open_source(
     workspace: &RunWorkspace,
     path: &Path,
     peers: Option<&[i64]>,
 ) -> Result<File, DaemonError> {
     let chat = Dir::open_ambient_dir(workspace.chat_root(), cap_std::ambient_authority())?;
-    let resolved = if rendered_output(path) {
-        crate::private_workspace::relative(workspace.agent_id()).join(path)
-    } else {
-        crate::private_workspace::rendered_path(path)
-    };
-    let mut parts = resolved.iter();
+    let mut parts = path.iter();
     let top = parts
         .next()
         .and_then(|p| p.to_str())
         .ok_or("Missing source path")?;
     let (mut dir, relative) = match top {
-        "agents" | crate::private_workspace::ROOT => {
+        crate::private_workspace::ROOT => return Err("Cannot publish daemon-private files".into()),
+        "agents" => {
             let owner = parts
                 .next()
                 .and_then(|p| p.to_str())
@@ -155,13 +138,9 @@ fn open_source(
             {
                 return Err("File is outside this agent’s readable workspace".into());
             }
-            let relative = parts.as_path();
-            if top == crate::private_workspace::ROOT && !rendered_output(relative) {
-                return Err("Use a rendered output path returned by the skill".into());
-            }
             (
                 chat.open_dir_nofollow(top)?.open_dir_nofollow(owner)?,
-                relative,
+                parts.as_path(),
             )
         }
         _ => {
@@ -342,15 +321,6 @@ mod tests {
         assert!(freeze(&owner, dash, HTML, Some("missing.json"), None).is_err());
         let package = freeze(&owner, dash, HTML, Some(INPUT), None)?;
         assert_eq!(member(fs::File::open(root.join(package))?, INPUT)?, b"[43]");
-        let legacy = own
-            .join(".wakefold-dashboards")
-            .join(key)
-            .join(dash)
-            .join(HTML);
-        let rendered = root.join(crate::private_workspace::rendered_path(&legacy));
-        fs::create_dir_all(rendered.parent().unwrap())?;
-        fs::write(rendered, b"<h1>Snapshot</h1>")?;
-        assert!(open_source(&owner, &legacy, None).is_ok());
         let frozen = freeze(&owner, key, "data/visits.tsv", None, None)?;
         fs::write(root.join(&relative), b"44")?;
         assert_eq!(
