@@ -9,6 +9,7 @@ sandbox = ["tokio/io-util", "tokio/sync"]
 
 [dependencies]
 async-trait = "0.1"
+cap-fs-ext = "4"
 cap-std = "4"
 imagesize = "0.14"
 schemars = "1"
@@ -18,6 +19,7 @@ typst-pdf = "0.15"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["service", "tokio"] }
+sha2 = "0.10"
 subtle = "2"
 tokio-rustls = "0.26"
 percent-encoding = "2"
@@ -31,6 +33,9 @@ tokio-util = { version = "0.7", features = ["io"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "std"] }
 wakefold = { path = "../../../crates/core", default-features = false, features = ["openai"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 futures-util = "0.3"

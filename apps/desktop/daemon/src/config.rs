@@ -8,9 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) mod management;
 use serde::{Deserialize, Serialize};
-use wakefold::{
-    Provider, PublishArtifact, RunOptions, SendMessage, TimerWait, Tool, ToolGrant, WaitForMessage,
-};
+use wakefold::{Provider, RunOptions, SendMessage, TimerWait, Tool, ToolGrant, WaitForMessage};
 
 use crate::DaemonError;
 use crate::mcp::{McpServer, ServerConfig};
@@ -234,10 +232,7 @@ impl Runtime {
             .or_insert_with(crate::dashboard::skill);
         skills
             .entry("artifacts".into())
-            .or_insert_with(|| RegisteredSkill {
-                description: "Publish finished files from the chat workspace".into(),
-                tools: vec![Box::new(PublishArtifact)],
-            });
+            .or_insert_with(crate::files::skill);
         let mut defaults = config.defaults;
         let saved =
             wakefold::WorkspaceStore::open(&config.state_directory)?.active_agent_settings()?;

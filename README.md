@@ -226,6 +226,19 @@ returns `410 Gone` when a client requests its runs or tries to send a prompt.
 
 Agents can load the built-in `artifacts` skill. Set `artifacts.publish` to `require_approval` in the shared tool grants if publication needs approval. The tool publishes an existing file by title and chat-relative `path`. Pass its returned `artifact_id` with a later publication to add a revision.
 
+The same skill provides four file tools scoped to the calling agent's workspace.
+
+- `artifacts.write_file` creates a new UTF-8 file and any missing parent folders.
+- `artifacts.read_file` returns text and a file version. Pass `start_line` and
+  `end_line` to read an inclusive, one-based range.
+- `artifacts.edit_file` applies a unified diff against `base_version`. The
+  hunk positions and context must match the file exactly.
+- `artifacts.delete_file` removes a single workspace file.
+
+Use an agent-relative `path` for file tools. Use the returned `publish_path`
+from a write or edit when calling `artifacts.publish`. Text files can be up
+to 4 MiB.
+
 - `GET /chats/{chat_id}/artifact-revisions` lists all revisions with their publishing run IDs.
 - `GET /artifacts?chat_id=…` lists each artifact's latest revision.
 - `GET /artifacts/{artifact_id}/revisions/{revision}?chat_id=…` downloads that exact revision.
