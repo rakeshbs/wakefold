@@ -12,6 +12,7 @@ import tempfile
 import time
 
 MAX_OUTPUT = 1024 * 1024
+MAX_TEXT = 32 * 1024
 SCRIPT = "/wakefold/runner.py"
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 AGENT_CONTROLLERS = {"memory", "pids"}
@@ -124,25 +125,39 @@ def stop_group(process):
 
 
 def run_command(request):
-    stdout = bytearray()
-    stderr = bytearray()
+    text = request.get("mode") == "text"
+    stdout, stderr = bytearray(), bytearray()
+    truncated = {"stdout": False, "stderr": False}
+    timed_out = False
     deadline = time.monotonic() + request["timeout_ms"] / 1000
     with tempfile.TemporaryFile() as inputs:
-        inputs.write(json.dumps(request["input"]).encode("utf-8"))
-        inputs.seek(0)
-        with subprocess.Popen(
-            request["argv"], stdin=inputs, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            start_new_session=True, preexec_fn=load_seccomp, close_fds=True,
-        ) as process, selectors.DefaultSelector() as selector:
-            selector.register(process.stdout, selectors.EVENT_READ, stdout)
-            selector.register(process.stderr, selectors.EVENT_READ, stderr)
+        if not text:
+            inputs.write(json.dumps(request["input"]).encode("utf-8"))
+            inputs.seek(0)
+        try:
+            process = subprocess.Popen(
+                request["argv"], cwd=request.get("cwd"), stdin=inputs,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                preexec_fn=load_seccomp, close_fds=True,
+            )
+        except (FileNotFoundError, PermissionError, NotADirectoryError) as error:
+            if not text:
+                raise
+            return {"exit_code": 127 if isinstance(error, FileNotFoundError) else 126,
+                    "stdout": "", "stderr": str(error), "timed_out": False, "truncated": truncated}
+        with process, selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ, ("stdout", stdout))
+            selector.register(process.stderr, selectors.EVENT_READ, ("stderr", stderr))
             selector.register(sys.stdin, selectors.EVENT_READ)
             try:
                 remaining_pipes = 2
                 while remaining_pipes or process.poll() is None:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        raise TimeoutError("sandbox command timed out")
+                        if not text:
+                            raise TimeoutError("sandbox command timed out")
+                        timed_out = True
+                        break
                     if process.poll() is not None:
                         stop_group(process)
                     for key, _ in selector.select(min(0.05, remaining)):
@@ -152,13 +167,22 @@ def run_command(request):
                         if not chunk:
                             selector.unregister(key.fileobj)
                             remaining_pipes -= 1
-                        else:
-                            key.data.extend(chunk)
-                            if len(key.data) > MAX_OUTPUT:
+                            continue
+                        name, buffer = key.data
+                        limit = MAX_TEXT if text else MAX_OUTPUT
+                        space = limit - len(buffer)
+                        buffer.extend(chunk[:space])
+                        if len(chunk) > space:
+                            if not text:
                                 raise ValueError("sandbox command exceeded the output limit")
+                            truncated[name] = True
             finally:
                 stop_group(process)
 
+        if text:
+            return {"exit_code": process.returncode, "stdout": stdout.decode("utf-8", "replace"),
+                    "stderr": stderr.decode("utf-8", "replace"), "timed_out": timed_out,
+                    "truncated": truncated}
         if process.returncode != 0:
             detail = stderr[:4096].decode("utf-8", "replace").strip()
             raise ValueError(f"sandbox command exited with status {process.returncode}: {detail}")

@@ -236,6 +236,12 @@ impl Runtime {
         skills
             .entry("artifacts".into())
             .or_insert_with(crate::files::skill);
+        #[cfg(feature = "sandbox")]
+        if let Some(sandbox) = &sandbox {
+            skills
+                .entry("workspace".into())
+                .or_insert_with(|| sandbox::skill(sandbox.clone()));
+        }
         let mut defaults = config.defaults;
         // Keep explicit approval requirements when a built-in render tool replaces older tools.
         for (built_in, old, render) in [

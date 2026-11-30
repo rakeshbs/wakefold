@@ -114,6 +114,10 @@ impl Config {
 impl McpManagement {
     pub(super) fn new(config: &Config, mut reserved_skills: BTreeSet<String>) -> Self {
         reserved_skills.extend(["agents", "mailbox"].map(str::to_owned));
+        #[cfg(feature = "sandbox")]
+        if config.sandbox.is_some() && !config.skills.contains_key("workspace") {
+            reserved_skills.insert("workspace".into());
+        }
         for name in ["artifacts", "dashboard", "pdf"] {
             if !config.skills.contains_key(name) {
                 reserved_skills.insert(name.into());

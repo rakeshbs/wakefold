@@ -132,6 +132,59 @@ async fn workspace_permissions_and_limits_survive_reuse() {
         assert_eq!(report[key], false, "{key}: {report}");
     }
     assert_eq!(report["interfaces"], json!(["lo"]));
+    // Exercise the built-in workspace tool on the same backend used by configured JSON tools.
+    let terminal = |args| {
+        let sandbox = &sandbox;
+        let caller = &caller;
+        async move {
+            super::command::execute(sandbox, caller, &args)
+                .await
+                .unwrap()
+        }
+    };
+    let result =
+        terminal(json!({"argv":["sh","-c","printf 'ok'; printf 'note' >&2; exit 7"]})).await;
+    assert_eq!(result["exit_code"], 7);
+    assert_eq!(result["stdout"], "ok");
+    assert_eq!(result["stderr"], "note");
+    assert_eq!(result["timed_out"], false);
+    let result = terminal(json!({"argv":["pwd"],"cwd":".."})).await;
+    assert_eq!(result["stdout"], "/workspace/agents\n");
+    let result = terminal(json!({"argv":["python3","-c","print('a'*65536)"]})).await;
+    assert_eq!(result["stdout"].as_str().unwrap().len(), 32 * 1024);
+    assert_eq!(result["truncated"]["stdout"], true);
+    let result = terminal(json!({"argv":["sleep","5"]})).await;
+    assert_eq!(result["timed_out"], true);
+    assert_ne!(result["exit_code"], 0);
+    let result = terminal(json!({"argv":["wakefold-nonexistent-command"]})).await;
+    assert_eq!(result["exit_code"], 127);
+    let agent = crate::files::open_agent(&caller).unwrap();
+    let private = crate::private_workspace::open(&caller).unwrap();
+    agent.write("dashboard.html", "<h1>Output</h1>").unwrap();
+    agent.write("input.json", "[]").unwrap();
+    let definition = serde_json::from_value(
+        json!({"title":"Shell preview","path":"dashboard.html","input_path":"input.json"}),
+    )
+    .unwrap();
+    let preview = crate::preview::register(&agent, &private, definition).unwrap();
+    let result = terminal(json!({"argv":["sh","-c","printf '[42]' > input.json"]})).await;
+    assert_eq!(result["kind"], "artifact_preview");
+    assert_eq!(result["exit_code"], 0);
+    let id = preview["preview_id"].as_str().unwrap();
+    assert_eq!(
+        crate::preview::load(&private, id).unwrap().unwrap()["input_text"],
+        "[42]"
+    );
+    let result = terminal(json!({"argv":["ls","-a"]})).await;
+    assert!(result.get("kind").is_none());
+    assert!(!result["stdout"].as_str().unwrap().contains(".wakefold-"));
+    let result = terminal(json!({"argv":["sh","-c","printf '{' > input.json"]})).await;
+    assert!(result["preview_warning"].is_string());
+    assert_eq!(
+        crate::preview::load(&private, id).unwrap().unwrap()["input_text"],
+        "[42]"
+    );
+
     let slot = sandbox.agents.lock().await[&caller.agent_id()].clone();
     let first_pid = slot.lock().await.as_ref().unwrap().child.id();
     let newcomer = store.open_run_workspace(chat_id, "newcomer").unwrap();

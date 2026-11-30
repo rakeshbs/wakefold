@@ -117,7 +117,7 @@ fn blob(dir: &Dir, bytes: &[u8]) -> Result<String, DaemonError> {
     Ok(hash)
 }
 
-fn snapshot(agent: &Dir, dir: &Dir, definition: Definition) -> Result<(), DaemonError> {
+fn snapshot(agent: &Dir, dir: &Dir, definition: Definition) -> Result<bool, DaemonError> {
     let html = files::read(agent, &definition.path, LIMIT)?;
     if std::str::from_utf8(&html)?.trim().is_empty() {
         return Err("Empty HTML file".into());
@@ -134,9 +134,13 @@ fn snapshot(agent: &Dir, dir: &Dir, definition: Definition) -> Result<(), Daemon
         input_revision,
         view_revision: blob(dir, &html)?,
     };
-    files::stage_bytes(dir, "current.tmp", &serde_json::to_vec(&current)?)?;
+    let bytes = serde_json::to_vec(&current)?;
+    if dir.try_exists(CURRENT)? && files::read_limited(dir, CURRENT, 16384)? == bytes {
+        return Ok(false);
+    }
+    files::stage_bytes(dir, "current.tmp", &bytes)?;
     dir.rename("current.tmp", dir, CURRENT)?;
-    Ok(())
+    Ok(true)
 }
 
 fn registered(agent: &Dir) -> std::io::Result<Option<Dir>> {
@@ -174,13 +178,37 @@ pub(crate) fn refresh(
         return Ok(());
     };
     let (_operations, _lock) = files::lock_workspace(private)?;
-    each(&root, |_, dir, current| {
+    refresh_matching(agent, &root, Some(path), result)
+}
+
+#[cfg(feature = "sandbox")]
+pub(crate) fn after_command(
+    agent: &Dir,
+    private: &Dir,
+    result: &mut Value,
+) -> Result<(), DaemonError> {
+    if let Some(root) = registered(private)? {
+        refresh_matching(agent, &root, None, result)?;
+    }
+    Ok(())
+}
+
+fn refresh_matching(
+    agent: &Dir,
+    root: &Dir,
+    path: Option<&str>,
+    result: &mut Value,
+) -> Result<(), DaemonError> {
+    each(root, |_, dir, current| {
         let definition = current.definition;
-        if definition.path == path || definition.input_path.as_deref() == Some(path) {
-            if let Err(e) = snapshot(agent, &dir, definition) {
-                result["preview_warning"] = json!(format!("Showing the previous preview: {e}"));
-            } else {
-                result["kind"] = json!("artifact_preview");
+        if path.is_none_or(|p| definition.path == p || definition.input_path.as_deref() == Some(p))
+        {
+            match snapshot(agent, &dir, definition) {
+                Err(e) => {
+                    result["preview_warning"] = json!(format!("Showing the previous preview: {e}"))
+                }
+                Ok(true) => result["kind"] = json!("artifact_preview"),
+                Ok(false) => (),
             }
         }
         Ok(())

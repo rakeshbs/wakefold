@@ -22,6 +22,9 @@ use wakefold::{CancellationToken, RunWorkspace, Tool, ToolContext, ToolError, To
 
 use crate::DaemonError;
 
+mod command;
+pub(crate) use command::skill;
+
 const RUNNER_NAME: &str = "runner.py";
 const GUEST_RUNNER: &str = "/wakefold-host/runner.py";
 const GUEST_WORKSPACE: &str = "/wakefold-chat";
@@ -226,6 +229,15 @@ impl Sandbox {
         argv: &[String],
         input: &Value,
     ) -> Result<Value, DaemonError> {
+        self.invoke(workspace, json!({"argv": argv, "input": input}))
+            .await
+    }
+
+    async fn invoke(
+        &self,
+        workspace: &RunWorkspace,
+        mut request: Value,
+    ) -> Result<Value, DaemonError> {
         let id = workspace.agent_id();
         let slot = self.agents.lock().await.entry(id).or_default().clone();
         let mut slot = slot.lock().await;
@@ -242,12 +254,10 @@ impl Sandbox {
             None => self.start(workspace).await?,
         };
         let duration = Duration::from_secs(self.config.call_timeout_seconds.get().into());
-        let result = timeout(
-            duration + Duration::from_secs(3),
-            session.call(argv, input, duration),
-        )
-        .await
-        .map_err(|_| "sandbox supervisor did not respond before its deadline")??;
+        request["timeout_ms"] = json!(duration.as_millis());
+        let result = timeout(duration + Duration::from_secs(3), session.call(&request))
+            .await
+            .map_err(|_| "sandbox supervisor did not respond before its deadline")??;
         session.used = Instant::now();
         *slot = Some(session);
         result.into_result()
@@ -544,15 +554,8 @@ impl Session {
         Ok(serde_json::from_slice(&line)?)
     }
 
-    async fn call(
-        &mut self,
-        argv: &[String],
-        data: &Value,
-        duration: Duration,
-    ) -> Result<Reply, DaemonError> {
-        let mut frame = serde_json::to_vec(&json!({
-            "argv": argv, "input": data, "timeout_ms": duration.as_millis(),
-        }))?;
+    async fn call(&mut self, request: &Value) -> Result<Reply, DaemonError> {
+        let mut frame = serde_json::to_vec(request)?;
         if frame.len() >= MAX_FRAME {
             return Err("sandbox command input is too large".into());
         }
