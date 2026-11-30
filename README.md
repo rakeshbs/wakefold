@@ -132,6 +132,20 @@ The API exposes the inventory at `GET /mcp`, discovery at
 the last configuration the client saw so a stale client cannot overwrite
 another client’s settings.
 
+## Web search
+
+Export `BRAVE_API_KEY` in the shell that starts the daemon and restart the
+daemon. On macOS, you can then open the desktop app and connect to that
+running daemon. A remote daemon reads the key from its own environment.
+
+New chats can load `web` and call `web.search`. The tool returns titles,
+source URLs, snippets and available page dates. The default is five results.
+Set `defaults.tool_grants["web.search"]` to `"require_approval"` to approve
+queries before they are sent to Brave.
+
+Wakefold journals queries and results for replay. Use a Brave plan with
+[storage rights](https://brave.com/search/api/#faq) when enabling this skill.
+
 ## Chat workspaces
 
 `POST /chats` creates a chat and returns its `chat_id` UUID. Send that UUID

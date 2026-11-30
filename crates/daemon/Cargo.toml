@@ -21,6 +21,7 @@ hyper-util = { version = "0.1", features = ["service", "tokio"] }
 subtle = "2"
 tokio-rustls = "0.26"
 percent-encoding = "2"
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
 rmcp = { version = "3.11", default-features = false, features = ["client", "transport-child-process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -33,7 +34,6 @@ wakefold = { path = "../core", default-features = false, features = ["openai"] }
 
 [dev-dependencies]
 futures-util = "0.3"
-reqwest = { version = "0.13", default-features = false, features = ["json"] }
 tempfile = "3"
 tokio-tungstenite = "0.29"
 

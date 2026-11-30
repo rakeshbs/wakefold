@@ -10,6 +10,7 @@ mod replay;
 mod sandbox;
 mod server;
 mod titles;
+mod web_search;
 
 #[cfg(test)]
 mod tests;
@@ -59,7 +60,11 @@ async fn main() -> Result<(), DaemonError> {
             let config = Config::load(Path::new(path))?;
             let key = std::env::var("OPENAI_API_KEY")
                 .map_err(|_| "set OPENAI_API_KEY before starting the daemon")?;
-            let runtime = Runtime::build(config, BTreeMap::new(), |model| {
+            let mut skills = BTreeMap::new();
+            if let Some(web) = web_search::skill_from_env()? {
+                skills.insert("web".into(), web);
+            }
+            let runtime = Runtime::build(config, skills, |model| {
                 Ok(Box::new(OpenAiProvider::new(model, &key)?))
             })
             .await?;
