@@ -1,8 +1,8 @@
 //! Playful motion shared by every screen. GPUI renders the final frame of
 //! these springs at once when macOS Reduce Motion is on.
 use gpui::{
-    Animation, AnimationExt, Div, ElementId, IntoElement, MouseButton, Rgba, SharedString,
-    SpringAnimation, SpringConfig, Stateful, div, prelude::*, pulsating_between, px, rgb,
+    AnimationExt, Div, ElementId, IntoElement, MouseButton, Rgba, SharedString, SpringAnimation,
+    SpringConfig, Stateful, TimedTransformation, assets::IconName, div, prelude::*, px, rgb, svg,
 };
 use std::cell::RefCell;
 
@@ -69,15 +69,17 @@ fn rise_in(
         })
 }
 
-/// Breathe the opacity of something that is working right now.
-pub(crate) fn pulse(element: impl IntoElement, id: impl Into<ElementId>) -> impl IntoElement {
-    div().child(element).with_animation(
-        id,
-        Animation::new(std::time::Duration::from_millis(1600))
-            .repeat()
-            .with_easing(pulsating_between(0.45, 1.)),
-        |wrapper, alpha| wrapper.opacity(alpha),
-    )
+/// The compositor turns the ring on a shared clock and holds it still in Reduce Motion.
+pub(crate) fn run_spinner(color: u32) -> impl IntoElement {
+    svg()
+        .path(IconName::LoaderCircle.path())
+        .size(px(14.))
+        .flex_none()
+        .text_color(rgb(color))
+        .with_timed_transformation(TimedTransformation::rotation(
+            std::time::Duration::from_millis(500),
+            Default::default(),
+        ))
 }
 
 /// Shake sideways to ask for attention. `first` plays it; pass it only

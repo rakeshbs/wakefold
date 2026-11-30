@@ -100,6 +100,23 @@ impl<'a> Phase<'a> {
         .into()
     }
 
+    pub(super) fn shows_spinner(self) -> bool {
+        matches!(
+            self,
+            Self::Queued | Self::Thinking | Self::Tool(_) | Self::WaitingForMessage
+        )
+    }
+
+    pub(super) fn status_line(self, colors: crate::theme::Palette, size: f32) -> Div {
+        row()
+            .min_w_0()
+            .gap_1()
+            .when(self.shows_spinner(), |line| {
+                line.child(crate::motion::run_spinner(colors.accent))
+            })
+            .child(label(self.label(), size, colors.muted).min_w_0().truncate())
+    }
+
     pub(super) fn intent(self, run: &Run) -> Intent {
         let mut intent = Intent::default();
         match self {
@@ -274,10 +291,7 @@ impl Servers {
                                 )
                                 .truncate(),
                             )
-                            .child(
-                                label(self.phase(child).label(), text::CAPTION, colors.muted)
-                                    .truncate(),
-                            ),
+                            .child(self.phase(child).status_line(colors, text::CAPTION)),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| s.open_panel(Panel::Child(id), cx))),
                 format!("child-{id}"),

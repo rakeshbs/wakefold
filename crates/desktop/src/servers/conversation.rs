@@ -620,7 +620,6 @@ impl Servers {
             .get(&key)
             .copied()
             .unwrap_or(!root.finished());
-        let summary = label(self.phase(root).label(), text::SMALL, colors.muted);
         let mut body = column()
             .gap_2()
             .flex_1()
@@ -637,12 +636,7 @@ impl Servers {
                         colors.muted,
                     ))
                     .child(heading(colors, "Activity", text::SMALL))
-                    .child(if root.finished() {
-                        summary.into_any_element()
-                    } else {
-                        crate::motion::pulse(summary, format!("activity-pulse-{id}"))
-                            .into_any_element()
-                    })
+                    .child(self.phase(root).status_line(colors, text::SMALL))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.conversation.activity_expanded.insert(key, !expanded);
                         if !expanded {
@@ -802,7 +796,7 @@ impl Servers {
                     .child(
                         column()
                             .child(heading(colors, self.child_name(child), 16.))
-                            .child(label(self.phase(child).label(), text::SMALL, colors.muted)),
+                            .child(self.phase(child).status_line(colors, text::SMALL)),
                     ),
             )
             .child(
@@ -1451,8 +1445,10 @@ mod tests {
         cx.update(|_, app| {
             view.update(app, |s, cx| {
                 assert_eq!(s.phase(&s.runs[0]).label(), "Queued");
+                assert!(s.phase(&s.runs[0]).shows_spinner());
                 assert_eq!(s.portrait.read(cx).intent().activity, Activity::Waiting);
                 assert_eq!(s.phase(&s.runs[1]).label(), "Waiting for your approval");
+                assert!(!s.phase(&s.runs[1]).shows_spinner());
                 for (index, (kind, data, label)) in [
                     ("model_call_requested", json!(null), "Thinking"),
                     (
@@ -1487,7 +1483,12 @@ mod tests {
                         }),
                         cx,
                     );
-                    assert_eq!(s.phase(&s.runs[0]).label(), label);
+                    let phase = s.phase(&s.runs[0]);
+                    assert_eq!(phase.label(), label);
+                    assert_eq!(
+                        phase.shows_spinner(),
+                        matches!(label, "Thinking" | "Waiting for a message")
+                    );
                     let intent = s.portrait.read(cx).intent();
                     assert_eq!(intent.tool, kind == "tool_call_started");
                     assert_eq!(intent.attentive, label == "Waiting for your approval");
