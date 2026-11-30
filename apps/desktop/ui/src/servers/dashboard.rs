@@ -61,7 +61,7 @@ impl Servers {
         if self.chat != Some(chat) {
             return;
         }
-        let arrived = if self.dock.active.is_none() && (self.dashboard.initialized || self.busy()) {
+        let arrived = if !self.dock.has_tabs() && (self.dashboard.initialized || self.busy()) {
             drafts
                 .iter()
                 .rfind(|draft| {

@@ -859,14 +859,15 @@ impl Servers {
                             .min_w_0()
                             .truncate(),
                     )
-                    // The connection dot trails the name so every row's icon
-                    // keeps the same left edge.
                     .when(selected, |row| {
-                        row.child(dot(if matches!(self.status, Status::Connected) {
-                            colors.accent
+                        if matches!(self.status, Status::Connected) {
+                            row.child(
+                                label(self.status.label().to_owned(), text::CAPTION, colors.accent)
+                                    .flex_none(),
+                            )
                         } else {
-                            colors.warning
-                        }))
+                            row.child(dot(colors.warning))
+                        }
                     })
                     .on_click(cx.listener(move |s, _, _, cx| s.connect(p.clone(), cx))),
                 format!("profile-{i}"),
@@ -1119,7 +1120,8 @@ impl Render for Servers {
             && self.form.is_none()
             && self.mcp.is_none()
             && !matches!(self.status, Status::NeedsLocalKey(_));
-        let draft_open = chat_visible && matches!(self.dock.active, Some(Panel::Dashboard(_)));
+        let draft_open =
+            chat_visible && matches!(self.dock.rendered_panel(), Some(Panel::Dashboard(_)));
         let document = if draft_open {
             self.dashboard.document.clone()
         } else {
@@ -1150,26 +1152,33 @@ impl Render for Servers {
         } else {
             self.active.name.clone()
         };
-        let mut buttons = row()
-            .gap_3()
-            .flex_none()
-            .child(dot(if matches!(self.status, Status::Connected) {
-                colors.accent
-            } else {
-                colors.warning
-            }))
-            .child(label(
+        let mut buttons = row().gap_3().flex_none();
+        if !matches!(self.status, Status::Connected) {
+            buttons = buttons.child(dot(colors.warning)).child(label(
                 self.status.label().to_owned(),
                 text::SMALL,
                 colors.muted,
             ));
+        }
         if chat_visible {
+            let selected = self.dock.active == Some(Panel::Artifacts);
             buttons = buttons.child(crate::motion::pressable(
                 action(colors, "chat-artifacts", "Artifacts", false)
-                    .text_color(rgb(colors.artifact))
-                    .border_color(rgb(colors.artifact_border))
-                    .bg(rgb(colors.artifact_surface))
-                    .on_click(cx.listener(|s, _, _, cx| s.open_panel(Panel::Artifacts, cx))),
+                    .when(selected, |button| {
+                        button
+                            .text_color(rgb(colors.artifact))
+                            .border_color(rgb(colors.artifact))
+                            .bg(gpui::rgba((colors.artifact << 8) | 0x26))
+                    })
+                    .tooltip(move |window, cx| {
+                        gpui::component::tooltip::Tooltip::new(if selected {
+                            "Hide workspace"
+                        } else {
+                            "Show Artifacts"
+                        })
+                        .build(window, cx)
+                    })
+                    .on_click(cx.listener(|s, _, _, cx| s.toggle_artifacts(cx))),
                 "chat-artifacts",
                 2.,
             ));
@@ -1208,23 +1217,30 @@ impl Render for Servers {
             .h_full()
             .min_w_0()
             .min_h_0()
-            .overflow_hidden()
-            .child(header)
-            .child(self.content(cx));
+            .overflow_hidden();
+        let content = self.content(cx);
         let expanded = self.sidebar_expanded.unwrap_or(width > 860.);
-        let workspace = if chat_visible {
-            self.split_workspace(
-                main,
-                width
-                    - if expanded {
-                        SIDEBAR_WIDTH
-                    } else {
-                        COLLAPSED_SIDEBAR_WIDTH
-                    },
-                cx,
-            )
+        let workspace_width = width
+            - if expanded {
+                SIDEBAR_WIDTH
+            } else {
+                COLLAPSED_SIDEBAR_WIDTH
+            };
+        let workspace = if chat_visible && workspace_width < dock::OVERLAY_WIDTH {
+            column()
+                .flex_1()
+                .h_full()
+                .min_w_0()
+                .min_h_0()
+                .child(header)
+                .child(self.split_workspace(main.child(content), workspace_width, cx))
         } else {
-            main
+            let main = main.child(header).child(content);
+            if chat_visible {
+                self.split_workspace(main, workspace_width, cx)
+            } else {
+                main
+            }
         };
         let hop = self.hop_overlay(window, cx);
         row()

@@ -3,6 +3,8 @@ use super::artifacts::{Preview, artifact_tab_icon};
 use super::*;
 use gpui::{AnimationExt, CursorStyle, DragMoveEvent, Empty, ScrollHandle, SpringAnimation};
 
+pub(super) const OVERLAY_WIDTH: f32 = 720.;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Panel {
     Artifacts,
@@ -31,10 +33,26 @@ struct Tab {
     events: VecDeque<Event>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    HideArtifacts,
+    RemoveLastTab(Panel),
+}
+
+impl Closing {
+    fn panel(self) -> Panel {
+        match self {
+            Self::HideArtifacts => Panel::Artifacts,
+            Self::RemoveLastTab(panel) => panel,
+        }
+    }
+}
+
 pub(super) struct Dock {
     tabs: Vec<Tab>,
     closed_children: std::collections::BTreeMap<i64, Tab>,
     pub(super) active: Option<Panel>,
+    closing: Option<Closing>,
     width: f32,
     tab_scroll: ScrollHandle,
 }
@@ -44,6 +62,7 @@ impl Default for Dock {
             tabs: vec![],
             closed_children: Default::default(),
             active: None,
+            closing: None,
             width: 480.,
             tab_scroll: ScrollHandle::new(),
         }
@@ -54,13 +73,20 @@ impl Dock {
         self.tabs.clear();
         self.closed_children.clear();
         self.active = None;
+        self.closing = None;
         self.tab_scroll = ScrollHandle::new();
+    }
+    pub(super) fn has_tabs(&self) -> bool {
+        !self.tabs.is_empty()
+    }
+    pub(super) fn rendered_panel(&self) -> Option<Panel> {
+        self.active.or(self.closing.map(Closing::panel))
     }
     pub(super) fn html_document(&self) -> Option<std::sync::Arc<super::html::HtmlDocument>> {
         match self
             .tabs
             .iter()
-            .find(|tab| Some(tab.panel) == self.active)?
+            .find(|tab| Some(tab.panel) == self.rendered_panel())?
             .preview
             .as_ref()?
         {
@@ -79,6 +105,7 @@ impl Dock {
         }
     }
     fn select(&mut self, panel: Panel, title: String, icon: Icon) -> bool {
+        self.finish_closing();
         let existing = self.tabs.iter().position(|t| t.panel == panel);
         let index = existing.unwrap_or_else(|| {
             let saved = match panel {
@@ -98,6 +125,17 @@ impl Dock {
         self.active = Some(panel);
         self.tab_scroll.scroll_to_item(index);
         existing.is_none()
+    }
+    fn remove(&mut self, index: usize) {
+        let tab = self.tabs.remove(index);
+        if let Panel::Child(id) = tab.panel {
+            self.closed_children.insert(id, tab);
+        }
+    }
+    fn finish_closing(&mut self) {
+        if matches!(self.closing.take(), Some(Closing::RemoveLastTab(_))) {
+            self.remove(0);
+        }
     }
     pub(super) fn receive_event(&mut self, event: &Event) {
         if let Some(tab) = self
@@ -168,6 +206,14 @@ impl Dock {
 struct ResizeDock;
 
 impl Servers {
+    pub(super) fn toggle_artifacts(&mut self, cx: &mut Context<Self>) {
+        if self.dock.active == Some(Panel::Artifacts) {
+            self.hide_workspace(Closing::HideArtifacts, cx);
+        } else {
+            self.open_panel(Panel::Artifacts, cx);
+        }
+    }
+
     pub(super) fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         let (title, icon) = match panel {
             Panel::Artifacts => ("Artifacts".into(), Icon::Library),
@@ -223,24 +269,31 @@ impl Servers {
         cx.notify();
     }
     fn close_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        if self.dock.active.is_none() {
+            return;
+        }
         let Some(i) = self.dock.tabs.iter().position(|t| t.panel == panel) else {
             return;
         };
-        let closed = self.dock.tabs.remove(i);
-        if let Panel::Child(id) = panel {
-            self.dock.closed_children.insert(id, closed);
+        if self.dock.tabs.len() == 1 {
+            self.hide_workspace(Closing::RemoveLastTab(panel), cx);
+            return;
         }
-        if self.dock.active == Some(panel) {
-            if let Some(tab) = self.dock.tabs.get(i).or_else(|| self.dock.tabs.last()) {
-                let next = tab.panel;
-                self.open_panel(next, cx);
-            } else {
-                self.conversation.follow_if_near_bottom();
-                self.dock.active = None;
-                self.remember_chat(None);
-                self.follow_run(self.latest_root(), cx);
-            }
+        self.dock.remove(i);
+        if self.dock.active == Some(panel)
+            && let Some(tab) = self.dock.tabs.get(i).or_else(|| self.dock.tabs.last())
+        {
+            self.open_panel(tab.panel, cx);
         }
+        cx.notify();
+    }
+
+    fn hide_workspace(&mut self, closing: Closing, cx: &mut Context<Self>) {
+        self.conversation.follow_if_near_bottom();
+        self.dock.active = None;
+        self.dock.closing = Some(closing);
+        self.remember_chat(None);
+        self.follow_run(self.latest_root(), cx);
         cx.notify();
     }
 
@@ -259,7 +312,7 @@ impl Servers {
             .dock
             .tabs
             .iter()
-            .find(|t| Some(t.panel) == self.dock.active)
+            .find(|t| Some(t.panel) == self.dock.rendered_panel())
         else {
             return layout;
         };
@@ -319,7 +372,7 @@ impl Servers {
                 .map(|r| self.child_panel(r, cx))
                 .unwrap_or_else(|| label("Loading agent…", text::BODY, colors.muted)),
         };
-        let overlay = width < 720.;
+        let overlay = width < OVERLAY_WIDTH;
         let pane_width = if overlay {
             self.dock.width.min(width - 20.)
         } else {
@@ -329,8 +382,8 @@ impl Servers {
             .id("workspace-panel")
             .debug_selector(|| "workspace-panel".into())
             .relative()
-            .w_full()
-            .min_w(px(pane_width))
+            .w(px(pane_width))
+            .flex_none()
             .h_full()
             .min_h_0()
             .bg(rgb(colors.surface))
@@ -378,7 +431,7 @@ impl Servers {
                     .into_any_element()
                 },
             );
-        // The pane opens by sliding its frame out from the right edge.
+        // Clip a full-width pane so its content does not reflow during the slide.
         let mut frame = div()
             .flex_none()
             .h_full()
@@ -414,11 +467,39 @@ impl Servers {
                     })),
             );
         }
-        layout = layout.child(frame.child(pane).with_spring(
-            "workspace-open",
-            SpringAnimation::new(crate::motion::SLIDE).to(1.).from(0.),
-            move |frame, open: f32| frame.w(px(pane_width * open.max(0.))),
-        ));
+        let visible = self.dock.active.is_some();
+        let closing = self.dock.closing;
+        let view = cx.weak_entity();
+        layout = layout.child(
+            frame.with_spring(
+                "workspace-slide",
+                SpringAnimation::new(crate::motion::SLIDE)
+                    .to(if visible { 1. } else { 0. })
+                    .from(0.),
+                move |frame, open: f32| {
+                    let frame = frame.w(px(pane_width * open.clamp(0., 1.)));
+                    if visible || open > 0. {
+                        frame.child(pane)
+                    } else if let Some(closing) = closing {
+                        frame.child(gpui::canvas(
+                            |_, _, _| (),
+                            move |_, (), _, cx| {
+                                cx.defer(move |cx| {
+                                    let _ = view.update(cx, |servers, cx| {
+                                        if servers.dock.closing == Some(closing) {
+                                            servers.dock.finish_closing();
+                                            cx.notify();
+                                        }
+                                    });
+                                });
+                            },
+                        ))
+                    } else {
+                        frame
+                    }
+                },
+            ),
+        );
         layout
     }
 }
@@ -443,6 +524,85 @@ mod tests {
         });
         cx.run_until_parked();
     }
+    fn advance_slide(cx: &mut VisualTestContext, millis: u64) {
+        use std::time::Duration;
+        cx.executor().advance_clock(Duration::from_millis(millis));
+        cx.update(|window, app| window.draw(app).clear(app));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn artifacts_button_switches_tabs_and_reverses_the_slide(cx: &mut TestAppContext) {
+        cx.update(|app| app.set_reduce_motion(true));
+        let directory = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut servers = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
+            servers.load = None;
+            servers.select_chat(Uuid::new_v4(), cx);
+            servers.artifacts.revisions = (1..=16)
+                .map(|id| crate::connection::ArtifactRevision {
+                    artifact_id: id,
+                    revision: 1,
+                    run_id: 1,
+                    title: format!("Report {id}"),
+                    filename: format!("report-{id}.txt"),
+                    media_type: "text/plain".into(),
+                    size_bytes: 0,
+                })
+                .collect();
+            servers
+        });
+        cx.simulate_resize(size(px(1320.), px(745.)));
+        cx.run_until_parked();
+        click(cx, "chat-artifacts");
+        click(cx, "view-1-1");
+        click(cx, "chat-artifacts");
+        cx.update(|_, app| assert_eq!(view.read(app).dock.active, Some(Panel::Artifacts)));
+        wheel(cx, "panel-scroll", -180.);
+        let scroll = cx.update(|_, app| view.read(app).dock.tabs[0].scroll.clone());
+        let offset = scroll.offset();
+        assert!(offset.y < px(0.));
+        let open = cx.debug_bounds("workspace-panel").unwrap();
+        cx.update(|_, app| app.set_reduce_motion(false));
+        click(cx, "chat-artifacts");
+        advance_slide(cx, 85);
+        let closing = cx.debug_bounds("workspace-panel").unwrap();
+        assert!(closing.left() > open.left());
+        assert_eq!(closing.size.width, open.size.width);
+
+        click(cx, "chat-artifacts");
+        advance_slide(cx, 1000);
+        assert_eq!(cx.debug_bounds("workspace-panel").unwrap(), open);
+        assert_eq!(scroll.offset(), offset);
+        assert!(cx.debug_bounds("tab-file-1-1").is_some());
+
+        click(cx, "chat-artifacts");
+        advance_slide(cx, 1000);
+        assert!(cx.debug_bounds("workspace-panel").is_none());
+        cx.update(|_, app| {
+            let dock = &view.read(app).dock;
+            assert!(dock.rendered_panel().is_none());
+            assert_eq!(dock.tabs.len(), 2);
+        });
+
+        cx.update(|_, app| app.set_reduce_motion(true));
+        cx.simulate_resize(size(px(630.), px(745.)));
+        cx.run_until_parked();
+        let conversation = cx.debug_bounds("conversation").unwrap();
+        click(cx, "chat-artifacts");
+        assert_eq!(scroll.offset(), offset);
+        assert_eq!(cx.debug_bounds("conversation").unwrap(), conversation);
+        let button = cx.debug_bounds("chat-artifacts").unwrap();
+        assert!(button.bottom() <= cx.debug_bounds("workspace-panel").unwrap().top());
+        click(cx, "chat-artifacts");
+        assert!(cx.debug_bounds("workspace-panel").is_none());
+        assert_eq!(cx.debug_bounds("conversation").unwrap(), conversation);
+    }
+
     fn check_edge_gesture(
         cx: &mut VisualTestContext,
         pane: &'static str,
@@ -635,6 +795,7 @@ mod tests {
         assert!(cx.debug_bounds("workspace-panel").is_some());
         click(cx, "close-panel");
         assert_eq!(cx.update(|_, app| view.read(app).dock.active), None);
+        assert!(!cx.update(|_, app| view.read(app).dock.has_tabs()));
         assert_eq!(cx.debug_bounds("composer").unwrap(), composer);
     }
 }

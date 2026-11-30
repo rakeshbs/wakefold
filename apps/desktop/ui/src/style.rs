@@ -202,6 +202,7 @@ pub(crate) fn tab_button(
     selected: bool,
     colors: Palette,
 ) -> Stateful<Div> {
+    let title = title.into();
     hit(id)
         .h_full()
         .pl_2()
@@ -210,7 +211,7 @@ pub(crate) fn tab_button(
         .child(workspace_icon(icon, 20., 13., colors))
         .child(
             label(
-                title,
+                title.clone(),
                 text::SMALL,
                 if selected { colors.text } else { colors.muted },
             )
@@ -218,6 +219,9 @@ pub(crate) fn tab_button(
             .when(selected, |label| label.font_weight(FontWeight::SEMIBOLD))
             .truncate(),
         )
+        .tooltip(move |window, cx| {
+            gpui::component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+        })
 }
 
 pub(crate) fn workspace_icon(icon: Icon, size: f32, glyph: f32, colors: Palette) -> Div {
