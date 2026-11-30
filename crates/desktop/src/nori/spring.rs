@@ -23,6 +23,8 @@ pub(crate) const STRETCH: Settings = settings(1., 330., 23.);
 pub(crate) const FACE: Settings = settings(1., 310., 30.);
 /// The sheet bending and curling as the body moves.
 pub(crate) const PAPER: Settings = settings(0.9, 100., 16.);
+/// Where Nori looks: critically damped, so its turn eases without a wobble.
+pub(crate) const LOOK: Settings = settings(1., 60., 15.5);
 /// A poke's dent, springing back out.
 pub(crate) const CONTACT: Settings = settings(0.8, 210., 20.);
 /// Critically damped, so the entrance lands with one crisp stop.

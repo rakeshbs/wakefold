@@ -187,6 +187,12 @@ pub(crate) struct Motion {
     transport_accel: f32,
     /// When the welcome entrance started, while it plays.
     entered_at: Option<f32>,
+    /// Where Nori is looking, eased toward its attention so the sheet turns
+    /// smoothly however the attention jumps.
+    look: (Spring, Spring),
+    /// Which side Nori's attention leans to. While it reads along, it keeps
+    /// the side it started on, so the caret wrapping a line doesn't flip it.
+    side: f32,
 }
 
 const SUBSTEPS_PER_SECOND: f32 = 240.;
@@ -204,6 +210,7 @@ impl Motion {
     pub(crate) fn new(intent: Intent, phase: u32) -> Self {
         let mut rng = Rng((phase + 1).wrapping_mul(9127));
         let blinks = BlinkSchedule::new(&mut rng);
+        let side = if intent.looking_at.x < 0. { -1. } else { 1. };
         let mut motion = Self {
             intent,
             body: Body {
@@ -235,6 +242,8 @@ impl Motion {
             transport: (0., 0.),
             transport_accel: 0.,
             entered_at: None,
+            look: (Spring::default(), Spring::default()),
+            side,
         };
         motion.settle();
         motion
@@ -254,6 +263,10 @@ impl Motion {
             || (next.activity == Activity::Working && self.intent.activity != Activity::Working)
         {
             self.happy_until = 0.;
+        }
+        // Reading along keeps one side; anything else turns to the new attention.
+        if !(next.attentive && self.intent.attentive) {
+            self.side = if next.looking_at.x < 0. { -1. } else { 1. };
         }
         self.intent = next;
         self.update_beats();
@@ -575,10 +588,18 @@ impl Motion {
     }
 
     fn attention_direction(&self) -> f32 {
-        if self.intent.looking_at.x < 0. {
-            -1.
+        if self.time < self.touch_attention_until {
+            if self.attention().x < 0. { -1. } else { 1. }
         } else {
-            1.
+            self.side
+        }
+    }
+
+    /// Where Nori is looking now, eased toward its attention.
+    pub(crate) fn look(&self) -> Gaze {
+        Gaze {
+            x: self.look.0.position,
+            y: self.look.1.position,
         }
     }
 
@@ -699,7 +720,7 @@ impl Motion {
         let happy = intent.expression == Expression::Happy
             || (intent.expression == Expression::Asleep && cue == Some(Action::Celebrate));
         let attention = self.attention();
-        let direction = if attention.x < 0. { -1. } else { 1. };
+        let direction = self.attention_direction();
         let reading = self.reading();
         let gesture = self.work_gesture();
         let look = gesture.map_or(Pose::NEUTRAL, |(action, progress)| {
@@ -919,6 +940,9 @@ impl Motion {
                 (1., spring::BLINK_OPEN)
             };
             self.blink.step(goal, dt, settings);
+            let attention = self.attention();
+            self.look.0.step(attention.x, dt, spring::LOOK);
+            self.look.1.step(attention.y, dt, spring::LOOK);
             for dent in [
                 &mut self.contact.x,
                 &mut self.contact.y,
@@ -949,6 +973,9 @@ impl Motion {
             spring.settle(goal);
         }
         self.blink.settle(1.);
+        let attention = self.attention();
+        self.look.0.settle(attention.x);
+        self.look.1.settle(attention.y);
         self.contact = Body::default();
         let plan = self.fold_plan(&target);
         self.paper.settle(&plan);
@@ -985,6 +1012,8 @@ impl Motion {
                 .zip(goals.0)
                 .any(|(spring, goal)| !spring.near(goal, 0.025))
             || !self.blink.near(1., 0.025)
+            || !self.look.0.near(self.attention().x, 0.01)
+            || !self.look.1.near(self.attention().y, 0.01)
             || self.paper.moving()
             || [self.contact.x, self.contact.y, self.contact.rotation]
                 .iter()
@@ -995,6 +1024,57 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_along_turns_smoothly_and_keeps_its_corner() {
+        let mut m = Motion::new(Intent::default(), 0);
+        let read = |x: f32| Intent {
+            attentive: true,
+            looking_at: Gaze { x, y: 0.8 },
+            ..Intent::default()
+        };
+        m.set_intent(read(-1.));
+        for _ in 0..240 {
+            m.advance(1. / 120.);
+        }
+        let corner = |m: &Motion| {
+            m.folds()
+                .iter()
+                .filter(|f| f.open < 0.9)
+                .map(|f| f.place)
+                .collect::<Vec<_>>()
+        };
+        let start = corner(&m);
+        assert_eq!(start, vec![Place::BottomLeft]);
+        // Type two lines: the caret walks right a character at a time, then wraps.
+        let mut last = m.look();
+        for frame in 0..(2 * 40 * 15) {
+            if frame % 15 == 0 {
+                let column = (frame / 15) % 40;
+                m.set_intent(read(-1. + 2. * column as f32 / 39.));
+            }
+            m.advance(1. / 120.);
+            let look = m.look();
+            assert!(
+                (look.x - last.x).abs() < 0.06,
+                "the turn jumped at frame {frame}: {} to {}",
+                last.x,
+                look.x
+            );
+            last = look;
+            assert_eq!(corner(&m), start, "the corner changed at frame {frame}");
+        }
+        // Done reading, attention elsewhere turns it freely again.
+        m.set_intent(Intent {
+            expression: Expression::Curious,
+            looking_at: Gaze { x: 0.8, y: -0.5 },
+            ..Intent::default()
+        });
+        for _ in 0..480 {
+            m.advance(1. / 120.);
+        }
+        assert_eq!(corner(&m), vec![Place::TopRight]);
+    }
 
     fn run(motion: &mut Motion, seconds: f32) {
         for _ in 0..(seconds * 60.) as usize {

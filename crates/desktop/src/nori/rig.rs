@@ -1075,7 +1075,7 @@ impl Snapshot {
         let pose = motion.pose();
         let (bend, curl) = motion.paper();
         let f = &motion.face;
-        let attention = motion.attention();
+        let attention = motion.look();
         Self {
             x: pose.x,
             y: pose.y,
