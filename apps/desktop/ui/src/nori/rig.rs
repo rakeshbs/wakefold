@@ -1051,12 +1051,16 @@ mod svg;
 
 #[cfg(target_os = "macos")]
 impl Rig {
-    pub(crate) fn review_svg(&self, dark: bool) -> String {
+    /// Draw the preview portrait looking to the side of its dialogue.
+    pub(crate) fn review_svg(&self, dark: bool, horizontal_gaze: f32) -> String {
         use super::motion::{Expression, Gaze, Intent};
         let intent = Intent {
             attentive: true,
             expression: Expression::Curious,
-            looking_at: Gaze { x: 0.55, y: 0.2 },
+            looking_at: Gaze {
+                x: horizontal_gaze,
+                y: 0.2,
+            },
             ..Intent::default()
         };
         let mut pen = svg::SvgPen {

@@ -7,6 +7,13 @@ use std::sync::Arc;
 const PICKER: &str = include_str!("html_picker.js");
 
 #[cfg(target_os = "macos")]
+#[derive(serde::Serialize)]
+struct ReviewPortraits {
+    left: String,
+    right: String,
+}
+
+#[cfg(target_os = "macos")]
 mod dialog;
 #[cfg(target_os = "macos")]
 pub(super) use dialog::{DialogAction, DialogBounds};
@@ -78,7 +85,7 @@ pub(super) struct HtmlSurface {
     #[cfg(target_os = "macos")]
     dialog: Option<dialog::ReviewDialog>,
     #[cfg(target_os = "macos")]
-    avatar: Option<(bool, String)>,
+    portraits: Option<(bool, ReviewPortraits)>,
     #[cfg(target_os = "macos")]
     reduced: bool,
 }
@@ -244,12 +251,25 @@ impl HtmlSurface {
         {
             use base64::Engine as _;
             let dark = crate::theme::current(cx) == crate::theme::Theme::Dark;
-            let refresh =
-                session.is_some() && self.avatar.as_ref().is_none_or(|(theme, _)| *theme != dark);
+            let refresh = session.is_some()
+                && self
+                    .portraits
+                    .as_ref()
+                    .is_none_or(|(theme, _)| *theme != dark);
             if refresh {
-                let svg = crate::nori::Rig::load().review_svg(dark);
-                let encoded = base64::engine::general_purpose::STANDARD.encode(svg);
-                self.avatar = Some((dark, format!("data:image/svg+xml;base64,{encoded}")));
+                let rig = crate::nori::Rig::load();
+                let portrait = |gaze| {
+                    let svg = rig.review_svg(dark, gaze);
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(svg);
+                    format!("data:image/svg+xml;base64,{encoded}")
+                };
+                self.portraits = Some((
+                    dark,
+                    ReviewPortraits {
+                        left: portrait(-0.55),
+                        right: portrait(0.55),
+                    },
+                ));
             }
             if self.picker_session != session || refresh || self.reduced != cx.reduce_motion() {
                 if self.picker_session != session {
@@ -267,11 +287,11 @@ impl HtmlSurface {
     #[cfg(target_os = "macos")]
     fn update_picker(&self, clear: Option<u64>, cx: &mut Context<Servers>) {
         if let Some(view) = &self.view {
-            let avatar = self
+            let portraits = self
                 .picker_session
-                .and(self.avatar.as_ref())
-                .map(|(_, uri)| uri);
-            let args = serde_json::json!([self.picker_session, avatar, self.reduced, clear]);
+                .and(self.portraits.as_ref())
+                .map(|(_, portraits)| portraits);
+            let args = serde_json::json!([self.picker_session, portraits, self.reduced, clear]);
             let script = format!("window.setWakefoldReview?.(...{args})");
             let _ = view.update(cx, |view, _| view.raw().evaluate_script(&script));
         }

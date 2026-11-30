@@ -1,10 +1,16 @@
 // Installed at document start so selection can intercept ordinary page clicks.
 function installWakefoldPicker(send) {
   let session, hovered, selected, outline, pin, nori, flight, destination;
+  let portraits, facing = 'right';
   let selection = 0, reduced = false, pickedAt, lastBounds, layoutFrame = 0;
   let resizeObserver, pageObserver;
   const clamp = (n, lo, hi) => Math.max(lo, Math.min(n, hi));
   const transform = (x, y, angle = 0) => `translate3d(${x}px,${y}px,0) rotate(${angle}deg)`;
+  function faceNori(direction) {
+    facing = direction;
+    const portrait = portraits?.[direction];
+    if (nori && portrait && nori.src !== portrait) nori.src = portrait;
+  }
   function placeNori(x, y, travel, size) {
     if (!nori) return;
     const from = !destination
@@ -27,6 +33,7 @@ function installWakefoldPicker(send) {
     ], {duration: clamp(220 + distance * .32, 250, 510), easing: 'cubic-bezier(.25,.65,.25,1)'});
   }
   function dockNori(travel) {
+    faceNori('right');
     placeNori(9, Math.max(0, innerHeight - 53), travel, 44);
   }
   function position(travel) {
@@ -38,17 +45,18 @@ function installWakefoldPicker(send) {
     const size = Math.min(46, innerWidth * .16);
     const x = clamp(r.left + r.width * pickedAt.x, 0, innerWidth);
     const y = clamp(r.top + r.height * pickedAt.y, 0, innerHeight);
-    const right = x > innerWidth / 2;
+    const dialogOnLeft = x > innerWidth / 2;
     const blockWidth = width + size + 4;
-    const left = clamp(x - (right ? blockWidth - size / 2 : size / 2), 6, innerWidth - blockWidth - 6);
+    const left = clamp(x - (dialogOnLeft ? blockWidth - size / 2 : size / 2), 6, innerWidth - blockWidth - 6);
     const below = r.height < innerHeight / 2 ? r.bottom + 6 : y + 12;
     const above = r.height < innerHeight / 2 ? r.top - height - 6 : y - height - 12;
     const fitsBelow = below + height <= innerHeight - 6;
     const moreRoomBelow = innerHeight - below > above + height;
     const preferredTop = fitsBelow || (above < 6 && moreRoomBelow) ? below : above;
     const top = clamp(preferredTop, 6, innerHeight - height - 6);
-    placeNori(right ? left + width + 4 : left, top + 3, travel, size);
-    return {left: (right ? left : left + size + 4) / innerWidth, top: top / innerHeight,
+    faceNori(dialogOnLeft ? 'left' : 'right');
+    placeNori(dialogOnLeft ? left + width + 4 : left, top + 3, travel, size);
+    return {left: (dialogOnLeft ? left : left + size + 4) / innerWidth, top: top / innerHeight,
       width: width / innerWidth, height: height / innerHeight};
   }
   function layout() {
@@ -174,15 +182,17 @@ function installWakefoldPicker(send) {
     paint();
   }, true);
   for (const name of ['resize', 'scroll']) addEventListener(name, scheduleLayout, true);
-  return (next, avatar, reduce, clear) => {
+  return (next, nextPortraits, reduce, clear) => {
+    portraits = nextPortraits;
     reduced = reduce;
     if (session === next) {
-      if (nori && avatar && nori.src !== avatar) nori.src = avatar;
       if (selected && clear === selection) {
         resizeObserver.unobserve(selected);
         hovered = selected = undefined;
         paint();
         dockNori(true);
+      } else {
+        faceNori(facing);
       }
       return;
     }
@@ -199,7 +209,6 @@ function installWakefoldPicker(send) {
     nori = document.createElement('img');
     nori.setAttribute('aria-hidden', 'true');
     nori.style.cssText = 'all:initial;position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;object-fit:contain;filter:drop-shadow(0 2px 2px #0003)';
-    nori.src = avatar;
     document.documentElement.append(nori);
     dockNori(true);
     resizeObserver = new ResizeObserver(scheduleLayout);
