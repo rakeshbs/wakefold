@@ -10,6 +10,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct DashboardState {
     pub(super) drafts: Vec<DashboardDraft>,
+    tab_keys: Vec<(i64, String)>,
     initialized: bool,
     pub(super) selected: Option<DashboardDraft>,
     requested: Option<DashboardDraft>,
@@ -27,6 +28,13 @@ impl DashboardState {
     pub(super) fn reset(&mut self) {
         *self = Self::default();
     }
+
+    pub(super) fn draft_for_tab(&self, slot: usize) -> Option<&DashboardDraft> {
+        let (agent, id) = self.tab_keys.get(slot)?;
+        self.drafts
+            .iter()
+            .find(|draft| draft.agent_id == *agent && draft.dashboard_id == *id)
+    }
 }
 
 impl Servers {
@@ -39,47 +47,52 @@ impl Servers {
         if self.chat != Some(chat) {
             return;
         }
-        let arrived = (self.dashboard.initialized || self.busy())
-            .then(|| {
-                drafts
-                    .iter()
-                    .rev()
-                    .find(|draft| {
-                        !self
-                            .dashboard
-                            .drafts
-                            .iter()
-                            .any(|old| same_draft(old, draft))
-                    })
-                    .cloned()
-            })
-            .flatten();
-        let selected = arrived
-            .as_ref()
-            .or_else(|| {
-                self.dashboard
-                    .selected
-                    .as_ref()
-                    .and_then(|selected| drafts.iter().find(|draft| same_draft(selected, draft)))
-            })
-            .or_else(|| drafts.last())
-            .cloned();
+        let arrived = if self.dock.active.is_none() && (self.dashboard.initialized || self.busy()) {
+            drafts
+                .iter()
+                .rfind(|draft| {
+                    !self
+                        .dashboard
+                        .drafts
+                        .iter()
+                        .any(|old| same_draft(old, draft))
+                })
+                .cloned()
+        } else {
+            None
+        };
         self.dashboard.drafts = drafts;
         self.dashboard.initialized = true;
-        self.select_dashboard(selected, cx);
-        if arrived.is_some() && self.dock.active.is_none() {
-            self.open_panel(Panel::Dashboard, cx);
+        if let Some(Panel::Dashboard(slot)) = self.dock.active {
+            self.select_dashboard(slot, cx);
+        } else if let Some(draft) = arrived {
+            self.open_dashboard(&draft, cx);
         }
     }
 
+    pub(super) fn open_dashboard(&mut self, draft: &DashboardDraft, cx: &mut Context<Self>) {
+        // Keep a tab's slot stable when the list changes order or a draft goes away.
+        let key = (draft.agent_id, draft.dashboard_id.clone());
+        let keys = &mut self.dashboard.tab_keys;
+        let slot = keys
+            .iter()
+            .position(|existing| existing == &key)
+            .unwrap_or_else(|| {
+                keys.push(key);
+                keys.len() - 1
+            });
+        self.open_panel(Panel::Dashboard(slot), cx);
+    }
+
     pub(super) fn retry_dashboard(&mut self, cx: &mut Context<Self>) {
-        if self.dashboard.error.is_some() && self.dock.active == Some(Panel::Dashboard) {
+        if self.dashboard.error.is_some() && matches!(self.dock.active, Some(Panel::Dashboard(_))) {
             self.dashboard.requested = None;
             self.load_dashboard(cx);
         }
     }
 
-    fn select_dashboard(&mut self, selected: Option<DashboardDraft>, cx: &mut Context<Self>) {
+    pub(super) fn select_dashboard(&mut self, slot: usize, cx: &mut Context<Self>) {
+        let selected = self.dashboard.draft_for_tab(slot).cloned();
         let same = self
             .dashboard
             .selected
@@ -94,12 +107,10 @@ impl Servers {
             self.dashboard.error = None;
         }
         self.dashboard.selected = selected;
-        if self.dock.active == Some(Panel::Dashboard) {
-            self.load_dashboard(cx);
-        }
+        self.load_dashboard(cx);
     }
 
-    pub(super) fn load_dashboard(&mut self, cx: &mut Context<Self>) {
+    fn load_dashboard(&mut self, cx: &mut Context<Self>) {
         let (Some(chat), Some(draft), Some(client)) = (
             self.chat,
             self.dashboard.selected.clone(),
@@ -158,33 +169,6 @@ impl Servers {
     pub(super) fn dashboard_panel(&self, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
         let mut panel = column().flex_1().h_full().min_h_0().min_w_0();
-        if self.dashboard.drafts.len() > 1 {
-            let mut tabs = row().flex_wrap().gap_1().p_2().flex_none();
-            for (index, draft) in self.dashboard.drafts.iter().enumerate() {
-                let selected = self
-                    .dashboard
-                    .selected
-                    .as_ref()
-                    .is_some_and(|current| same_draft(current, draft));
-                let draft = draft.clone();
-                tabs = tabs.child(
-                    hit(format!("dashboard-choice-{index}"))
-                        .px_2()
-                        .py_1()
-                        .bg(rgb(if selected {
-                            colors.artifact_surface
-                        } else {
-                            colors.surface
-                        }))
-                        .child(label(draft.title.clone(), text::SMALL, colors.text))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_dashboard(Some(draft.clone()), cx);
-                            cx.notify();
-                        })),
-                );
-            }
-            panel = panel.child(tabs);
-        }
         if let Some(error) = &self.dashboard.error {
             panel = panel.child(
                 row()
@@ -211,22 +195,42 @@ impl Servers {
                 )
                 .child(self.html.element(cx));
         }
-        panel.child(label(
-            if self.dashboard.selected.is_some() {
-                "Loading preview…"
-            } else {
-                "No drafts in this chat."
-            },
-            text::BODY,
-            colors.muted,
-        ))
+        panel.child(
+            label(
+                if self.dashboard.selected.is_some() {
+                    "Loading preview…"
+                } else {
+                    "This draft is no longer available."
+                },
+                text::BODY,
+                colors.muted,
+            )
+            .p_3(),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext, size};
+
+    fn draft(agent_id: i64, title: &str) -> DashboardDraft {
+        let key = "wakefold-0123456789abcdef0123456789abcdef";
+        DashboardDraft {
+            agent_id,
+            dashboard_id: key.into(),
+            title: title.into(),
+            view_revision: key.into(),
+            input_revision: None,
+        }
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let target = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(target.center(), Default::default());
+        cx.run_until_parked();
+    }
 
     #[gpui::test]
     fn opens_new_dashboard_drafts_and_scopes_them_to_the_chat(cx: &mut TestAppContext) {
@@ -243,18 +247,11 @@ mod tests {
             servers.apply_dashboard_drafts(chat, Vec::new(), cx);
             servers
         });
-        let key = "wakefold-0123456789abcdef0123456789abcdef";
-        let mut draft = DashboardDraft {
-            agent_id: 1,
-            dashboard_id: key.into(),
-            title: "Library visits".into(),
-            view_revision: key.into(),
-            input_revision: None,
-        };
+        let mut draft = draft(1, "Library visits");
         cx.update(|_, app| {
             view.update(app, |servers, cx| {
                 servers.apply_dashboard_drafts(chat, vec![draft.clone()], cx);
-                assert_eq!(servers.dock.active, Some(Panel::Dashboard));
+                assert_eq!(servers.dock.active, Some(Panel::Dashboard(0)));
                 draft.input_revision = Some("wakefold-ffffffffffffffffffffffffffffffff".into());
                 servers.apply_dashboard_drafts(chat, vec![draft.clone()], cx);
                 assert_eq!(servers.dashboard.selected.as_ref(), Some(&draft));
@@ -264,5 +261,56 @@ mod tests {
                 assert!(servers.dock.active.is_none());
             })
         });
+    }
+
+    #[gpui::test]
+    fn opens_each_dashboard_in_a_tab_from_artifacts(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let chat = Uuid::new_v4();
+        let visits = draft(1, "Visits");
+        let hours = draft(2, "Hours");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut servers = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
+            servers.load = None;
+            servers.chat = Some(chat);
+            servers.apply_dashboard_drafts(chat, vec![visits.clone(), hours.clone()], cx);
+            servers
+        });
+        cx.update(|_, app| app.set_reduce_motion(true));
+        cx.simulate_resize(size(px(1300.), px(720.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("chat-dashboard").is_none());
+        click(cx, "chat-artifacts");
+        click(cx, "view-dashboard-0");
+        click(cx, "tab-artifacts");
+        click(cx, "view-dashboard-1");
+        cx.update(|_, app| {
+            view.update(app, |servers, cx| {
+                let mut updated = hours.clone();
+                updated.input_revision = Some("wakefold-ffffffffffffffffffffffffffffffff".into());
+                servers.apply_dashboard_drafts(
+                    chat,
+                    vec![updated.clone(), draft(3, "Events"), visits.clone()],
+                    cx,
+                );
+                assert_eq!(servers.dock.active, Some(Panel::Dashboard(1)));
+                assert_eq!(servers.dashboard.selected.as_ref(), Some(&updated));
+            });
+        });
+        cx.run_until_parked();
+        click(cx, "tab-dashboard-0");
+        cx.update(|_, app| {
+            let servers = view.read(app);
+            assert_eq!(servers.dock.active, Some(Panel::Dashboard(0)));
+            assert_eq!(servers.dashboard.selected.as_ref(), Some(&visits));
+        });
+        click(cx, "close-panel");
+        cx.update(|_, app| assert_eq!(view.read(app).dock.active, Some(Panel::Dashboard(1))));
+        click(cx, "tab-artifacts");
+        assert!(cx.debug_bounds("view-dashboard-2").is_some());
     }
 }

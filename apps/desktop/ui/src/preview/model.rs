@@ -122,7 +122,7 @@ impl Chat {
     }
     pub fn tab_title(&self, tab: Tab) -> &str {
         match tab {
-            Tab::Workspace => "Workspace",
+            Tab::Workspace => "Artifacts",
             Tab::Worker(t, w) => self.turns[t].workers[w].name,
             Tab::Artifact(t) => {
                 self.turns[t]

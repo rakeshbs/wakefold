@@ -1,12 +1,12 @@
-//! One right-hand workspace for file revisions and child conversations.
-use super::artifacts::Preview;
+//! One right-hand workspace for drafts, file revisions and child conversations.
+use super::artifacts::{Preview, artifact_tab_icon};
 use super::*;
 use gpui::{AnimationExt, CursorStyle, DragMoveEvent, Empty, ScrollHandle, SpringAnimation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Panel {
     Artifacts,
-    Dashboard,
+    Dashboard(usize),
     File(i64, u64),
     Child(i64),
 }
@@ -15,7 +15,7 @@ impl Panel {
     fn id(self) -> String {
         match self {
             Self::Artifacts => "artifacts".into(),
-            Self::Dashboard => "dashboard".into(),
+            Self::Dashboard(slot) => format!("dashboard-{slot}"),
             Self::File(id, rev) => format!("file-{id}-{rev}"),
             Self::Child(id) => format!("agent-{id}"),
         }
@@ -25,6 +25,7 @@ impl Panel {
 struct Tab {
     panel: Panel,
     title: String,
+    icon: Icon,
     scroll: ScrollHandle,
     preview: Option<Preview>,
     events: VecDeque<Event>,
@@ -77,7 +78,7 @@ impl Dock {
             *current = mode;
         }
     }
-    fn select(&mut self, panel: Panel, title: String) -> bool {
+    fn select(&mut self, panel: Panel, title: String, icon: Icon) -> bool {
         let existing = self.tabs.iter().position(|t| t.panel == panel);
         let index = existing.unwrap_or_else(|| {
             let saved = match panel {
@@ -87,6 +88,7 @@ impl Dock {
             self.tabs.push(saved.unwrap_or_else(|| Tab {
                 panel,
                 title,
+                icon,
                 scroll: ScrollHandle::new(),
                 preview: None,
                 events: VecDeque::new(),
@@ -167,14 +169,19 @@ struct ResizeDock;
 
 impl Servers {
     pub(super) fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        let title = match panel {
-            Panel::Artifacts => "Artifacts".into(),
-            Panel::Dashboard => "Dashboard".into(),
+        let (title, icon) = match panel {
+            Panel::Artifacts => ("Artifacts".into(), Icon::Library),
+            Panel::Dashboard(slot) => (
+                self.dashboard
+                    .draft_for_tab(slot)
+                    .map_or_else(|| "Dashboard".into(), |draft| draft.title.clone()),
+                Icon::Dashboard,
+            ),
             Panel::Child(id) => {
                 let Some(run) = self.runs.iter().find(|r| r.run_id == id) else {
                     return;
                 };
-                self.child_name(run)
+                (self.child_name(run), Icon::Chat)
             }
             Panel::File(id, rev) => {
                 let Some(file) = self
@@ -185,19 +192,22 @@ impl Servers {
                 else {
                     return;
                 };
-                format!("{} · r{}", file.title, rev)
+                (
+                    format!("{} · r{}", file.title, rev),
+                    artifact_tab_icon(file),
+                )
             }
         };
         self.conversation.follow_if_near_bottom();
-        let new = self.dock.select(panel, title);
+        let new = self.dock.select(panel, title, icon);
         let child = match panel {
             Panel::Child(id) => Some(id),
             _ => None,
         };
         self.remember_chat(child);
         self.follow_run(child.or_else(|| self.latest_root()), cx);
-        if panel == Panel::Dashboard {
-            self.load_dashboard(cx);
+        if let Panel::Dashboard(slot) = panel {
+            self.select_dashboard(slot, cx);
         }
         if new
             && let Panel::File(id, revision) = panel
@@ -254,44 +264,28 @@ impl Servers {
             return layout;
         };
         let active = tab.panel;
-        let mut strip = row()
-            .id("workspace-tabs")
-            .flex_none()
-            .h(px(height::HEADER))
-            .min_w_0()
-            .overflow_x_scroll()
-            .track_scroll(&self.dock.tab_scroll)
-            // Tab labels start on the pane's 16 pt content edge.
-            .pl(px(space::SM))
-            .border_b_1()
-            .border_color(rgb(colors.border));
+        let mut strip = tab_strip("workspace-tabs").track_scroll(&self.dock.tab_scroll);
         for t in &self.dock.tabs {
             let panel = t.panel;
             let selected = active == panel;
-            let accent = match panel {
-                Panel::Artifacts | Panel::Dashboard | Panel::File(..) => colors.artifact,
-                Panel::Child(_) => colors.accent,
+            let title = match panel {
+                Panel::Dashboard(slot) => self
+                    .dashboard
+                    .draft_for_tab(slot)
+                    .map_or(&t.title, |draft| &draft.title),
+                _ => &t.title,
             };
             strip = strip.child(
-                row()
-                    .flex_none()
-                    .h_full()
-                    .border_b_2()
-                    .border_color(rgb(if selected { accent } else { colors.surface }))
+                raised_tab(selected, colors)
                     .child(
-                        hit(format!("tab-{}", panel.id()))
-                            .h_full()
-                            .px_2()
-                            .max_w(px(162.))
-                            .child(
-                                label(
-                                    t.title.clone(),
-                                    text::SMALL,
-                                    if selected { accent } else { colors.muted },
-                                )
-                                .truncate(),
-                            )
-                            .on_click(cx.listener(move |s, _, _, cx| s.open_panel(panel, cx))),
+                        tab_button(
+                            format!("tab-{}", panel.id()),
+                            title.clone(),
+                            t.icon,
+                            selected,
+                            colors,
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| s.open_panel(panel, cx))),
                     )
                     .child(
                         hit(format!("close-tab-{}", panel.id()))
@@ -304,7 +298,11 @@ impl Servers {
                                     }
                                 })
                             })
-                            .p_1()
+                            .mx_1()
+                            .flex_none()
+                            .size(px(22.))
+                            .justify_center()
+                            .hover(|style| style.bg(rgb(colors.background)))
                             .child(Icon::Close.draw(12., colors.muted))
                             .on_click(cx.listener(move |s, _, _, cx| s.close_panel(panel, cx))),
                     ),
@@ -312,7 +310,7 @@ impl Servers {
         }
         let body = match active {
             Panel::Artifacts => self.artifact_library(cx),
-            Panel::Dashboard => self.dashboard_panel(cx),
+            Panel::Dashboard(_) => self.dashboard_panel(cx),
             Panel::File(id, revision) => self.file_preview(id, revision, tab.preview.as_ref(), cx),
             Panel::Child(id) => self
                 .runs
@@ -338,29 +336,25 @@ impl Servers {
             .bg(rgb(colors.surface))
             .border_l_1()
             .border_color(rgb(colors.border))
+            .child(tab_rail(strip, colors).when(
+                matches!(tab.preview, Some(Preview::Pdf(_))),
+                |r| {
+                    if let Panel::File(id, rev) = active
+                        && let Some(file) = self
+                            .artifacts
+                            .revisions
+                            .iter()
+                            .find(|f| (f.artifact_id, f.revision) == (id, rev))
+                    {
+                        r.child(self.download_button(file, cx))
+                            .child(self.open_external_button(file, cx))
+                    } else {
+                        r
+                    }
+                },
+            ))
             .child(
-                row()
-                    .min_w_0()
-                    .flex_none()
-                    .bg(rgb(colors.background))
-                    .child(strip.flex_1())
-                    .when(matches!(tab.preview, Some(Preview::Pdf(_))), |r| {
-                        if let Panel::File(id, rev) = active
-                            && let Some(file) = self
-                                .artifacts
-                                .revisions
-                                .iter()
-                                .find(|f| (f.artifact_id, f.revision) == (id, rev))
-                        {
-                            r.child(self.download_button(file, cx))
-                                .child(self.open_external_button(file, cx))
-                        } else {
-                            r
-                        }
-                    }),
-            )
-            .child(
-                if active == Panel::Dashboard
+                if matches!(active, Panel::Dashboard(_))
                     || matches!(
                         &tab.preview,
                         Some(Preview::Pdf(_) | Preview::Html(_, super::artifacts::HtmlMode::Page))

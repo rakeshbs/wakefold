@@ -77,8 +77,9 @@ follow-up goes to the same root agent. **Activity** shows progress and groups of
 delegated work while a run is active. It collapses when the run finishes and
 can be reopened from history. Each subagent has a name and a colored paper
 portrait. Select its card to read the assignment, progress, tool details, and
-result in a tab beside the conversation. Choose **Artifacts** for the chat’s published
-revisions, or click a file under a reply to preview that revision in another tab.
+result in a tab beside the conversation. Choose **Artifacts** for the chat’s live
+dashboard drafts and published revisions. Open a draft or a published revision
+in its own tab, or click a file under a reply to open that revision directly.
 Drag the divider to resize the panel. Each tab keeps its scroll position,
 and the message box stays available. The chat follows new replies while you
 are near the bottom and lets you scroll back to read earlier turns.

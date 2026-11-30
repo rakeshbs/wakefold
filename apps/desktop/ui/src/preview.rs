@@ -654,46 +654,32 @@ impl Desktop {
         let colors = crate::theme::palette(cx);
         let chat = self.chat();
         let active = chat.active.expect("open dock");
-        let mut tabs = row()
-            .id("dock-tabs")
-            .overflow_x_scroll()
-            .gap_1()
-            .h(px(41.))
-            .px_2()
-            .border_b_1()
-            .border_color(rgb(colors.border))
-            .flex_none();
+        let mut tabs = tab_strip("dock-tabs");
         for (index, &tab) in chat.tabs.iter().enumerate() {
-            let (ink, surface) = match tab {
-                Tab::Artifact(_) | Tab::Workspace => (colors.artifact, colors.artifact_surface),
-                Tab::Worker(..) => (colors.accent, colors.tint),
+            let icon = match tab {
+                Tab::Artifact(_) => Icon::File,
+                Tab::Workspace => Icon::Library,
+                Tab::Worker(..) => Icon::Chat,
             };
             tabs = tabs.child(
-                hit(format!("tab-{index}"))
-                    .px_2()
-                    .h(px(26.))
-                    .max_w(px(140.))
-                    .flex_none()
-                    .bg(rgb(if tab == active {
-                        surface
-                    } else {
-                        colors.sidebar
-                    }))
-                    .child(
-                        label(
-                            chat.tab_title(tab).to_owned(),
-                            text::CAPTION,
-                            if tab == active { ink } else { colors.muted },
-                        )
-                        .truncate(),
+                raised_tab(tab == active, colors).child(
+                    tab_button(
+                        format!("tab-{index}"),
+                        chat.tab_title(tab).to_owned(),
+                        icon,
+                        tab == active,
+                        colors,
                     )
+                    .pr_2()
                     .on_click(cx.listener(move |s, _, _, cx| s.open(tab, cx))),
+                ),
             );
         }
         let mut content = column()
             .id("dock-body")
             .flex_1()
             .min_h_0()
+            .bg(rgb(colors.surface))
             .overflow_y_scrollbar()
             .gap_4()
             .p_4();
@@ -887,7 +873,7 @@ impl Desktop {
                             })),
                     ),
             )
-            .child(tabs)
+            .child(tab_rail(tabs, colors))
             .child(content)
     }
 }

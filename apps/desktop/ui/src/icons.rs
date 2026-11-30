@@ -19,6 +19,8 @@ pub enum Icon {
     Folder,
     File,
     Pdf,
+    Dashboard,
+    Spreadsheet,
     Down,
     Right,
     Close,
@@ -66,6 +68,10 @@ impl Icon {
                 "M5 3 L14 3 L19 8 L19 21 L5 21 Z M14 3 L14 8 L19 8 M8 12 L16 12 M8 15.5 L14 15.5"
             }
             Self::Pdf => "M3 1.5 L15 1.5 L21 7.5 L21 22.5 L3 22.5 Z M15 1.5 L15 7.5 L21 7.5",
+            Self::Dashboard => {
+                "M3 3 L10 3 L10 14 L3 14 Z M14 3 L21 3 L21 9 L14 9 Z M3 18 L10 18 L10 21 L3 21 Z M14 13 L21 13 L21 21 L14 21 Z"
+            }
+            Self::Spreadsheet => "M3 4 L21 4 L21 20 L3 20 Z M3 9 L21 9 M3 14 L21 14 M10 9 L10 20",
             Self::Down => "M6 9 L12 15 L18 9",
             Self::Right => "M9 6 L15 12 L9 18",
             Self::Close => "M6 6 L18 18 M18 6 L6 18",

@@ -1100,7 +1100,7 @@ impl Render for Servers {
             && self.form.is_none()
             && self.mcp.is_none()
             && !matches!(self.status, Status::NeedsLocalKey(_));
-        let draft_open = chat_visible && self.dock.active == Some(Panel::Dashboard);
+        let draft_open = chat_visible && matches!(self.dock.active, Some(Panel::Dashboard(_)));
         let document = if draft_open {
             self.dashboard.document.clone()
         } else {
@@ -1145,12 +1145,6 @@ impl Render for Servers {
                 colors.muted,
             ));
         if chat_visible {
-            if !self.dashboard.drafts.is_empty() {
-                buttons = buttons.child(
-                    action(colors, "chat-dashboard", "Dashboard", false)
-                        .on_click(cx.listener(|s, _, _, cx| s.open_panel(Panel::Dashboard, cx))),
-                );
-            }
             buttons = buttons.child(crate::motion::pressable(
                 action(colors, "chat-artifacts", "Artifacts", false)
                     .text_color(rgb(colors.artifact))

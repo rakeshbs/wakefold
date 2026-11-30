@@ -1,5 +1,5 @@
-use crate::icons::Icon;
-use gpui::{Div, FontWeight, SharedString, Stateful, div, prelude::*, px, rgb};
+use crate::{icons::Icon, theme::Palette};
+use gpui::{Div, FontWeight, SharedString, Stateful, div, prelude::*, px, rgb, rgba};
 
 /// The type scale every screen draws from. Message text is `BODY`.
 pub(crate) mod text {
@@ -105,6 +105,105 @@ pub(crate) fn hit(id: impl Into<SharedString>) -> Stateful<Div> {
         .cursor_pointer()
         .rounded_md()
 }
+
+pub(crate) fn tab_strip(id: &'static str) -> Stateful<Div> {
+    row()
+        .id(id)
+        .flex_1()
+        .h(px(height::HEADER))
+        .items_end()
+        .min_w_0()
+        .overflow_x_scroll()
+        .gap(px(7.))
+        .px(px(space::MD))
+}
+
+pub(crate) fn tab_rail(strip: Stateful<Div>, colors: Palette) -> Div {
+    row()
+        .relative()
+        .min_w_0()
+        .flex_none()
+        .bg(rgb(colors.background))
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(px(1.))
+                .bg(rgb(colors.border)),
+        )
+        .child(strip)
+}
+
+pub(crate) fn raised_tab(selected: bool, colors: Palette) -> Div {
+    row()
+        .relative()
+        .flex_none()
+        .h(px(36.))
+        .rounded_t_lg()
+        .bg(rgb(if selected {
+            colors.surface
+        } else {
+            colors.tint
+        }))
+        .border_1()
+        .border_color(rgb(colors.border))
+        .when(selected, |tab| {
+            tab.border_b_0().child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(5.))
+                    .right(px(5.))
+                    .h(px(2.))
+                    .rounded_full()
+                    .bg(rgb(colors.artifact)),
+            )
+        })
+}
+
+pub(crate) fn tab_button(
+    id: impl Into<SharedString>,
+    title: impl Into<SharedString>,
+    icon: Icon,
+    selected: bool,
+    colors: Palette,
+) -> Stateful<Div> {
+    hit(id)
+        .h_full()
+        .pl_2()
+        .gap(px(7.))
+        .max_w(px(166.))
+        .child(workspace_icon(icon, 20., 13., colors))
+        .child(
+            label(
+                title,
+                text::SMALL,
+                if selected { colors.text } else { colors.muted },
+            )
+            .min_w_0()
+            .when(selected, |label| label.font_weight(FontWeight::SEMIBOLD))
+            .truncate(),
+        )
+}
+
+pub(crate) fn workspace_icon(icon: Icon, size: f32, glyph: f32, colors: Palette) -> Div {
+    let ink = match icon {
+        Icon::Pdf => colors.file_icon,
+        Icon::Dashboard => colors.dashboard_icon,
+        Icon::Spreadsheet | Icon::Chat => colors.accent,
+        _ => colors.artifact,
+    };
+    row()
+        .size(px(size))
+        .flex_none()
+        .justify_center()
+        .rounded_md()
+        .bg(rgba((ink << 8) | 0x26))
+        .child(icon.draw(glyph, ink))
+}
+
 pub(crate) fn action(
     colors: crate::theme::Palette,
     id: &'static str,

@@ -39,6 +39,17 @@ fn document_extension(name: &str) -> Option<String> {
     .then_some(ext)
 }
 
+pub(super) fn artifact_tab_icon(file: &ArtifactRevision) -> Icon {
+    if file.filename.ends_with(".wakefold.zip") {
+        return Icon::Dashboard;
+    }
+    match document_extension(&file.filename).as_deref() {
+        Some("pdf") => Icon::Pdf,
+        Some("csv" | "tsv" | "xlsx" | "ods") => Icon::Spreadsheet,
+        _ => Icon::File,
+    }
+}
+
 impl Servers {
     pub(super) fn open_artifact_link(&mut self, id: i64, turn: i64, cx: &mut Context<Self>) {
         let revision = self
@@ -238,12 +249,35 @@ impl Servers {
         // Each file and its reference link form one group, spaced apart
         // from the next.
         let mut list = column().gap(px(space::LG)).p(px(space::LG));
-        if self.artifacts.revisions.is_empty() {
+        if self.artifacts.revisions.is_empty() && self.dashboard.drafts.is_empty() {
             list = list.child(label(
-                "This chat has no published files yet.",
+                "This chat has no artifacts yet.",
                 text::BODY,
                 colors.muted,
             ));
+        }
+        for (index, draft) in self.dashboard.drafts.iter().cloned().enumerate() {
+            list = list.child(
+                hit(format!("view-dashboard-{index}"))
+                    .min_w_0()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(colors.artifact_border))
+                    .hover(|style| style.bg(rgb(colors.tint)))
+                    .child(workspace_icon(Icon::Dashboard, 35., 18., colors))
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(heading(colors, draft.title.clone(), text::BODY).truncate())
+                            .child(label("Live draft", text::SMALL, colors.muted)),
+                    )
+                    .child(Icon::Right.draw(14., colors.muted))
+                    .on_click(cx.listener(move |s, _, _, cx| s.open_dashboard(&draft, cx))),
+            );
         }
         for file in &self.artifacts.revisions {
             let reference = format!(
