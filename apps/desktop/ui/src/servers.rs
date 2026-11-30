@@ -14,6 +14,7 @@ pub(crate) mod web_app;
 #[cfg(test)]
 mod workflow_test;
 use crate::{
+    brand,
     connection::{Approval, Daemon, Event, Run, SavedChat, Update},
     icons::Icon,
     input::TextInput,
@@ -811,13 +812,8 @@ impl Servers {
                     .gap_2()
                     .pl_2()
                     .flex_none()
-                    .child(self.character.read(cx).still(Default::default(), 36., 32.))
-                    .child(
-                        heading(colors, "Wakefold", 22.)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
+                    .justify_between()
+                    .child(brand::wordmark(cx))
                     .child(crate::motion::glowing(
                         hit("collapse-sidebar")
                             .p_2()

@@ -1,6 +1,7 @@
-//! Native desktop client for a local or remote Wakefold daemon.
+//! Paperwing, the native desktop client for a local or remote Wakefold daemon.
 extern crate gpui_kit as gpui;
 
+mod brand;
 mod connection;
 mod icons;
 mod input;
@@ -41,6 +42,15 @@ fn main() -> anyhow::Result<()> {
             KeyBinding::new("cmd-q", Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        #[cfg(target_os = "macos")]
+        {
+            brand::set_dock_icon();
+            cx.set_menus([gpui::Menu::new(brand::NAME).items([gpui::MenuItem::action(
+                format!("Quit {}", brand::NAME),
+                Quit,
+            )])]);
+        }
+
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -52,9 +62,9 @@ fn main() -> anyhow::Result<()> {
             titlebar: Some(TitlebarOptions {
                 title: Some(
                     if preview {
-                        "Wakefold Design Preview"
+                        format!("{} Design Preview", brand::NAME)
                     } else {
-                        "Wakefold"
+                        brand::NAME.to_owned()
                     }
                     .into(),
                 ),

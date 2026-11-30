@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="493" height="110" viewBox="0 0 493 110"
+     role="img" aria-labelledby="paperwing-title" aria-describedby="paperwing-description">
+  <title id="paperwing-title">paperwing</title>
+  <desc id="paperwing-description">Lowercase paperwing lettering folded from angular pieces of paper.</desc>
+
+  <defs>
+    <g id="paperwing-p">
+      <path fill="#191919" d="M0 0l13 13v61H0Z"/>
+      <path fill="#5c5c5c" d="M0 0h35l13 12-13 5-4-4H13Z"/>
+      <path fill="#414141" d="M35 0l13 12v29L35 54l-4-13 4-4V17Z"/>
+      <path fill="#777777" d="M35 0l13 12-13 5Z"/>
+      <path fill="#292929" d="M13 41h18l4 13H13Z"/>
+      <path fill="#414141" d="M0 74l13-14v14Z"/>
+    </g>
+
+    <g id="paperwing-round-bowl">
+      <path fill="#191919" d="M0 12 12 0l7 13-5 5v18l5 5-7 13L0 42Z"/>
+      <path fill="#5c5c5c" d="M12 0h23l7 6-7 12-5-5H19Z"/>
+      <path fill="#777777" d="M35 0l7 6-7 12-5-5Z"/>
+      <path fill="#292929" d="M19 41h11l5-5 1 12-6 6H12Z"/>
+    </g>
+  </defs>
+
+  <g fill="#191919" transform="translate(0 28)">
+    <use href="#paperwing-p" x="10"/>
+
+    <g id="paperwing-a" transform="translate(65 0)">
+      <use href="#paperwing-round-bowl"/>
+      <path fill="#414141" d="M35 18l7-12 7-6v54H36v-6l-1-12Z"/>
+      <path fill="#5c5c5c" d="M36 54l13-13v13Z"/>
+    </g>
+
+    <use href="#paperwing-p" x="121"/>
+
+    <g id="paperwing-e" transform="translate(176 0)">
+      <path d="M0 13 13 0l4 12-4 4v21l5 5-5 12L0 41Z"/>
+      <path fill="#5c5c5c" d="M13 0h22l14 14-13 4-6-6H17Z"/>
+      <path fill="#414141" d="M35 0l14 14v18L36 21v-3Z"/>
+      <path fill="#777777" d="M35 0l14 14-13 4Z"/>
+      <path fill="#414141" d="M13 21h23l13 11H13Z"/>
+      <path fill="#292929" d="M18 42h16l5-5 10 7-10 10H13Z"/>
+      <path fill="#5c5c5c" d="M34 42l5-5 10 7-10 10Z"/>
+    </g>
+
+    <g id="paperwing-r" transform="translate(232 0)">
+      <path d="M0 0l13 7v47H0Z"/>
+      <path fill="#5c5c5c" d="M13 7l9-7h17l-4 13H24l-11 9Z"/>
+      <path fill="#777777" d="M28 0h11l-4 13Z"/>
+      <path fill="#414141" d="M13 7l11 6-11 9Z"/>
+      <path fill="#414141" d="M0 54l13-13v13Z"/>
+    </g>
+
+    <g id="paperwing-w" transform="translate(278 0)">
+      <path d="M0 0h13l10 35-7 19Z"/>
+      <path fill="#5c5c5c" d="M16 54l14-39h11L29 54Z"/>
+      <path d="M30 15h11l15 39H43Z"/>
+      <path fill="#414141" d="M43 54 58 0h12L56 54Z"/>
+      <path fill="#5c5c5c" d="M0 0h13l4 14Z"/>
+      <path fill="#777777" d="M58 0h12l-4 14Z"/>
+    </g>
+
+    <g id="paperwing-i" transform="translate(356 0)">
+      <path fill="#414141" d="M0-18l14-2v11L2-7Z"/>
+      <path fill="#777777" d="M0-18l14-2v11Z"/>
+      <path d="M0 0h13v50l-4 4H0Z"/>
+      <path fill="#5c5c5c" d="M0 0h13v13Z"/>
+      <path fill="#414141" d="M0 54l13-13v9l-4 4Z"/>
+    </g>
+
+    <g id="paperwing-n" transform="translate(378 0)">
+      <path d="M0 0l13 6v48H0Z"/>
+      <path fill="#5c5c5c" d="M13 6l8-6h16l12 12-13 7-5-6h-9l-9 8Z"/>
+      <path fill="#414141" d="M36 19l13-7v42H36Z"/>
+      <path fill="#777777" d="M37 0l12 12-13 7Z"/>
+      <path fill="#414141" d="M13 6l9 7-9 8Z"/>
+    </g>
+
+    <g id="paperwing-g" transform="translate(434 0)">
+      <use href="#paperwing-round-bowl"/>
+      <path fill="#414141" d="M35 18l7-12 7-6v60l-13-4v-8l-1-12Z"/>
+      <path fill="#5c5c5c" d="M36 56l13 4-14 14H10L4 62h26Z"/>
+      <path fill="#292929" d="M36 56l13 4-14 14-5-12Z"/>
+    </g>
+  </g>
+</svg>

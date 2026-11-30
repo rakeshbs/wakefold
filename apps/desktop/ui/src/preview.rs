@@ -1,6 +1,6 @@
 mod model;
 use crate::{
-    SendMessage,
+    SendMessage, brand,
     icons::Icon,
     input::TextInput,
     nori::{Action, Activity, Expression, Intent, Nori, Rig},
@@ -124,11 +124,10 @@ impl Desktop {
     fn sidebar(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
         let brand = row()
-            .gap_2()
-            .px_2()
+            .pl_2()
             .h(px(height::HEADER))
-            .child(self.welcome.read(cx).still(Default::default(), 40., 34.))
-            .child(heading(colors, "Wakefold", 22.));
+            .flex_none()
+            .child(brand::wordmark(cx));
         let mut rail = column()
             .w(px(if narrow { 170. } else { 212. }))
             .h_full()

@@ -3,13 +3,15 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDisplayName</key>
-    <string>Wakefold Dev</string>
+    <string>Paperwing</string>
     <key>CFBundleExecutable</key>
     <string>wakefold-desktop</string>
+    <key>CFBundleIconFile</key>
+    <string>Paperwing.icns</string>
     <key>CFBundleIdentifier</key>
     <string>app.wakefold.desktop.dev</string>
     <key>CFBundleName</key>
-    <string>Wakefold Dev</string>
+    <string>Paperwing</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
 </dict>

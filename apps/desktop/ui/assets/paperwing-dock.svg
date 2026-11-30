@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128"
+     role="img" aria-labelledby="paperwing-dock-title" aria-describedby="paperwing-dock-description">
+  <title id="paperwing-dock-title">Paperwing Dock icon</title>
+  <desc id="paperwing-dock-description">The folded Paperwing p in deep jade and sage paper on transparency.</desc>
+
+  <g id="paperwing-dock-p" transform="translate(35 13) scale(1.38)">
+    <path fill="#508573" d="M0 0l13 13v61H0Z"/>
+    <path fill="#769f91" d="M0 0h35l13 12-13 5-4-4H13Z"/>
+    <path fill="#376558" d="M35 0l13 12v29L35 54l-4-13 4-4V17Z"/>
+    <path fill="#aed1c2" d="M35 0l13 12-13 5Z"/>
+    <path fill="#5b8e7e" d="M13 41h18l4 13H13Z"/>
+    <path fill="#315c50" d="M0 74l13-14v14Z"/>
+    <path fill="#70a193" d="M0 0l13 13v16L0 21Z"/>
+    <path fill="#5a897c" d="M35 17l13-5v16l-13 9Z"/>
+    <path fill="#427568" d="M13 41h18l4 13-22-8Z"/>
+  </g>
+</svg>
