@@ -1,28 +1,73 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="referrer" content="no-referrer">
-<style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}</style>
-<iframe sandbox="allow-scripts" title="Artifact preview" referrerpolicy="no-referrer"></iframe>
+<style>
+  html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}
+  iframe{position:absolute;inset:0}iframe.pending{visibility:hidden}
+  output:not(:empty){position:absolute;bottom:0;padding:.5rem;background:Canvas;color:CanvasText;font:13px system-ui}
+</style>
+<body><output role="status"></output>
 <script>
-const [source, input] = __DOCUMENT__;
-const doc = new DOMParser().parseFromString(source, 'text/html');
-const policy = doc.createElement('meta');
-policy.httpEquiv = 'Content-Security-Policy';
-policy.content = "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; connect-src https:; img-src data: blob: https:; font-src data: https:; media-src blob: data: https:; object-src 'none'; base-uri 'none'; form-action 'none'";
-doc.head.prepend(policy);
-if (input !== null) {
-  const bridge = doc.createElement('script');
-  function installInput(bytes) {
-    const fetchNetwork = window.fetch.bind(window);
-    window.fetch = (path, options) => {
-      if (typeof path !== 'string' || !/^(?:\.\/)?input\.json(?:[?#].*)?$/.test(path)) return fetchNetwork(path, options);
-      const method = (options?.method ?? 'GET').toUpperCase();
-      if (method !== 'GET' && method !== 'HEAD') return Promise.resolve(new Response(null, {status: 405}));
-      return Promise.resolve(new Response(method === 'HEAD' ? null : bytes, {headers: {'Content-Type':'application/json'}}));
-    };
-  }
-  bridge.textContent = '(' + installInput.toString() + ')(' + JSON.stringify(input).replace(/</g, '\\u003c') + ');';
-  policy.after(bridge);
+let active, pending, dashboardState;
+const status = document.querySelector('output');
+
+// This function runs inside the opaque frame. Only the declared JSON bytes enter its file API.
+function bootstrap(input) {
+  let failed = false;
+  addEventListener('error', event => { if (event.message) failed = true; });
+  addEventListener('load', () => parent.postMessage({type: 'preview-ready', failed}, '*'), {once:true});
+  addEventListener('message', event => {
+    if (event.source === parent && event.data?.type === 'dashboard-update') {
+      dispatchEvent(new CustomEvent('wakefold-dashboard', {detail:event.data.state}));
+    }
+  });
+  if (input === null) return;
+  const fetchNetwork = window.fetch.bind(window);
+  window.fetch = (path, options) => {
+    if (typeof path !== 'string' || !/^(?:\.\/)?input\.json(?:[?#].*)?$/.test(path)) return fetchNetwork(path, options);
+    const method = (options?.method ?? 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') return Promise.resolve(new Response(null, {status: 405}));
+    return Promise.resolve(new Response(method === 'HEAD' ? null : input, {headers: {'Content-Type':'application/json'}}));
+  };
 }
-document.querySelector('iframe').srcdoc = '<!doctype html>' + doc.documentElement.outerHTML;
+
+function showDocument([source, input]) {
+  const doc = new DOMParser().parseFromString(source, 'text/html');
+  const policy = doc.createElement('meta');
+  policy.httpEquiv = 'Content-Security-Policy';
+  policy.content = "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; connect-src https:; img-src data: blob: https:; font-src data: https:; media-src blob: data: https:; object-src 'none'; base-uri 'none'; form-action 'none'";
+  const bridge = doc.createElement('script');
+  bridge.textContent = '(' + bootstrap.toString() + ')(' + JSON.stringify(input).replace(/</g, '\\u003c') + ');';
+  doc.head.prepend(policy, bridge);
+  pending?.remove();
+  pending = document.createElement('iframe');
+  pending.setAttribute('sandbox','allow-scripts');
+  pending.referrerPolicy = 'no-referrer';
+  pending.title = 'Artifact preview';
+  if (active) pending.className = 'pending';
+  pending.srcdoc = '<!doctype html>' + doc.documentElement.outerHTML;
+  status.before(pending);
+}
+
+function updateDashboard(state) {
+  dashboardState = state;
+  active?.contentWindow.postMessage({type:'dashboard-update', state}, '*');
+}
+
+addEventListener('message', event => {
+  if (!pending || event.source !== pending.contentWindow || event.data?.type !== 'preview-ready') return;
+  if (event.data.failed && active) {
+    pending.remove();
+    status.textContent = 'The latest edit could not render. Showing the previous preview.';
+  } else {
+    active?.remove();
+    active = pending;
+    active.className = '';
+    status.textContent = event.data.failed ? 'The page reported a script error.' : '';
+    if (dashboardState) updateDashboard(dashboardState);
+  }
+  pending = undefined;
+});
+
+showDocument(__DOCUMENT__);
 </script>

@@ -1,7 +1,9 @@
 //! Show validated dashboard checkpoints alongside the conversation.
 
+use super::html::HtmlDocument;
 use crate::connection::DashboardDraft;
 use serde_json::Value;
+use std::sync::Arc;
 
 use super::*;
 
@@ -9,15 +11,12 @@ use super::*;
 pub(super) struct DashboardState {
     pub(super) drafts: Vec<DashboardDraft>,
     initialized: bool,
-    selected: Option<DashboardDraft>,
+    pub(super) selected: Option<DashboardDraft>,
     requested: Option<DashboardDraft>,
-    snapshot: Option<Value>,
+    pub(super) snapshot: Option<Value>,
     loading: Option<Task<()>>,
-    error: Option<String>,
-    #[cfg(target_os = "macos")]
-    native: Option<NativeViewer>,
-    #[cfg(target_os = "macos")]
-    native_error: bool,
+    pub(super) error: Option<String>,
+    pub(super) document: Option<Arc<HtmlDocument>>,
 }
 
 fn same_draft(a: &DashboardDraft, b: &DashboardDraft) -> bool {
@@ -25,8 +24,7 @@ fn same_draft(a: &DashboardDraft, b: &DashboardDraft) -> bool {
 }
 
 impl DashboardState {
-    pub(super) fn reset(&mut self, cx: &mut Context<Servers>) {
-        self.sync_surface(false, None, cx);
+    pub(super) fn reset(&mut self) {
         *self = Self::default();
     }
 }
@@ -92,6 +90,7 @@ impl Servers {
             self.dashboard.loading = None;
             self.dashboard.requested = None;
             self.dashboard.snapshot = None;
+            self.dashboard.document = None;
             self.dashboard.error = None;
         }
         self.dashboard.selected = selected;
@@ -128,7 +127,27 @@ impl Servers {
                 }
                 this.dashboard.loading = None;
                 match result {
-                    Ok(snapshot) => this.dashboard.snapshot = Some(snapshot),
+                    Ok(snapshot) => {
+                        let document = if let Some(html) = snapshot["source"].as_str() {
+                            HtmlDocument {
+                                source: html.into(),
+                                input: snapshot["input_text"].as_str().map(str::to_owned),
+                            }
+                        } else {
+                            const VIEWER: &str =
+                                include_str!("../../../daemon/src/dashboard/viewer.html");
+                            HtmlDocument {
+                                source: VIEWER.replacen(
+                                    "__WAKEFOLD_DASHBOARD_STATE__",
+                                    &snapshot.to_string().replace('<', "\\u003c"),
+                                    1,
+                                ),
+                                input: None,
+                            }
+                        };
+                        this.dashboard.document = Some(Arc::new(document));
+                        this.dashboard.snapshot = Some(snapshot);
+                    }
                     Err(error) => this.dashboard.error = Some(error.to_string()),
                 }
                 cx.notify();
@@ -180,156 +199,27 @@ impl Servers {
                     )),
             );
         }
-        #[cfg(target_os = "macos")]
-        if let Some(native) = &self.dashboard.native
-            && native.shown
-        {
-            return panel.child(div().flex_1().min_h_0().child(native.view.clone()));
+        if let Some(document) = &self.dashboard.document {
+            let document = document.clone();
+            return panel
+                .child(
+                    action(colors, "draft-browser", "Open in browser", false).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_html_in_browser(document.clone(), cx);
+                        }),
+                    ),
+                )
+                .child(self.html.element(cx));
         }
-
-        let mut draft = column().p_4().gap_2();
-        if let Some(snapshot) = &self.dashboard.snapshot {
-            let view = &snapshot["view"];
-            let title = view["title"].as_str().unwrap_or("Dashboard");
-            draft = draft.child(heading(colors, title.to_owned(), text::TITLE));
-            if let Some(rows) = snapshot["input"]["rows"].as_array() {
-                draft = draft.child(label(
-                    format!("{} rows", rows.len()),
-                    text::SMALL,
-                    colors.muted,
-                ));
+        panel.child(label(
+            if self.dashboard.selected.is_some() {
+                "Loading preview…"
             } else {
-                draft = draft.child(label("Waiting for input data…", text::BODY, colors.muted));
-            }
-            if let Some(panels) = view["panels"].as_array() {
-                draft = draft.children(panels.iter().filter_map(|panel| {
-                    panel["label"]
-                        .as_str()
-                        .map(|name| label(name.to_owned(), text::BODY, colors.text))
-                }));
-            }
-            draft = draft.child(label(
-                "Open the published dashboard in a browser to interact with it.",
-                text::SMALL,
-                colors.muted,
-            ));
-        } else if self.dashboard.selected.is_some() {
-            draft = draft.child(label("Loading dashboard…", text::BODY, colors.muted));
-        } else {
-            draft = draft.child(label(
-                "No dashboard drafts in this chat.",
-                text::BODY,
-                colors.muted,
-            ));
-        }
-        panel.child(page_scroll("dashboard-draft", draft))
-    }
-}
-
-#[cfg(target_os = "macos")]
-struct NativeViewer {
-    view: Entity<gpui_webview::WebView>,
-    ready: std::rc::Rc<std::cell::Cell<bool>>,
-    shown: bool,
-    rendered: Option<(String, Option<String>)>,
-}
-
-impl DashboardState {
-    #[cfg(target_os = "macos")]
-    pub(super) fn sync_surface(
-        &mut self,
-        visible: bool,
-        window: Option<&mut Window>,
-        cx: &mut Context<Servers>,
-    ) {
-        use gpui_webview::WebView;
-
-        let visible = visible && self.snapshot.is_some() && !self.native_error && !cfg!(test);
-        if !visible {
-            if let Some(native) = &mut self.native
-                && native.shown
-            {
-                native.view.update(cx, |view, _| view.hide());
-                native.shown = false;
-            }
-            return;
-        }
-        let snapshot = self
-            .snapshot
-            .as_ref()
-            .expect("visible dashboard has a snapshot");
-        if self.native.is_none() {
-            let Some(window) = window else { return };
-            const VIEWER: &str = include_str!("../../../daemon/src/dashboard/viewer.html");
-            let html = VIEWER.replacen(
-                "__WAKEFOLD_DASHBOARD_STATE__",
-                r#"{"live":true,"view":null}"#,
-                1,
-            );
-            let (loaded, mut loading) = tokio::sync::mpsc::channel(1);
-            let builder = wry::WebViewBuilder::new()
-                .with_html(html)
-                .with_navigation_handler(|url| url == "about:blank")
-                .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
-                .with_on_page_load_handler(move |event, _| {
-                    if matches!(event, wry::PageLoadEvent::Finished) {
-                        let _ = loaded.try_send(());
-                    }
-                });
-            let Ok(view) = WebView::build(builder, window, cx) else {
-                self.native_error = true;
-                return;
-            };
-            let ready = std::rc::Rc::new(std::cell::Cell::new(false));
-            self.native = Some(NativeViewer {
-                view: cx.new(|_| view),
-                ready: ready.clone(),
-                shown: true,
-                rendered: None,
-            });
-            cx.spawn(async move |this, cx| {
-                if loading.recv().await.is_some() {
-                    ready.set(true);
-                    let _ = this.update(cx, |_, cx| cx.notify());
-                }
-            })
-            .detach();
-        }
-        let Some(native) = &mut self.native else {
-            return;
-        };
-        if !native.shown {
-            native.view.update(cx, |view, _| view.show());
-            native.shown = true;
-        }
-        let revision = (
-            snapshot["view_revision"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            snapshot["input_revision"].as_str().map(str::to_owned),
-        );
-        if native.ready.get() && native.rendered.as_ref() != Some(&revision) {
-            let json = Value::String(snapshot.to_string()).to_string();
-            let script = format!(
-                "window.dispatchEvent(new CustomEvent('wakefold-dashboard', {{ detail: JSON.parse({json}) }}));"
-            );
-            let result = native
-                .view
-                .update(cx, |view, _| view.raw().evaluate_script(&script));
-            if result.is_ok() {
-                native.rendered = Some(revision);
-            }
-        }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn sync_surface(
-        &mut self,
-        _: bool,
-        _: Option<&mut Window>,
-        _: &mut Context<Servers>,
-    ) {
+                "No drafts in this chat."
+            },
+            text::BODY,
+            colors.muted,
+        ))
     }
 }
 

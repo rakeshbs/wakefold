@@ -206,7 +206,7 @@ struct DashboardTool;
 
 pub(crate) fn skill() -> RegisteredSkill {
     RegisteredSkill {
-        description: "Build an interactive dashboard with a live draft and a separate input file"
+        description: "Build a live dashboard with a separate input.json. For custom HTML, write both files and use artifacts.preview then artifacts.publish with input_path"
             .into(),
         tools: vec![Box::new(DashboardTool)],
     }

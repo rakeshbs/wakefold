@@ -27,11 +27,11 @@ struct Draft {
 
 #[derive(Serialize)]
 pub(crate) struct DraftSummary {
-    agent_id: i64,
-    dashboard_id: String,
-    title: String,
-    view_revision: String,
-    input_revision: Option<String>,
+    pub(crate) agent_id: i64,
+    pub(crate) dashboard_id: String,
+    pub(crate) title: String,
+    pub(crate) view_revision: String,
+    pub(crate) input_revision: Option<String>,
 }
 
 impl Draft {
@@ -265,10 +265,11 @@ pub(crate) fn list_drafts(root: &Path, chat: ChatId) -> Result<Vec<DraftSummary>
         let Some(agent_id) = agent.to_str().and_then(|agent| agent.parse::<i64>().ok()) else {
             continue;
         };
-        let Ok(dashboards) = agents
-            .open_dir_nofollow(agent)
-            .and_then(|dir| dir.open_dir_nofollow(DASHBOARDS))
-        else {
+        let Ok(agent_dir) = agents.open_dir_nofollow(agent) else {
+            continue;
+        };
+        crate::preview::list(&agent_dir, agent_id, &mut drafts)?;
+        let Ok(dashboards) = agent_dir.open_dir_nofollow(DASHBOARDS) else {
             continue;
         };
         for entry in dashboards.entries()? {
@@ -294,9 +295,17 @@ pub(crate) fn load_draft(
     if agent <= 0 || !valid_key(id) {
         return Ok(None);
     }
-    let dir = match open_agents(root, chat)
-        .and_then(|dir| dir.open_dir_nofollow(agent.to_string()))
-        .and_then(|dir| dir.open_dir_nofollow(DASHBOARDS))
+    let agent_dir =
+        match open_agents(root, chat).and_then(|dir| dir.open_dir_nofollow(agent.to_string())) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+    if let Some(snapshot) = crate::preview::load(&agent_dir, id)? {
+        return Ok(Some(snapshot));
+    }
+    let dir = match agent_dir
+        .open_dir_nofollow(DASHBOARDS)
         .and_then(|dir| dir.open_dir_nofollow(id))
     {
         Ok(dir) => dir,

@@ -589,7 +589,7 @@ impl Daemon {
                                 && event.event.data["value"]["run_id"].is_i64();
                             let dashboard_changed = sequence > saved_sequence
                                 && event.event.kind == "tool_call_completed"
-                                && event.event.data["value"]["kind"] == "dashboard_draft";
+                                && matches!(event.event.data["value"]["kind"].as_str(), Some("dashboard_draft" | "artifact_preview"));
                             updates.send(Update::Event(event)).await?;
                             *after = sequence;
                             *complete |= terminal;

@@ -160,3 +160,58 @@ fn rejects_traversal_and_symlink_aliases() -> Result<(), DaemonError> {
     assert_eq!(std::fs::read_to_string(root.join("own.txt"))?, "own");
     Ok(())
 }
+
+#[test]
+fn previews_follow_only_declared_files_and_retain_last_readable_pair() -> Result<(), DaemonError> {
+    let temp = tempfile::tempdir()?;
+    let chat = wakefold::ChatId::new_v4();
+    let mut store = wakefold::WorkspaceStore::open(temp.path())?;
+    let workspace = store.open_run_workspace(chat, "weather")?;
+    let other = store.open_run_workspace(chat, "other")?;
+    let root = workspace.chat_root().parent().unwrap();
+    let agent = open_agent(&workspace)?;
+    let run = |tool: FileTool, key, args| tool.run(&workspace, Some(key), args);
+    run(
+        FileTool::Write,
+        WRITE,
+        json!({"path":"index.html","content":"<h1>Weather</h1>"}),
+    )?;
+    let initial = run(
+        FileTool::Write,
+        EDIT,
+        json!({"path":"data.json","content":"25\n"}),
+    )?;
+    let definition = || {
+        serde_json::from_value(
+            json!({"path":"index.html","input_path":"data.json","title":"Weather"}),
+        )
+        .unwrap()
+    };
+    let result = crate::preview::register(&agent, definition())?;
+    assert_eq!(crate::preview::register(&agent, definition())?, result);
+    let id = result["preview_id"].as_str().unwrap();
+    let draft =
+        || crate::dashboard::load_draft(root, chat, workspace.agent_id(), id).map(|v| v.unwrap());
+    let listings = || crate::dashboard::list_drafts(root, chat);
+    let original = listings()?.remove(0);
+    assert_eq!(draft()?["input_text"], "25\n");
+    assert!(crate::dashboard::load_draft(root, chat, other.agent_id(), id)?.is_none());
+    let edit = |key, version: &Value, old, next| {
+        run(
+            FileTool::Edit,
+            key,
+            json!({"path":"data.json","base_version":version, "diff":format!("--- data.json\n+++ data.json\n@@ -1 +1 @@\n-{old}\n+{next}\n")}),
+        )
+    };
+    let broken = edit(DELETE, &initial["version"], "25", "{")?;
+    assert!(broken["preview_warning"].is_string());
+    assert_eq!(draft()?["input_text"], "25\n");
+    let updated = edit(OTHER, &broken["version"], "{", "42")?;
+    assert_eq!(updated["kind"], "artifact_preview");
+    assert_eq!(draft()?["input_text"], "42\n");
+    let latest = listings()?.remove(0);
+    assert_eq!(latest.view_revision, original.view_revision);
+    assert_ne!(latest.input_revision, original.input_revision);
+    assert!(crate::preview::register(&open_agent(&other)?, definition()).is_err());
+    Ok(())
+}

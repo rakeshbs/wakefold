@@ -67,10 +67,11 @@ enum FileTool {
 pub(crate) fn skill() -> RegisteredSkill {
     RegisteredSkill {
         description:
-            "Read, create, patch and delete files in your agent workspace, and publish artifacts"
+            "Read, create, patch and delete files in your agent workspace, and preview and publish artifacts. For custom dashboards, preview the first HTML with its separate input.json and publish both in one call"
                 .into(),
         tools: vec![
             Box::new(crate::package::Publish),
+            Box::new(crate::preview::PreviewTool),
             Box::new(FileTool::Read),
             Box::new(FileTool::Write),
             Box::new(FileTool::Edit),
@@ -172,7 +173,12 @@ impl FileTool {
         let key = key
             .filter(|key| valid_key(key))
             .ok_or("Missing or invalid durable file tool call ID")?;
-        mutate(&agent, &workspace.agent_relative_directory(), key, change)
+        let path = change.path().to_owned();
+        let mut result = mutate(&agent, &workspace.agent_relative_directory(), key, change)?;
+        if let Err(e) = crate::preview::refresh(&agent, &path, &mut result) {
+            result["preview_warning"] = json!(e.to_string());
+        }
+        Ok(result)
     }
 }
 
@@ -213,7 +219,7 @@ fn parent<'a>(agent: &Dir, path: &'a str, create: bool) -> Result<(Dir, &'a str)
     Ok((dir, name))
 }
 
-fn ensure_dir(dir: &Dir, name: &str) -> io::Result<()> {
+pub(crate) fn ensure_dir(dir: &Dir, name: &str) -> io::Result<()> {
     match dir.create_dir(name) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         result => result,
@@ -260,7 +266,7 @@ pub(crate) fn read_limited(dir: &Dir, name: &str, limit: usize) -> Result<Vec<u8
     Ok(bytes)
 }
 
-fn version(bytes: &[u8]) -> String {
+pub(crate) fn version(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -413,7 +419,7 @@ fn mutate(agent: &Dir, relative: &Path, key: &str, change: Change) -> Result<Val
     finish(&operations, &intent, &done, key, mutation.result)
 }
 
-fn stage_bytes(dir: &Dir, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn stage_bytes(dir: &Dir, name: &str, bytes: &[u8]) -> io::Result<()> {
     match dir.remove_file(name) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}

@@ -219,7 +219,7 @@ impl Servers {
         self.busy_seen = None;
         self.conversation.reset_view();
         self.dock.clear();
-        self.dashboard.reset(cx);
+        self.dashboard.reset();
         self.active = profile.clone();
         self.ensure_draft(cx);
         self.status = Status::Connecting;
@@ -571,7 +571,7 @@ impl Servers {
         if self.chat != Some(id) {
             self.artifacts = Default::default();
             self.dock.clear();
-            self.dashboard.reset(cx);
+            self.dashboard.reset();
             self.chat = Some(id);
             self.welcomed = None;
             self.run = None;
@@ -1100,13 +1100,28 @@ impl Render for Servers {
             && self.form.is_none()
             && self.mcp.is_none()
             && !matches!(self.status, Status::NeedsLocalKey(_));
-        self.dashboard.sync_surface(
-            chat_visible && self.dock.active == Some(Panel::Dashboard),
-            Some(window),
+        let draft_open = chat_visible && self.dock.active == Some(Panel::Dashboard);
+        let document = if draft_open {
+            self.dashboard.document.clone()
+        } else {
+            self.dock.html_document().filter(|_| chat_visible)
+        };
+        let stream = self
+            .dashboard
+            .selected
+            .as_ref()
+            .filter(|_| draft_open)
+            .and_then(|draft| Some((self.chat?, draft.agent_id, draft.dashboard_id.clone())));
+        self.html.sync(
+            document,
+            stream,
+            self.dashboard
+                .snapshot
+                .as_ref()
+                .filter(|s| s["live"] == true),
+            window,
             cx,
         );
-        let document = self.dock.html_document().filter(|_| chat_visible);
-        self.html.sync(document, window, cx);
         let title = if chat_visible {
             self.chats
                 .iter()

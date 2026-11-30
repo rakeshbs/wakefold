@@ -10,12 +10,14 @@ pub(super) struct HtmlDocument {
 }
 
 impl HtmlDocument {
-    pub(super) fn page(&self) -> String {
+    fn payload(&self) -> String {
         // Escape '<' in JSON so neither file can end the host's script element.
-        let payload = serde_json::json!([self.source, self.input])
+        serde_json::json!([self.source, self.input])
             .to_string()
-            .replace('<', "\\u003c");
-        include_str!("html_viewer.html").replace("__DOCUMENT__", &payload)
+            .replace('<', "\\u003c")
+    }
+    pub(super) fn page(&self) -> String {
+        include_str!("html_viewer.html").replace("__DOCUMENT__", &self.payload())
     }
 }
 
@@ -24,6 +26,8 @@ pub(super) struct HtmlSurface {
     #[cfg(target_os = "macos")]
     current: Option<Arc<HtmlDocument>>,
     #[cfg(target_os = "macos")]
+    stream: Option<(Uuid, i64, String)>,
+    #[cfg(target_os = "macos")]
     view: Option<Entity<gpui_webview::WebView>>,
 }
 
@@ -31,6 +35,8 @@ impl HtmlSurface {
     pub(super) fn sync(
         &mut self,
         document: Option<Arc<HtmlDocument>>,
+        stream: Option<(Uuid, i64, String)>,
+        state: Option<&serde_json::Value>,
         window: &mut Window,
         cx: &mut Context<Servers>,
     ) {
@@ -44,6 +50,23 @@ impl HtmlSurface {
             {
                 return;
             }
+            if stream.is_some()
+                && stream == self.stream
+                && let (Some(view), Some(doc)) = (&self.view, &document)
+            {
+                let script = match state {
+                    Some(snapshot) => format!("updateDashboard({snapshot})"),
+                    None => format!("showDocument({})", doc.payload()),
+                };
+                if view
+                    .update(cx, |v, _| v.raw().evaluate_script(&script))
+                    .is_ok()
+                {
+                    self.current = document;
+                    return;
+                }
+            }
+            self.stream = stream;
             self.view = None;
             self.current = document;
             if let Some(document) = &self.current {
@@ -62,7 +85,7 @@ impl HtmlSurface {
             }
         }
         #[cfg(not(target_os = "macos"))]
-        let _ = (document, window, cx);
+        let _ = (document, stream, state, window, cx);
     }
 
     pub(super) fn element(&self, cx: &Context<Servers>) -> Div {
@@ -75,5 +98,41 @@ impl HtmlSurface {
             text::BODY,
             crate::theme::palette(cx).muted,
         )
+    }
+}
+
+impl Servers {
+    pub(super) fn open_html_in_browser(
+        &mut self,
+        document: Arc<HtmlDocument>,
+        cx: &mut Context<Self>,
+    ) {
+        let operation = self.runtime.spawn_blocking(move || -> Result<_> {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("preview.html");
+            std::fs::write(&path, document.page())?;
+            Ok((dir, path))
+        });
+        let chat = self.chat;
+        cx.spawn(async move |this, cx| {
+            let result = operation
+                .await
+                .context("Prepare browser preview")
+                .and_then(|value| value);
+            let _ = this.update(cx, |this, cx| {
+                if this.chat != chat {
+                    return;
+                }
+                match result {
+                    Ok((dir, path)) => {
+                        this.opened_files.push(dir);
+                        cx.open_with_system(&path);
+                    }
+                    Err(e) => this.dashboard.error = Some(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }

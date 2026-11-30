@@ -7,6 +7,7 @@ mod files;
 mod mcp;
 mod package;
 mod pdf;
+mod preview;
 mod remote;
 mod replay;
 #[cfg(feature = "sandbox")]
