@@ -1,0 +1,2 @@
+[alias]
+desktop = ["run", "--quiet", "--package", "wakefold-xtask"]

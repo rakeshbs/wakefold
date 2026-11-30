@@ -35,9 +35,11 @@ The desktop product lives under `apps/desktop`. The `ui` package builds
 `wakefold-desktop` and the `daemon` package builds its companion `wakefold`
 executable. The reusable runtime lives in `crates/core`.
 
-Build both executables with `cargo build -p wakefold-daemon -p wakefold-desktop`
-and open `target/debug/wakefold-desktop`. Keep `wakefold` (the daemon) beside
-the desktop executable when installing them.
+Run `cargo desktop` from the repository root to build both executables and
+launch the desktop app. On macOS the command opens a development app bundle
+through Launch Services so the window receives keyboard input. To build the
+executables for installation, run
+`cargo build -p wakefold-daemon -p wakefold-desktop` and keep them together.
 
 **This Mac** or **This computer** connects to an existing Wakefold daemon at
 `127.0.0.1:8700`, including one started from the command line. If the port is
