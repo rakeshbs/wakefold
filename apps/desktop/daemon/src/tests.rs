@@ -531,6 +531,12 @@ async fn http_workflow_survives_daemon_restart() {
         let failure = next_event(&mut socket).await;
         assert_eq!(failure["event"]["kind"], "run_failed");
         assert!(failure["event"]["data"].as_str().unwrap().contains("token budget"));
+
+        let follow_up: Value = client.post(format!("http://{address}/runs"))
+            .json(&json!({"chat_id":request["chat_id"], "run_key":"follow-up", "prompt":"Check the order again"}))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let failure = continuation::until_event(address, follow_up["run_id"].as_i64().unwrap(), "run_failed").await;
+        assert_eq!(failure["event"]["data"], "agent reached its token budget of 0");
     }).await.expect("the API workflow must finish");
 }
 

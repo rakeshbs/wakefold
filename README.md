@@ -176,7 +176,7 @@ A daemon can run roots and subagents from one shared configuration. For example:
     "model": "gpt-5.4",
     "instructions": "Use the mailbox to coordinate research.",
     "max_model_turns": 30,
-    "token_budget": 40000,
+    "token_budget": 128000,
     "tool_grants": { "artifacts.publish": "require_approval" }
   }
 }
@@ -194,7 +194,11 @@ request. The saved journal holds the conversation and its append-only events.
 
 The root loads the `agents` skill and dispatches `agents.spawn`
 with a `task`. The result contains the child's `agent_id`. Each child starts
-with its own journal, workspace folder, and full per-agent token budget.
+with its own journal and workspace folder. The desktop sets a budget of 128,000
+input and output tokens combined for each agent run. Each child and each new
+chat turn gets its own allowance. After a daemon restart, existing chats and
+resumed agents use the configured budget and retain the usage recorded for
+any run in progress.
 
 Shared defaults expose installed skills on demand. Tools allow execution by
 default, and `tool_grants` can require approval for individual tools. Only
