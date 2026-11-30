@@ -33,41 +33,97 @@ impl Provider for DashboardProvider {
         };
         let load = |id, name| ToolCall::new(id, "load_skill", json!({"name":name})).into();
         let id = || result("layout")["dashboard_id"].clone();
-        let publish = |id, title, source| {
-            dispatch(
-                id,
-                "artifacts.publish",
-                json!({"title":title,"path":result(source)["path"]}),
+        let view_path = "library/view.json";
+        let input_path = "library/input.json";
+        let call = |id, name, args| dispatch(id, name, args).into();
+        let render = |call_id, dashboard_id, input_path: Option<&str>| {
+            call(
+                call_id,
+                "dashboard.render",
+                json!({
+                    "view_path":view_path, "dashboard_id":dashboard_id, "input_path":input_path,
+                }),
             )
-            .into()
         };
         Ok(match request.messages.last() {
             Some(Message::Developer(_)) => load("load_dashboard", "dashboard"),
-            Some(Message::User(prompt)) if prompt == REFRESH => dispatch("input2", "dashboard.input", json!({
-                "dashboard_id":id(),"rows":[{"branch":"Central","visits":42}]
-            })).into(),
+            Some(Message::User(prompt)) if prompt == REFRESH => call(
+                "read_input",
+                "artifacts.read_file",
+                json!({"path":input_path}),
+            ),
             Some(Message::Tool(tool)) => match tool.call_id.as_str() {
-                "load_dashboard" => dispatch("layout", "dashboard.view", json!({"view":view(json!([]))})).into(),
+                "load_dashboard" => load("load_artifacts", "artifacts"),
+                "load_artifacts" => call(
+                    "write_view",
+                    "artifacts.write_file",
+                    json!({
+                        "path":view_path, "content":serde_json::to_string_pretty(&view(json!([]))).unwrap() + "\n",
+                    }),
+                ),
+                "write_view" => render("layout", Value::Null, None),
                 "layout" => {
                     while !self.0.exists() {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
-                    dispatch("input", "dashboard.input", json!({
-                        "dashboard_id":id(),"rows":[{"branch":"Central","visits":25}]
-                    })).into()
+                    let input =
+                        json!({"schema_version":1,"rows":[{"branch":"Central","visits":25}]});
+                    call(
+                        "write_input",
+                        "artifacts.write_file",
+                        json!({
+                            "path":input_path, "content":serde_json::to_string_pretty(&input).unwrap() + "\n",
+                        }),
+                    )
                 }
-                "input" => dispatch("charts", "dashboard.view", json!({"dashboard_id":id(),"view":view(json!([
-                    {"type":"metric","id":"total","label":"Total visits","aggregate":"sum","value":"visits"},
-                    {"type":"bar","id":"branches","label":"Visits by branch","category":"branch","value":"visits"}
-                ]))})).into(),
-                "charts" => load("load_artifacts", "artifacts"),
-                "load_artifacts" => publish("publish_view", "Library dashboard", "charts"),
-                "publish_view" => publish("publish_input", "Library input", "input"),
-                "input2" => dispatch("publish_input2", "artifacts.publish", json!({
-                    "title":"Library input","path":tool.value["path"],
-                    "artifact_id":result("publish_input")["artifact_id"]
-                })).into(),
-                "publish_input" | "publish_input2" => ModelResponse::Final("Dashboard and input ready.".into()),
+                "write_input" => render("data", id(), Some(input_path)),
+                "data" => call(
+                    "read_view",
+                    "artifacts.read_file",
+                    json!({"path":view_path}),
+                ),
+                "read_view" => {
+                    let panels = json!([
+                        {"type":"metric","id":"total","label":"Total visits","aggregate":"sum","value":"visits"},
+                        {"type":"bar","id":"branches","label":"Visits by branch","category":"branch","value":"visits"}
+                    ]);
+                    edit_line(
+                        "edit_view",
+                        view_path,
+                        &tool.value,
+                        "[]",
+                        &panels.to_string(),
+                    )
+                    .into()
+                }
+                "edit_view" => render("charts", id(), None),
+                "charts" => call(
+                    "publish_view",
+                    "artifacts.publish",
+                    json!({
+                        "title":"Library dashboard","path":tool.value["path"],
+                    }),
+                ),
+                "publish_view" => call(
+                    "publish_input",
+                    "artifacts.publish",
+                    json!({
+                        "title":"Library input","path":result("charts")["input_path"],
+                    }),
+                ),
+                "read_input" => edit_line("edit_input", input_path, &tool.value, "25", "42").into(),
+                "edit_input" => render("input2", id(), Some(input_path)),
+                "input2" => call(
+                    "publish_input2",
+                    "artifacts.publish",
+                    json!({
+                        "title":"Library input","path":tool.value["input_path"],
+                        "artifact_id":result("publish_input")["artifact_id"]
+                    }),
+                ),
+                "publish_input" | "publish_input2" => {
+                    ModelResponse::Final("Dashboard and input ready.".into())
+                }
                 id => panic!("unexpected dashboard tool result {id}"),
             },
             message => panic!("unexpected dashboard message {message:?}"),
@@ -113,7 +169,7 @@ async fn dashboard_builds_and_revises_input_across_restart() -> Result<(), Daemo
         let state = tempfile::tempdir()?;
         let config = state.path().join("config.json");
         std::fs::write(&config, json!({"state_directory":"state","bind":"127.0.0.1:0",
-            "chat_titles":false,"defaults":{"model":"dashboard-test","max_model_turns":12,"token_budget":100}}).to_string())?;
+            "chat_titles":false,"defaults":{"model":"dashboard-test","max_model_turns":18,"token_budget":100}}).to_string())?;
         let chat = wakefold::ChatId::new_v4();
         let client = Client::builder().no_proxy().build()?;
         let (daemon, addr) = launch(&config, TEST).await;

@@ -28,27 +28,27 @@ enum FieldKind {
     Text,
 }
 
-#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct View {
     title: String,
     /// The required column names and types. Choose these when opening the draft.
     fields: BTreeMap<String, FieldKind>,
-    /// Complete list of panels. Send another view with the same dashboard ID to add panels.
+    /// Complete list of panels. It can start empty and grow as the draft is rendered.
     #[serde(default)]
     panels: Vec<Panel>,
     /// Optional category selector applied to all panels.
     filter: Option<Filter>,
 }
 
-#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Filter {
     label: String,
     field: String,
 }
 
-#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Panel {
     Metric {
@@ -72,7 +72,7 @@ enum Panel {
     },
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum Aggregate {
     Sum,
@@ -82,24 +82,21 @@ enum Aggregate {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SaveView {
-    /// Omit to create a draft. Use the returned ID to update that draft.
+struct RenderDashboard {
+    /// Omit to open a draft. Use the returned ID to update that draft.
     dashboard_id: Option<String>,
-    view: View,
+    /// Layout JSON file relative to your agent workspace.
+    view_path: String,
+    /// Data JSON file relative to your agent workspace. Omit to keep the draft's current input.
+    input_path: Option<String>,
 }
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct SaveInput {
-    dashboard_id: String,
-    /// Records keyed by field name. All fields declared by the view are required.
-    rows: Rows,
-}
-
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Input {
+    /// Set to 1.
     schema_version: u32,
+    /// Records keyed by field name. Include every field declared by the view.
     rows: Rows,
 }
 
@@ -205,40 +202,29 @@ fn render(view: &View, id: &str) -> String {
     VIEWER.replacen(STATE_SLOT, &state.to_string().replace('<', "\\u003c"), 1)
 }
 
-#[derive(Clone, Copy)]
-enum DashboardTool {
-    View,
-    Input,
-}
+struct DashboardTool;
 
 pub(crate) fn skill() -> RegisteredSkill {
     RegisteredSkill {
         description: "Build an interactive dashboard with a live draft and a separate input file"
             .into(),
-        tools: vec![
-            Box::new(DashboardTool::View),
-            Box::new(DashboardTool::Input),
-        ],
+        tools: vec![Box::new(DashboardTool)],
     }
 }
 
 #[async_trait]
 impl Tool for DashboardTool {
     fn spec(&self) -> ToolSpec {
-        let (name, description, schema) = match self {
-            Self::View => (
-                "view",
-                "Save a dashboard view. Open a draft with its title and fields before gathering data, then reuse its dashboard_id and add panels in later calls so the user sees them appear. Publish the final dashboard.html using artifacts.publish. To revise an existing published view, reuse its artifact_id.",
-                schema_for!(SaveView),
+        ToolSpec::new(
+            "render",
+            format!(
+                "Render a dashboard from separate view and input JSON files created with artifacts.write_file and revised with artifacts.edit_file. Open a live draft with its title and fields before collecting data. Reuse dashboard_id and render again as panels and data arrive. Publish the returned path (dashboard.html) and input_path (input.json) separately with artifacts.publish. View JSON schema: {}. Input JSON schema: {}.",
+                schema_for!(View).to_value(),
+                schema_for!(Input).to_value(),
             ),
-            Self::Input => (
-                "input",
-                "Save a separate input.json file for a dashboard draft. Supply actual rows with the fields declared by dashboard.view. Publish this file separately using artifacts.publish. Reuse the input artifact_id for data refreshes. In your reply identify the view and input revisions to open together.",
-                schema_for!(SaveInput),
-            ),
-        };
-        ToolSpec::new(name, description, schema.to_value())
-            .with_recovery(ToolRecovery::RetryAfterCrash)
+            schema_for!(RenderDashboard).to_value(),
+        )
+        .with_recovery(ToolRecovery::RetryAfterCrash)
     }
 
     async fn call(&self, _: &Value) -> Result<Value, ToolError> {
@@ -261,10 +247,8 @@ impl Tool for DashboardTool {
             .ok_or_else(|| ToolError::new("Missing durable tool call ID"))?
             .to_owned();
         let arguments = arguments.clone();
-        let tool = *self;
-        let result = tokio::task::spawn_blocking(move || match tool {
-            Self::View => store::save_view(&workspace, &key, serde_json::from_value(arguments)?),
-            Self::Input => store::save_input(&workspace, &key, serde_json::from_value(arguments)?),
+        let result = tokio::task::spawn_blocking(move || {
+            store::save(&workspace, &key, serde_json::from_value(arguments)?)
         })
         .await
         .map_err(|error| ToolError::new(error.to_string()))?;

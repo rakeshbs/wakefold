@@ -44,6 +44,25 @@ fn dispatch(id: &str, name: &str, arguments: Value) -> ToolCall {
     )
 }
 
+fn edit_line(id: &str, path: &str, read: &Value, old: &str, new: &str) -> ToolCall {
+    let text = read["content"].as_str().expect("source was read");
+    let (index, line) = text
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains(old))
+        .expect("source contains the target line");
+    let number = index + 1;
+    let changed = line.replacen(old, new, 1);
+    let diff = format!("--- {path}\n+++ {path}\n@@ -{number} +{number} @@\n-{line}\n+{changed}\n");
+    dispatch(
+        id,
+        "artifacts.edit_file",
+        json!({
+            "path": path, "base_version": read["version"], "diff": diff,
+        }),
+    )
+}
+
 #[async_trait]
 impl Provider for WorkflowProvider {
     async fn complete_response(&self, _: ModelRequest<'_>) -> Result<ModelResponse, ProviderError> {

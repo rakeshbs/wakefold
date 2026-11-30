@@ -1,15 +1,17 @@
 //! Persist recoverable draft checkpoints and separate immutable export files.
 
 use std::io::{Read as _, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use cap_fs_ext::{DirExt as _, FollowSymlinks, OpenOptionsFollowExt as _};
 use cap_std::fs::{Dir, OpenOptions};
 use serde::de::DeserializeOwned;
 use wakefold::{ChatId, RunWorkspace};
 
 use super::*;
+use crate::files::{self, valid_key};
 
-const DASHBOARDS: &str = "dashboards";
+const DASHBOARDS: &str = ".wakefold-dashboards";
 const CURRENT: &str = "current.json";
 const CHECKPOINT: &str = "draft.json";
 const MAX_CHECKPOINT_BYTES: usize = 64 * 1024;
@@ -42,11 +44,6 @@ impl Draft {
             input_revision: self.input_revision.clone(),
         }
     }
-}
-
-fn valid_key(key: &str) -> bool {
-    key.strip_prefix("wakefold-")
-        .is_some_and(|key| key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 fn read_json<T: DeserializeOwned>(dir: &Dir, path: &Path, limit: usize) -> Result<T, DaemonError> {
@@ -88,16 +85,21 @@ fn commit_draft(
     dir: &Dir,
     key: &str,
     draft: &Draft,
-    file: &str,
-    bytes: &[u8],
+    html: Option<&str>,
+    input: Option<&[u8]>,
 ) -> Result<(), DaemonError> {
     let staging = format!("{key}.pending");
     if dir.try_exists(&staging)? {
         dir.remove_dir_all(&staging)?;
     }
     dir.create_dir(&staging)?;
-    let staged = dir.open_dir(&staging)?;
-    write_new(&staged, file, bytes)?;
+    let staged = dir.open_dir_nofollow(&staging)?;
+    if let Some(html) = html {
+        write_new(&staged, VIEW_FILE, html.as_bytes())?;
+    }
+    if let Some(input) = input {
+        write_new(&staged, INPUT_FILE, input)?;
+    }
     write_new(&staged, CHECKPOINT, &serde_json::to_vec(draft)?)?;
     drop(staged);
     dir.rename(&staging, dir, key)?;
@@ -114,36 +116,39 @@ fn set_current(dir: &Dir, draft: &Draft) -> Result<(), DaemonError> {
     Ok(())
 }
 
-fn save(
+pub(super) fn save(
     workspace: &RunWorkspace,
-    id: &str,
     key: &str,
-    file: &str,
-    create: bool,
-    prepare: impl FnOnce(&Dir) -> Result<(Draft, Vec<u8>), DaemonError>,
+    args: RenderDashboard,
 ) -> Result<Value, DaemonError> {
+    let id = args.dashboard_id.as_deref().unwrap_or(key);
     if !valid_key(key) || !valid_key(id) {
         return Err("Invalid dashboard ID".into());
     }
-    let relative = workspace.agent_relative_directory().join(DASHBOARDS);
-    let agent = Dir::open_ambient_dir(
-        workspace
-            .chat_root()
-            .join(workspace.agent_relative_directory()),
-        cap_std::ambient_authority(),
-    )?;
-    let owner = Path::new(DASHBOARDS).join(id);
+    let relative = workspace
+        .agent_relative_directory()
+        .join(DASHBOARDS)
+        .join(id);
+    let agent = files::open_agent(workspace)?;
+    let create = args.dashboard_id.is_none();
     if create {
-        agent.create_dir_all(&owner)?;
+        create_dir(&agent, DASHBOARDS)?;
     }
-    let dir = agent.open_dir(&owner).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => {
-            "Dashboard ID was not found in this agent's workspace".into()
-        }
-        _ => DaemonError::from(error),
-    })?;
+    let dashboards = agent
+        .open_dir_nofollow(DASHBOARDS)
+        .map_err(draft_open_error)?;
+    if create {
+        create_dir(&dashboards, id)?;
+    }
+    let dir = dashboards.open_dir_nofollow(id).map_err(draft_open_error)?;
     let lock = dir
-        .open_with("write.lock", OpenOptions::new().write(true).create(true))?
+        .open_with(
+            "write.lock",
+            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .follow(FollowSymlinks::No),
+        )?
         .into_std();
     lock.lock()?;
     let saved = Path::new(key).join(CHECKPOINT);
@@ -153,8 +158,59 @@ fn save(
         set_current(&dir, &saved)?;
         saved
     } else {
-        let (draft, bytes) = prepare(&dir)?;
-        commit_draft(&dir, key, &draft, file, &bytes)?;
+        let previous = if create {
+            None
+        } else {
+            Some(checkpoint(&dir, Path::new(CURRENT))?)
+        };
+        let view: View =
+            serde_json::from_slice(&files::read(&agent, &args.view_path, MAX_CHECKPOINT_BYTES)?)?;
+        view.validate()?;
+        if previous
+            .as_ref()
+            .is_some_and(|draft| draft.view.fields != view.fields)
+        {
+            return Err("The draft's input fields are fixed. Start a new dashboard for a different input schema".into());
+        }
+        let previous_input = previous
+            .as_ref()
+            .and_then(|draft| draft.input_revision.as_deref());
+        let input = args
+            .input_path
+            .as_deref()
+            .map(|path| {
+                let bytes = files::read(&agent, path, MAX_INPUT_BYTES)?;
+                validate_input(&view, &serde_json::from_slice(&bytes)?)?;
+                Ok::<_, DaemonError>(bytes)
+            })
+            .transpose()?;
+        let new_input = match (&input, previous_input) {
+            (Some(bytes), Some(revision))
+                if dir.read(Path::new(revision).join(INPUT_FILE))? == *bytes =>
+            {
+                None
+            }
+            (input, _) => input.as_deref(),
+        };
+        let html = previous
+            .as_ref()
+            .is_none_or(|old| old.view != view)
+            .then(|| render(&view, id));
+        let view_revision = previous
+            .as_ref()
+            .filter(|_| html.is_none())
+            .map_or(key, |draft| &draft.view_revision)
+            .to_owned();
+        let draft = Draft {
+            view,
+            view_revision,
+            input_revision: if new_input.is_some() {
+                Some(key.to_owned())
+            } else {
+                previous_input.map(str::to_owned)
+            },
+        };
+        commit_draft(&dir, key, &draft, html.as_deref(), new_input)?;
         draft
     };
     Ok(json!({
@@ -163,67 +219,32 @@ fn save(
         "title": draft.view.title,
         "view_revision": draft.view_revision,
         "input_revision": draft.input_revision,
-        "path": relative.join(id).join(key).join(file),
+        "path": relative.join(&draft.view_revision).join(VIEW_FILE),
+        "input_path": draft.input_revision.as_ref().map(|revision| relative.join(revision).join(INPUT_FILE)),
     }))
 }
 
-pub(super) fn save_view(
-    workspace: &RunWorkspace,
-    key: &str,
-    args: SaveView,
-) -> Result<Value, DaemonError> {
-    let id = args.dashboard_id.as_deref().unwrap_or(key);
-    let create = args.dashboard_id.is_none();
-    save(workspace, id, key, VIEW_FILE, create, |dir| {
-        args.view.validate()?;
-        let previous = if create {
-            None
-        } else {
-            Some(checkpoint(dir, Path::new(CURRENT))?)
-        };
-        if previous
-            .as_ref()
-            .is_some_and(|draft| draft.view.fields != args.view.fields)
-        {
-            return Err("The draft's input fields are fixed. Start a new dashboard for a different input schema".into());
-        }
-        let html = render(&args.view, id);
-        Ok((
-            Draft {
-                view: args.view,
-                view_revision: key.to_owned(),
-                input_revision: previous.and_then(|draft| draft.input_revision),
-            },
-            html.into_bytes(),
-        ))
-    })
+fn create_dir(dir: &Dir, name: &str) -> std::io::Result<()> {
+    match dir.create_dir(name) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        result => result,
+    }
 }
 
-pub(super) fn save_input(
-    workspace: &RunWorkspace,
-    key: &str,
-    args: SaveInput,
-) -> Result<Value, DaemonError> {
-    save(
-        workspace,
-        &args.dashboard_id,
-        key,
-        INPUT_FILE,
-        false,
-        |dir| {
-            let mut draft = checkpoint(dir, Path::new(CURRENT))?;
-            draft.view.validate_rows(&args.rows)?;
-            let bytes = serde_json::to_vec(&Input {
-                schema_version: INPUT_VERSION,
-                rows: args.rows,
-            })?;
-            if bytes.len() > MAX_INPUT_BYTES {
-                return Err("Dashboard input exceeds 4 MiB".into());
-            }
-            draft.input_revision = Some(key.to_owned());
-            Ok((draft, bytes))
-        },
-    )
+fn draft_open_error(error: std::io::Error) -> DaemonError {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            "Dashboard ID was not found in this agent's workspace".into()
+        }
+        _ => error.into(),
+    }
+}
+
+fn validate_input(view: &View, input: &Input) -> Result<(), DaemonError> {
+    if input.schema_version != INPUT_VERSION {
+        return Err("Unsupported dashboard data version".into());
+    }
+    view.validate_rows(&input.rows)
 }
 
 fn open_agents(root: &Path, chat: ChatId) -> std::io::Result<Dir> {
@@ -244,7 +265,10 @@ pub(crate) fn list_drafts(root: &Path, chat: ChatId) -> Result<Vec<DraftSummary>
         let Some(agent_id) = agent.to_str().and_then(|agent| agent.parse::<i64>().ok()) else {
             continue;
         };
-        let Ok(dashboards) = agents.open_dir(PathBuf::from(agent).join(DASHBOARDS)) else {
+        let Ok(dashboards) = agents
+            .open_dir_nofollow(agent)
+            .and_then(|dir| dir.open_dir_nofollow(DASHBOARDS))
+        else {
             continue;
         };
         for entry in dashboards.entries()? {
@@ -271,7 +295,9 @@ pub(crate) fn load_draft(
         return Ok(None);
     }
     let dir = match open_agents(root, chat)
-        .and_then(|dir| dir.open_dir(Path::new(&agent.to_string()).join(DASHBOARDS).join(id)))
+        .and_then(|dir| dir.open_dir_nofollow(agent.to_string()))
+        .and_then(|dir| dir.open_dir_nofollow(DASHBOARDS))
+        .and_then(|dir| dir.open_dir_nofollow(id))
     {
         Ok(dir) => dir,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -287,10 +313,7 @@ pub(crate) fn load_draft(
         .map(|key| read_json(&dir, &Path::new(key).join(INPUT_FILE), MAX_INPUT_BYTES))
         .transpose()?;
     if let Some(input) = &input {
-        if input.schema_version != INPUT_VERSION {
-            return Err("Unsupported dashboard data version".into());
-        }
-        draft.view.validate_rows(&input.rows)?;
+        validate_input(&draft.view, input)?;
     }
     Ok(Some(json!({
         "dashboard_id": id,

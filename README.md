@@ -247,11 +247,14 @@ Published copies survive restarts and workspace edits. The run's event stream re
 
 ### Build an interactive dashboard
 
-In a new chat, ask for a dashboard with a separate input file. The `dashboard`
-skill saves the layout and expected fields using `dashboard.view`. Later view
-calls can add metrics, bar and line charts, or a category filter while keeping
-the same dashboard ID. `dashboard.input` saves a separate JSON snapshot with
-`schema_version: 1` and a `rows` array keyed by field name.
+In a new chat, ask for a dashboard with a separate input file. Create a layout
+JSON file and an input JSON file with `artifacts.write_file`. The layout has
+a title, typed input fields, and optional metric, bar, and line panels and a
+category filter. The input has `schema_version: 1` and a `rows` array keyed
+by field name. Call `dashboard.render` with the layout's `view_path` to open
+a live draft. Use `artifacts.edit_file` to add panels or revise data, then
+render again with the same `dashboard_id`. Pass `input_path` to render new
+data. Omit it to keep the draft's current input.
 
 The **Dashboard** tab follows the saved draft beside the conversation. On
 macOS it renders the interactive dashboard as panels and data arrive. Other
@@ -270,12 +273,12 @@ LayerChart. To change the viewer, run `npm ci` and `npm run build` in
 ### Create and revise a PDF
 
 The daemon includes the on-demand `pdf` skill. Ask a new chat for a report with
-text, tables, bar charts, or images. `pdf.create` returns a workspace path and
-a `source_id`. Each section has an ID. The same agent can call `pdf.update`
-with that source ID and the sections to replace, including after a restart.
-Each edit produces a new copy of the source, images and PDF in the agent's
-folder. Use `artifacts.publish` with the earlier artifact ID to publish the
-new revision. Existing chats keep their original skill catalog.
+text, tables, bar charts, or images. Create a report JSON source with
+`artifacts.write_file`, then call `pdf.render` with its `source_path`.
+Read and edit the source with `artifacts.read_file` and `artifacts.edit_file`
+to revise a section, including after a restart. Render again and call
+`artifacts.publish` with the earlier artifact ID to publish the new revision.
+Start a new chat to load the current tool catalog.
 
 The typesetter and fonts ship with the daemon. PNG and JPEG inputs are read
 relative to the author's agent folder. The desktop reader also opens PDF

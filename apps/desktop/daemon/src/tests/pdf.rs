@@ -44,21 +44,28 @@ impl Provider for ReportProvider {
     ) -> Result<ModelResponse, ProviderError> {
         let messages = request.messages;
         let load = |id, name| ToolCall::new(id, "load_skill", json!({"name":name})).into();
+        let source = "report.json";
+        let render = |id| dispatch(id, "pdf.render", json!({"source_path":source})).into();
         Ok(match messages.last().unwrap() {
             Message::Developer(_) => load("load_pdf", "pdf"),
-            Message::User(prompt) if prompt.contains(SECOND) => dispatch("edit", "pdf.update", json!({
-                "source_id":outcome(messages, "create")["source_id"], "sections":[hours("9 am")]
-            })).into(),
+            Message::User(prompt) if prompt.contains(SECOND) => {
+                dispatch("read", "artifacts.read_file", json!({"path":source})).into()
+            }
             Message::Tool(t) => match t.call_id.as_str() {
                 "load_pdf" => {
-                    assert_eq!(t.value["tools"].as_array().unwrap().len(), 2);
-                    dispatch("create", "pdf.create", report()).into()
+                    assert_eq!(t.value["tools"][0]["name"], "pdf.render");
+                    load("load_artifacts", "artifacts")
                 }
-                "create" => load("load_artifacts", "artifacts"),
-                "load_artifacts" => dispatch("publish_first", "artifacts.publish", json!({
-                    "title":"Library visits", "path":outcome(messages, "create")["path"]
+                "load_artifacts" => dispatch("write", "artifacts.write_file", json!({
+                    "path":source, "content":serde_json::to_string_pretty(&report()).unwrap() + "\n",
                 })).into(),
-                "edit" => dispatch("publish_edit", "artifacts.publish", json!({
+                "write" => render("render_first"),
+                "render_first" => dispatch("publish_first", "artifacts.publish", json!({
+                    "title":"Library visits", "path":t.value["path"]
+                })).into(),
+                "read" => edit_line("edit", source, &t.value, "10 am", "9 am").into(),
+                "edit" => render("render_edit"),
+                "render_edit" => dispatch("publish_edit", "artifacts.publish", json!({
                     "title":"Library visits", "path":t.value["path"], "artifact_id":outcome(messages, "publish_first")["artifact_id"]
                 })).into(),
                 "publish_first" | "publish_edit" => ModelResponse::Final("Report ready.".into()),

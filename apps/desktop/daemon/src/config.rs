@@ -226,6 +226,8 @@ impl Runtime {
                 return Err(format!("duplicate skill {name}").into());
             }
         }
+        let built_in_pdf = !skills.contains_key("pdf");
+        let built_in_dashboard = !skills.contains_key("dashboard");
         skills.entry("pdf".into()).or_insert_with(crate::pdf::skill);
         skills
             .entry("dashboard".into())
@@ -234,6 +236,25 @@ impl Runtime {
             .entry("artifacts".into())
             .or_insert_with(crate::files::skill);
         let mut defaults = config.defaults;
+        // Keep explicit approval requirements when a built-in render tool replaces older tools.
+        for (built_in, old, render) in [
+            (built_in_pdf, ["pdf.create", "pdf.update"], "pdf.render"),
+            (
+                built_in_dashboard,
+                ["dashboard.view", "dashboard.input"],
+                "dashboard.render",
+            ),
+        ] {
+            if built_in {
+                for name in old {
+                    if defaults.tool_grants.remove(name) == Some(ToolGrant::RequireApproval) {
+                        defaults
+                            .tool_grants
+                            .insert(render.into(), ToolGrant::RequireApproval);
+                    }
+                }
+            }
+        }
         let saved =
             wakefold::WorkspaceStore::open(&config.state_directory)?.active_agent_settings()?;
         for (name, description, tools) in [
