@@ -20,6 +20,10 @@ use super::shadow::FoldShadow;
 const LIGHT: V3 = V3::new(-0.45, -0.7, 0.9);
 const AMBIENT: f32 = 0.58;
 const SHEEN: f32 = 0.1;
+/// How quickly paper facing the light pales toward white.
+const HIGHLIGHT: f32 = 3.;
+/// How much richer the colour grows as paper turns into shade.
+const DEEPEN: f32 = 0.6;
 /// How round the paper's corners are, in sheet units.
 const SOFT: f32 = 1.6;
 const CREASE_LIGHT: f32 = 0.3;
@@ -255,7 +259,7 @@ impl Rig {
                     let seen = if n.z >= 0. { *n } else { n.scale(-1.) };
                     let flex = 1. + (s.bend * 0.006 - s.curl * 0.008).clamp(-0.08, 0.08);
                     let path = rounded(&outline, SOFT * scale);
-                    pen.fill(&path, Fill::Solid(dim(front, lit(seen) * flex)));
+                    pen.fill(&path, Fill::Solid(shade(front, lit(seen) * flex)));
                     // Paper is never perfectly flat: it brightens toward the light.
                     let away = css_angle(-light.x, -light.y);
                     pen.fill(&path, Fill::fade(away, white(SHEEN), 0., 0.55));
@@ -345,7 +349,7 @@ impl Rig {
                         } else {
                             normal.scale(-1.)
                         };
-                        dim(front, lit(normal))
+                        shade(front, lit(normal))
                     };
                     let r = piece.reference.map(world);
                     let mid = ((r[0].x + r[1].x) / 2., (r[0].y + r[1].y) / 2.);
@@ -489,11 +493,36 @@ fn black(a: f32) -> Rgba {
     }
 }
 
-fn dim(c: Rgba, k: f32) -> Rgba {
+/// The paper's colour at a brightness `k`, where 1 is the sheet lying flat.
+/// Light mixes it toward a paler tone and shade toward a deeper, richer one,
+/// so it always keeps its hue.
+fn shade(c: Rgba, k: f32) -> Rgba {
+    let high = c.r.max(c.g).max(c.b);
+    let low = c.r.min(c.g).min(c.b);
+    if high <= 0. {
+        return c;
+    }
+    let (saturation, value) = ((high - low) / high, high);
+    let (saturation, value) = if k >= 1. {
+        let t = ((k - 1.) * HIGHLIGHT).min(1.);
+        (saturation * (1. - t), value + (1. - value) * t)
+    } else {
+        let t = 1. - k.max(0.);
+        (
+            saturation + (1. - saturation) * t * DEEPEN,
+            value * k.max(0.),
+        )
+    };
+    // Rebuild each channel from its place between the lowest and highest.
+    let spread = high - low;
+    let channel = |x: f32| {
+        let at = if spread > 0. { (x - low) / spread } else { 0. };
+        value * (1. - saturation * (1. - at))
+    };
     Rgba {
-        r: (c.r * k).min(1.),
-        g: (c.g * k).min(1.),
-        b: (c.b * k).min(1.),
+        r: channel(c.r),
+        g: channel(c.g),
+        b: channel(c.b),
         a: c.a,
     }
 }
@@ -918,6 +947,29 @@ mod tests {
             .filter(|op| matches!(op, Op::Quad(..)))
             .count();
         assert_eq!(quads, 4, "only the four real corners round");
+    }
+
+    #[test]
+    fn shading_keeps_the_paper_hue() {
+        let mint = rgb(0xb9f0df);
+        let hue = |c: Rgba| {
+            let h: gpui::Hsla = c.into();
+            h.h
+        };
+        let flat = shade(mint, 1.);
+        assert!((flat.r - mint.r).abs() < 1e-5 && (flat.g - mint.g).abs() < 1e-5);
+        for k in [0.6, 0.8, 1.05, 1.13] {
+            let c = shade(mint, k);
+            assert!(
+                [c.r, c.g, c.b].iter().all(|x| (0. ..=1.).contains(x)),
+                "{k}: {c:?}"
+            );
+            assert!((hue(c) - hue(mint)).abs() < 0.01, "{k} changed the hue");
+        }
+        let (lit, deep) = (shade(mint, 1.13), shade(mint, 0.7));
+        assert!(lit.r > mint.r && lit.b > mint.b, "light pales the paper");
+        let chroma = |c: Rgba| (c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b)) / c.g;
+        assert!(chroma(deep) > chroma(mint), "shade deepens the colour");
     }
 
     #[test]
