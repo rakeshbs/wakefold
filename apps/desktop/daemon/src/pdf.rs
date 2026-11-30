@@ -75,6 +75,12 @@ struct RenderPdf {
 
 struct PdfTool;
 
+pub(crate) const GUIDE: crate::config::AuthoringGuide = crate::config::AuthoringGuide {
+    description: "Create and revise PDF documents from editable source using Python or another offline compiler.",
+    instructions: include_str!("../skills/pdf/SKILL.md"),
+    legacy_tool: "pdf.render",
+};
+
 pub(crate) fn skill() -> RegisteredSkill {
     RegisteredSkill {
         description: "Render a PDF report from workspace JSON with text, tables, charts and images"

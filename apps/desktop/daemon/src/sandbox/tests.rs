@@ -51,6 +51,55 @@ fn python(source: &str) -> Vec<String> {
         .into()
 }
 
+fn test_backend() -> Value {
+    if cfg!(target_os = "macos") {
+        json!({
+            "kind": "apple_container",
+            "image": std::env::var("WAKEFOLD_SANDBOX_TEST_IMAGE").expect("supply an Apple container test image"),
+            "executable": std::env::var_os("WAKEFOLD_SANDBOX_TEST_CONTAINER").map_or_else(|| PathBuf::from("container"), PathBuf::from),
+        })
+    } else {
+        json!({"kind": "bubblewrap"})
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a real sandbox with the PDF authoring toolchain"]
+async fn workspace_command_builds_pdfs_with_the_bundled_tools() {
+    let state = tempfile::tempdir().unwrap();
+    let mut store = WorkspaceStore::open(state.path()).unwrap();
+    let caller = store
+        .open_run_workspace(ChatId::new_v4(), "author")
+        .unwrap();
+    let config =
+        serde_json::from_value(json!({"backend":test_backend(),"memory_mib":256})).unwrap();
+    let sandbox = Sandbox::new(config, state.path()).await.unwrap();
+    let script = r#"
+from pathlib import Path
+import json, re, shutil, subprocess, sys
+from pypdf import PdfReader
+
+starter = Path("/wakefold/skills")
+shutil.copyfile(starter / "pdf/report.py", "report.py")
+subprocess.run([sys.executable, "report.py"], check=True)
+Path("sample.typ").write_text("= Branch visits")
+subprocess.run(["typst", "compile", "sample.typ", "sample.pdf"], check=True)
+for path, title in [("report.pdf", "Report"), ("sample.pdf", "Branch visits")]:
+    pages = PdfReader(path).pages
+    assert len(pages) == 1 and title in pages[0].extract_text(), path
+
+html = (starter / "dashboard/dashboard.html").read_text()
+state = json.loads(re.search(r'<script[^>]+id="wakefold-state"[^>]*>(.*?)</script>', html, re.S)[1])
+assert state["view"]["fields"] == {"category": "text", "value": "number"}
+"#;
+    let result = super::command::execute(&sandbox, &caller, &json!({"argv":python(script)})).await;
+    let stop = wakefold::CancellationToken::new();
+    stop.cancel();
+    sandbox.maintain(&stop).await;
+    let result = result.unwrap();
+    assert_eq!(result["exit_code"], 0, "{result}");
+}
+
 #[tokio::test]
 #[ignore = "requires a real Apple container service or Linux Bubblewrap and systemd user session"]
 async fn workspace_permissions_and_limits_survive_reuse() {
@@ -78,17 +127,8 @@ async fn workspace_permissions_and_limits_survive_reuse() {
         )
         .unwrap();
     }
-    let backend = if cfg!(target_os = "macos") {
-        json!({
-            "kind": "apple_container",
-            "image": std::env::var("WAKEFOLD_SANDBOX_TEST_IMAGE").expect("supply an Apple container test image"),
-            "executable": std::env::var_os("WAKEFOLD_SANDBOX_TEST_CONTAINER").map_or_else(|| PathBuf::from("container"), PathBuf::from),
-        })
-    } else {
-        json!({"kind": "bubblewrap"})
-    };
     let config: Config = serde_json::from_value(json!({
-        "backend": backend, "memory_mib": 96, "call_timeout_seconds": 2,
+        "backend": test_backend(), "memory_mib": 96, "call_timeout_seconds": 2,
         "idle_seconds": 1,
         "read_peers": {restricted.agent_id().to_string(): [peer.agent_id()]},
     }))

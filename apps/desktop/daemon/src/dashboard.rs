@@ -202,7 +202,26 @@ fn render(view: &View, id: &str) -> String {
     VIEWER.replacen(STATE_SLOT, &state.to_string().replace('<', "\\u003c"), 1)
 }
 
+/// An editable copy of the bundled viewer for the command sandbox.
+#[cfg(feature = "sandbox")]
+pub(crate) fn starter_html() -> String {
+    let state = json!({
+        "dashboard_id":"starter", "live":false,
+        "view":{"title":"Overview","fields":{"category":"text","value":"number"},
+                "filter":{"label":"Category","field":"category"},
+                "panels":[{"type":"metric","id":"total","label":"Total","aggregate":"sum","value":"value"},
+                          {"type":"bar","id":"breakdown","label":"By category","category":"category","value":"value"}]}
+    });
+    VIEWER.replacen(STATE_SLOT, &format!("{state:#}"), 1)
+}
+
 struct DashboardTool;
+
+pub(crate) const GUIDE: crate::config::AuthoringGuide = crate::config::AuthoringGuide {
+    description: "Build and revise an interactive HTML dashboard with separate JSON data and a live preview.",
+    instructions: include_str!("../skills/dashboard/SKILL.md"),
+    legacy_tool: "dashboard.render",
+};
 
 pub(crate) fn skill() -> RegisteredSkill {
     RegisteredSkill {

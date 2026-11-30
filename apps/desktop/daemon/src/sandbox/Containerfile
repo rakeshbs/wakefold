@@ -1,2 +1,2 @@
 FROM docker.io/library/alpine:3.23
-RUN apk add --no-cache bubblewrap python3 libseccomp
+RUN apk add --no-cache bubblewrap python3 libseccomp py3-reportlab py3-pypdf typst font-dejavu

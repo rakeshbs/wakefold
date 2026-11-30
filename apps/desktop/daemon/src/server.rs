@@ -89,6 +89,11 @@ async fn drive(runtime: &Runtime, stop: &CancellationToken) -> Result<(), Daemon
                 .catalog
                 .iter()
                 .filter_map(|(name, description)| {
+                    if let Some(guide) = runtime.guides.get(name.as_str())
+                        && !settings.tool_grants.contains_key(guide.legacy_tool)
+                    {
+                        return Some(Skill::guide(name, guide.description, guide.instructions));
+                    }
                     tools
                         .get(name.as_str())
                         .map(|handlers| Skill::new(name, description, handlers))

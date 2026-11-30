@@ -34,6 +34,7 @@ def exec_sandbox(profile):
         "--setenv", "TMPDIR", "/tmp",
         "--dev", "/dev", "--tmpfs", "/tmp",
         "--ro-bind", str(Path(__file__).resolve()), SCRIPT,
+        "--ro-bind", str(Path(__file__).resolve().parent / "skills"), "/wakefold/skills",
     ]
     for path in profile["runtime_paths"]:
         if Path(path).exists():

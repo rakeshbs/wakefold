@@ -1,0 +1,7 @@
+Build the dashboard as two sibling files, dashboard.html and input.json. Keep the layout, styles and interactions in the HTML. Read the data with fetch('./input.json'). Use local assets or inline code so the page works offline.
+
+Load artifacts. Create a small working view and a valid input file early with artifacts.write_file, then call artifacts.preview with title, path and input_path. Use artifacts.read_file and artifacts.edit_file with the current base_version and unified diffs to build the dashboard progressively. The open preview refreshes after file edits and completed workspace commands. To update figures, edit input.json.
+
+You can author any standalone HTML. For an optional offline Svelte/shadcn starter, load workspace and use workspace.run_command to copy /wakefold/skills/dashboard/dashboard.html to an unused dashboard.html in your folder. The starter reads {"schema_version":1,"rows":[{"category":"Example","value":10}]}. Its wakefold-state JSON script defines the title, fields, filter and panels. Use a line range around wakefold-state to read and edit its settings. The starter sums visible rows for its total. Keep one row per observation and calculate totals in the view, so a summary row cannot double-count the data. Check the displayed total against the source figures, including with a filter selected.
+
+Deliver both files in one artifacts.publish call with title, path and input_path. Supply the existing artifact_id for a new revision.

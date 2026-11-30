@@ -8,12 +8,16 @@ use super::{
 const TEST: &str = "tests::dashboard::dashboard_builds_and_revises_input_across_restart";
 const REFRESH: &str = "Refresh the input with the later snapshot.";
 
-struct DashboardProvider(PathBuf);
+const HTML: &str = r#"<h1>Library visits</h1>
+<output>Visits</output>
+<script>
+fetch('./input.json').then(r => r.json()).then(data => {
+    document.querySelector('output').append(': ', data.rows[0].visits);
+});
+</script>
+"#;
 
-fn view(panels: Value) -> Value {
-    json!({"title":"Library visits","fields":{"branch":"text","visits":"number"},
-        "filter":{"label":"Branch","field":"branch"},"panels":panels})
-}
+struct DashboardProvider(PathBuf);
 
 #[async_trait]
 impl Provider for DashboardProvider {
@@ -32,19 +36,11 @@ impl Provider for DashboardProvider {
                 .expect("the scripted dashboard tool result must be saved")
         };
         let load = |id, name| ToolCall::new(id, "load_skill", json!({"name":name})).into();
-        let id = || result("layout")["dashboard_id"].clone();
-        let view_path = "library/view.json";
+        let view_path = "library/dashboard.html";
         let input_path = "library/input.json";
         let call = |id, name, args| dispatch(id, name, args).into();
-        let render = |call_id, dashboard_id, input_path: Option<&str>| {
-            call(
-                call_id,
-                "dashboard.render",
-                json!({
-                    "view_path":view_path, "dashboard_id":dashboard_id, "input_path":input_path,
-                }),
-            )
-        };
+        let definition =
+            json!({"title":"Library dashboard","path":view_path,"input_path":input_path});
         Ok(match request.messages.last() {
             Some(Message::Developer(_)) => load("load_dashboard", "dashboard"),
             Some(Message::User(prompt)) if prompt == REFRESH => call(
@@ -53,67 +49,57 @@ impl Provider for DashboardProvider {
                 json!({"path":input_path}),
             ),
             Some(Message::Tool(tool)) => match tool.call_id.as_str() {
-                "load_dashboard" => load("load_artifacts", "artifacts"),
+                "load_dashboard" => {
+                    assert_eq!(tool.value["tools"], json!([]));
+                    assert!(
+                        tool.value["instructions"]
+                            .as_str()
+                            .unwrap()
+                            .contains("artifacts.preview")
+                    );
+                    load("load_artifacts", "artifacts")
+                }
                 "load_artifacts" => call(
                     "write_view",
                     "artifacts.write_file",
-                    json!({
-                        "path":view_path, "content":serde_json::to_string_pretty(&view(json!([]))).unwrap() + "\n",
-                    }),
+                    json!({"path":view_path,"content":HTML}),
                 ),
-                "write_view" => render("layout", Value::Null, None),
+                "write_view" => call(
+                    "write_input",
+                    "artifacts.write_file",
+                    json!({"path":input_path,"content":format!("{}\n",
+                        json!({"schema_version":1,"rows":[{"branch":"Central","visits":25}]}))}),
+                ),
+                "write_input" => call("layout", "artifacts.preview", definition),
                 "layout" => {
                     while !self.0.exists() {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
-                    let input =
-                        json!({"schema_version":1,"rows":[{"branch":"Central","visits":25}]});
                     call(
-                        "write_input",
-                        "artifacts.write_file",
-                        json!({
-                            "path":input_path, "content":serde_json::to_string_pretty(&input).unwrap() + "\n",
-                        }),
+                        "read_view",
+                        "artifacts.read_file",
+                        json!({"path":view_path}),
                     )
                 }
-                "write_input" => render("data", id(), Some(input_path)),
-                "data" => call(
-                    "read_view",
-                    "artifacts.read_file",
-                    json!({"path":view_path}),
-                ),
-                "read_view" => {
-                    let panels = json!([
-                        {"type":"metric","id":"total","label":"Total visits","aggregate":"sum","value":"visits"},
-                        {"type":"bar","id":"branches","label":"Visits by branch","category":"branch","value":"visits"}
-                    ]);
-                    edit_line(
-                        "edit_view",
-                        view_path,
-                        &tool.value,
-                        "[]",
-                        &panels.to_string(),
-                    )
-                    .into()
+                "read_view" => edit_line(
+                    "edit_view",
+                    view_path,
+                    &tool.value,
+                    ">Visits<",
+                    ">Total visits<",
+                )
+                .into(),
+                "edit_view" => {
+                    assert_eq!(tool.value["kind"], "artifact_preview");
+                    call("publish_view", "artifacts.publish", definition)
                 }
-                "edit_view" => render("charts", id(), None),
-                "charts" => call(
-                    "publish_view",
-                    "artifacts.publish",
-                    json!({
-                        "title":"Library dashboard","path":tool.value["path"],"input_path":tool.value["input_path"],
-                    }),
-                ),
                 "read_input" => edit_line("edit_input", input_path, &tool.value, "25", "42").into(),
-                "edit_input" => render("input2", id(), Some(input_path)),
-                "input2" => call(
-                    "publish_input2",
-                    "artifacts.publish",
-                    json!({
-                        "title":"Library dashboard","path":tool.value["path"],"input_path":tool.value["input_path"],
-                        "artifact_id":result("publish_view")["artifact_id"]
-                    }),
-                ),
+                "edit_input" => {
+                    assert_eq!(tool.value["kind"], "artifact_preview");
+                    let mut revised = definition;
+                    revised["artifact_id"] = result("publish_view")["artifact_id"].clone();
+                    call("publish_input2", "artifacts.publish", revised)
+                }
                 "publish_view" | "publish_input2" => {
                     ModelResponse::Final("Dashboard and input ready.".into())
                 }
@@ -176,8 +162,7 @@ async fn dashboard_builds_and_revises_input_across_restart() -> Result<(), Daemo
         };
         let detail = |addr| format!("{}/{}/{}", dashboards(addr), draft["agent_id"], draft["dashboard_id"].as_str().unwrap());
         let original = json_at(&client, detail(addr)).await?;
-        assert_eq!(original["view"]["panels"], json!([]));
-        assert!(original["input"].is_null());
+        assert_eq!(original["source"], HTML);
 
         drop(daemon);
         let (_daemon, addr) = launch(&config, TEST).await;
@@ -185,8 +170,8 @@ async fn dashboard_builds_and_revises_input_across_restart() -> Result<(), Daemo
         std::fs::write(state.path().join("continue"), "")?;
         until_event(addr, run_id, "run_finished").await;
         let completed = json_at(&client, detail(addr)).await?;
-        assert_eq!(completed["view"]["panels"].as_array().unwrap().len(), 2);
-        assert_eq!(completed["input"]["rows"][0]["visits"], 25);
+        assert!(completed["source"].as_str().unwrap().contains("Total visits"));
+        assert_eq!(completed["input_text"], original["input_text"]);
 
         let versions = format!("http://{addr}/chats/{chat}/artifact-revisions");
         let published = json_at(&client, versions.clone()).await?;
@@ -196,7 +181,7 @@ async fn dashboard_builds_and_revises_input_across_restart() -> Result<(), Daemo
         let id = files[0]["artifact_id"].as_i64().unwrap();
         let download = |name: &str, rev| client.get(format!("http://{addr}/artifacts/{id}/revisions/{rev}/files/{name}?chat_id={chat}"));
         let html = download("dashboard.html", 1).send().await?.error_for_status()?.text().await?;
-        assert!(html.contains("\"label\":\"Total visits\"") && !html.contains("\"visits\":25"));
+        assert!(html.contains("Total visits") && !html.contains("\"visits\":25"));
         let input = download("input.json", 1).send().await?.error_for_status()?.json::<Value>().await?;
         assert_eq!(input, json!({"schema_version":1,"rows":[{"branch":"Central","visits":25}]}));
         assert_eq!(download("unknown.txt", 1).send().await?.status(), StatusCode::NOT_FOUND);
@@ -206,9 +191,8 @@ async fn dashboard_builds_and_revises_input_across_restart() -> Result<(), Daemo
         let updated = submit(&client, addr, &json!({"chat_id":chat,"run_key":"refresh","prompt":REFRESH})).await;
         until_event(addr, updated["run_id"].as_i64().unwrap(), "run_finished").await;
         let updated_draft = json_at(&client, detail(addr)).await?;
-        assert_eq!(updated_draft["view_revision"], completed["view_revision"]);
-        assert_ne!(updated_draft["input_revision"], completed["input_revision"]);
-        assert_eq!(updated_draft["input"]["rows"][0]["visits"], 42);
+        assert_eq!(updated_draft["source"], completed["source"]);
+        assert_eq!(serde_json::from_str::<Value>(updated_draft["input_text"].as_str().unwrap())?["rows"][0]["visits"], 42);
         let revisions = json_at(&client, versions).await?;
         assert_eq!(revisions.as_array().unwrap().len(), 2);
         assert_eq!(download("dashboard.html", 1).send().await?.error_for_status()?.text().await?, html);

@@ -240,6 +240,17 @@ impl Sandbox {
             runner.path().join(RUNNER_NAME),
             include_bytes!("sandbox/runner.py"),
         )?;
+        let resources = runner.path().join("skills");
+        fs::create_dir_all(resources.join("dashboard"))?;
+        fs::create_dir_all(resources.join("pdf"))?;
+        fs::write(
+            resources.join("dashboard/dashboard.html"),
+            crate::dashboard::starter_html(),
+        )?;
+        fs::write(
+            resources.join("pdf/report.py"),
+            include_bytes!("../skills/pdf/report.py"),
+        )?;
         let sandbox = Self {
             config,
             runner,

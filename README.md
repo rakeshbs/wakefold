@@ -253,42 +253,44 @@ Published copies survive restarts and workspace edits. The run's event stream re
 
 ### Build an interactive dashboard
 
-In a new chat, ask for a dashboard with a separate input file. Create a layout
-JSON file and an input JSON file with `artifacts.write_file`. The layout has
-a title, typed input fields, and optional metric, bar, and line panels and a
-category filter. The input has `schema_version: 1` and a `rows` array keyed
-by field name. Call `dashboard.render` with the layout's `view_path` to open
-a live draft. Use `artifacts.edit_file` to add panels or revise data, then
-render again with the same `dashboard_id`. Pass `input_path` to render new
-data. Omit it to keep the draft's current input.
+In a new chat, load the `dashboard` and `artifacts` skills. Write
+`dashboard.html` and a sibling `input.json`. Keep the layout and interactions
+in the HTML and fetch the figures from `./input.json`. Open the first working
+pair with `artifacts.preview` using `title`, `path` and `input_path`. Later
+unified-diff edits and completed workspace commands refresh the open preview.
 
-The **Dashboard** tab follows the saved draft beside the conversation. On
-macOS it renders the interactive dashboard as panels and data arrive. Other
-desktop platforms show the draft's progress. Download the published HTML to
-open the interactive view in a browser on those platforms.
+Agents can write standalone HTML or copy the offline Svelte viewer from
+`/wakefold/skills/dashboard/dashboard.html` in the sandbox. Its editable
+`wakefold-state` script defines fields, filters and panels. The starter
+expects `{"schema_version":1,"rows":[{"category":"Example","value":10}]}`
+in the input file. To rebuild the starter's shadcn-svelte components and
+LayerChart charts, run `npm ci` and `npm run build` in
+`apps/desktop/daemon/dashboard-viewer`, then rebuild the daemon.
 
-Publish `dashboard.html` and `input.json` as two artifacts. Open the downloaded
-HTML in a browser, then choose the downloaded input file. The same view can
-load later input revisions offline. A data refresh publishes a revision of the
-input artifact, and a layout edit publishes a revision of the view artifact.
-
-The daemon embeds a prebuilt Svelte viewer with shadcn-svelte components and
-LayerChart. To change the viewer, run `npm ci` and `npm run build` in
-`apps/desktop/daemon/dashboard-viewer`, then rebuild the Rust binaries.
+Call `artifacts.publish` once with both paths. Each revision contains two
+separate files. The desktop viewer opens the HTML with that revision's JSON.
+For a data refresh, edit the JSON and publish the pair with its existing
+`artifact_id`. The starter also has a file picker for opening a downloaded
+view and input together in a browser.
 
 ### Create and revise a PDF
 
-The daemon includes the on-demand `pdf` skill. Ask a new chat for a report with
-text, tables, bar charts, or images. Create a report JSON source with
-`artifacts.write_file`, then call `pdf.render` with its `source_path`.
-Read and edit the source with `artifacts.read_file` and `artifacts.edit_file`
-to revise a section, including after a restart. Render again and call
-`artifacts.publish` with the earlier artifact ID to publish the new revision.
-Start a new chat to load the current tool catalog.
+In a chat with workspace commands enabled, load the `pdf`, `artifacts` and
+`workspace` skills. Write an editable source file with `artifacts.write_file`.
+For a Python report, the author can copy `/wakefold/skills/pdf/report.py`,
+customize its ReportLab layout and run `python3 report.py`. For a Typst report,
+run `typst compile report.typ report.pdf`. Any installed offline compiler that
+produces a PDF can use the same publication workflow.
 
-The typesetter and fonts ship with the daemon. PNG and JPEG inputs are read
-relative to the author's agent folder. The desktop reader also opens PDF
-revisions published by other skills.
+Check the command result and open the generated file with `pypdf.PdfReader`
+to verify its page count and text. Publish the PDF with `artifacts.publish`.
+To revise it, apply a unified diff to the saved source with `artifacts.edit_file`,
+rerun the compiler, and publish using the same `artifact_id`.
+
+Saved agents with renderer grants can still use their original tools. The
+native PDF renderer is also available on installations without workspace
+commands. An explicit approval rule on a built-in renderer retains that
+tool and its approval flow.
 
 ## Per-agent sandboxing
 
@@ -309,9 +311,12 @@ a standalone daemon build with `--features sandbox` and configure the backend.
 
 On Linux, the `bubblewrap`
 backend requires Bubblewrap, Python 3, libseccomp, and a systemd user
-session with cgroup v2 memory and process controllers. On Apple silicon
+session with cgroup v2 memory and process controllers. The guest reads the
+host system tools. Install ReportLab and pypdf for the Python PDF workflow,
+and the Typst CLI for Typst sources. On Apple silicon
 with macOS 26 or later, start Apple's `container` service and build the
-guest image:
+guest image. Rebuild the configured image when updating from a previous
+version to install ReportLab, pypdf, Typst and fonts:
 
 ```sh
 container build -t wakefold-sandbox -f apps/desktop/daemon/src/sandbox/Containerfile apps/desktop/daemon/src/sandbox

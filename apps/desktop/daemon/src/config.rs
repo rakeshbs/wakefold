@@ -107,6 +107,12 @@ pub(crate) struct RegisteredSkill {
     pub(crate) tools: Vec<Box<dyn Tool>>,
 }
 
+pub(crate) struct AuthoringGuide {
+    pub(crate) description: &'static str,
+    pub(crate) instructions: &'static str,
+    pub(crate) legacy_tool: &'static str,
+}
+
 pub(crate) struct SharedProfile {
     pub(crate) provider: Box<dyn Provider>,
     pub(crate) options: RunOptions,
@@ -119,6 +125,7 @@ pub(crate) struct Runtime {
     pub(crate) max_concurrent: NonZeroUsize,
     pub(crate) skills: BTreeMap<String, RegisteredSkill>,
     pub(crate) defaults: wakefold::AgentSettings,
+    pub(crate) guides: BTreeMap<&'static str, AuthoringGuide>,
     pub(crate) profiles: BTreeMap<wakefold::AgentSettings, SharedProfile>,
     pub(crate) mcp_servers: BTreeMap<String, McpServer>,
     pub(crate) chat_titles: bool,
@@ -322,7 +329,25 @@ impl Runtime {
         if let Some(unknown) = defaults.tool_grants.keys().next() {
             return Err(format!("unknown tool {unknown}").into());
         }
-        defaults.tool_grants = grants;
+        // A saved catalog may still reference a renderer. Only those profiles
+        // receive its handler. Explicit renderer approvals keep the gated path.
+        let mut guides = BTreeMap::new();
+        if built_in_dashboard {
+            guides.insert("dashboard", crate::dashboard::GUIDE);
+        }
+        if built_in_pdf {
+            guides.insert("pdf", crate::pdf::GUIDE);
+        }
+        defaults.tool_grants = grants.clone();
+        for (name, guide) in &guides {
+            let needs_command = *name == "pdf" && !grants.contains_key("workspace.run_command");
+            if !needs_command && grants.get(guide.legacy_tool) == Some(&ToolGrant::Allow) {
+                defaults.tool_grants.remove(guide.legacy_tool);
+                defaults
+                    .catalog
+                    .insert((*name).into(), guide.description.into());
+            }
+        }
         let mut profiles = BTreeMap::new();
         for settings in saved.into_iter().chain(std::iter::once(defaults.clone())) {
             if let Entry::Vacant(entry) = profiles.entry(settings) {
@@ -331,7 +356,7 @@ impl Runtime {
                 let mut options = RunOptions::new(defaults.max_model_turns.get())
                     .with_token_budget(defaults.token_budget)
                     .with_tool_grants(settings.tool_grants.iter().filter_map(|(name, saved)| {
-                        let current = defaults.tool_grants.get(name)?;
+                        let current = grants.get(name)?;
                         let grant = if *current == ToolGrant::RequireApproval {
                             *current
                         } else {
@@ -355,6 +380,7 @@ impl Runtime {
             max_concurrent: config.max_concurrent,
             skills,
             defaults,
+            guides,
             profiles,
             mcp_servers,
             chat_titles: config.chat_titles,
