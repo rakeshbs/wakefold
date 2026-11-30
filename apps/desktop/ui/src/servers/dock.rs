@@ -239,7 +239,7 @@ impl Servers {
                 };
                 (
                     format!("{} · r{}", file.title, rev),
-                    artifact_tab_icon(file),
+                    artifact_tab_icon(&file.filename),
                 )
             }
         };
@@ -400,7 +400,8 @@ impl Servers {
                                 .iter()
                                 .find(|f| (f.artifact_id, f.revision) == (id, rev))
                         {
-                            rail.child(self.download_button(file, cx))
+                            rail.child(self.pin_artifact_button(file, cx))
+                                .child(self.download_button(file, cx))
                                 .child(self.open_external_button(file, cx))
                         } else {
                             rail

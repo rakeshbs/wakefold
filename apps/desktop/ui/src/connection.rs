@@ -444,15 +444,7 @@ impl Daemon {
                 match chat {
                     Some(id) => {
                         let runs = format!("chats/{id}/runs");
-                        let versions = format!("chats/{id}/artifact-revisions");
-                        tokio::try_join!(self.get(&runs), async {
-                            let response = self.request(&versions)?.send().await?;
-                            // Older daemons still support chatting.
-                            if response.status() == reqwest::StatusCode::NOT_FOUND {
-                                return Ok(Vec::new());
-                            }
-                            Ok(response.error_for_status()?.json().await?)
-                        })
+                        tokio::try_join!(self.get(&runs), self.artifact_revisions(id))
                     }
                     None => Ok((vec![], vec![])),
                 }
@@ -472,16 +464,7 @@ impl Daemon {
         updates: &mpsc::Sender<Update>,
     ) -> Result<()> {
         let Some(chat) = chat else { return Ok(()) };
-        let response = self
-            .request(&format!("chats/{chat}/dashboards"))?
-            .send()
-            .await?;
-        let drafts: Vec<DashboardDraft> = if response.status() == reqwest::StatusCode::NOT_FOUND {
-            // Daemons without dashboard support still serve the conversation.
-            Vec::new()
-        } else {
-            response.error_for_status()?.json().await?
-        };
+        let drafts = self.dashboard_drafts(chat).await?;
         if known.as_ref() != Some(&drafts) {
             *known = Some(drafts.clone());
             updates
@@ -489,6 +472,26 @@ impl Daemon {
                 .await?;
         }
         Ok(())
+    }
+
+    pub(crate) async fn artifact_revisions(&self, chat: Uuid) -> Result<Vec<ArtifactRevision>> {
+        self.list_chat_items(chat, "artifact-revisions").await
+    }
+
+    pub(crate) async fn dashboard_drafts(&self, chat: Uuid) -> Result<Vec<DashboardDraft>> {
+        self.list_chat_items(chat, "dashboards").await
+    }
+
+    async fn list_chat_items<T: DeserializeOwned>(&self, chat: Uuid, list: &str) -> Result<Vec<T>> {
+        let response = self
+            .request(&format!("chats/{chat}/{list}"))?
+            .send()
+            .await?;
+        // Older daemons can still serve the conversation without these lists.
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        Ok(response.error_for_status()?.json().await?)
     }
 
     pub async fn dashboard_draft(&self, chat: Uuid, draft: &DashboardDraft) -> Result<Value> {

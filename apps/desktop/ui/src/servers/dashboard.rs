@@ -38,6 +38,37 @@ fn same_revision(a: &DashboardDraft, b: &DashboardDraft) -> bool {
         && a.web_app == b.web_app
 }
 
+pub(super) fn draft_document(snapshot: &Value) -> Arc<HtmlDocument> {
+    let document = if let Some(html) = snapshot["source"].as_str() {
+        HtmlDocument {
+            source: html.into(),
+            input: snapshot["input_text"].as_str().map(str::to_owned),
+            app: None,
+        }
+    } else {
+        const VIEWER: &str = include_str!("../../../daemon/src/dashboard/viewer.html");
+        HtmlDocument {
+            source: VIEWER.replacen(
+                "__WAKEFOLD_DASHBOARD_STATE__",
+                &snapshot.to_string().replace('<', "\\u003c"),
+                1,
+            ),
+            input: None,
+            app: None,
+        }
+    };
+    Arc::new(document)
+}
+
+pub(super) async fn draft_files(
+    client: &Daemon,
+    chat: Uuid,
+    draft: &DashboardDraft,
+) -> Result<AppFiles> {
+    let bundle = client.draft_bundle(chat, draft).await?;
+    tokio::task::spawn_blocking(move || AppFiles::read(bundle)).await?
+}
+
 impl DashboardState {
     pub(super) fn reset(&mut self) {
         *self = Self::default();
@@ -160,8 +191,7 @@ impl Servers {
                     client.dashboard_draft(chat, &request).await?,
                 ));
             }
-            let bundle = client.draft_bundle(chat, &request).await?;
-            let files = tokio::task::spawn_blocking(move || AppFiles::read(bundle)).await??;
+            let files = draft_files(&client, chat, &request).await?;
             let (app, replacement) = if let Some(previous) = previous {
                 (previous, Some(files))
             } else {
@@ -187,26 +217,7 @@ impl Servers {
                 this.dashboard.loading = None;
                 match result {
                     Ok(LoadedDraft::Page(snapshot)) => {
-                        let document = if let Some(html) = snapshot["source"].as_str() {
-                            HtmlDocument {
-                                source: html.into(),
-                                input: snapshot["input_text"].as_str().map(str::to_owned),
-                                app: None,
-                            }
-                        } else {
-                            const VIEWER: &str =
-                                include_str!("../../../daemon/src/dashboard/viewer.html");
-                            HtmlDocument {
-                                source: VIEWER.replacen(
-                                    "__WAKEFOLD_DASHBOARD_STATE__",
-                                    &snapshot.to_string().replace('<', "\\u003c"),
-                                    1,
-                                ),
-                                input: None,
-                                app: None,
-                            }
-                        };
-                        this.dashboard.document = Some(Arc::new(document));
+                        this.dashboard.document = Some(draft_document(&snapshot));
                         this.dashboard.snapshot = Some(snapshot);
                     }
                     Ok(LoadedDraft::App(app, replacement)) => {
@@ -253,11 +264,18 @@ impl Servers {
             let document = document.clone();
             return panel
                 .child(
-                    action(colors, "draft-browser", "Open in browser", false).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.open_html_in_browser(document.clone(), cx);
-                        }),
-                    ),
+                    row()
+                        .gap_2()
+                        .when_some(self.dashboard.selected.as_ref(), |row, draft| {
+                            row.child(self.pin_draft_button(draft, cx))
+                        })
+                        .child(
+                            action(colors, "draft-browser", "Open in browser", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.open_html_in_browser(document.clone(), cx);
+                                }),
+                            ),
+                        ),
                 )
                 .child(self.html.element(cx));
         }

@@ -131,6 +131,7 @@ enum Reply {
 
 impl Servers {
     pub(super) fn show_mcp(&mut self, cx: &mut Context<Self>) {
+        self.home.leave();
         self.form = None;
         self.mcp = Some(McpView::default());
         self.reload_mcp(cx);

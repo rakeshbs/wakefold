@@ -1075,7 +1075,12 @@ impl Servers {
             ""
         };
         let mut footer = column().w_full().max_w(px(CHAT_WIDTH)).min_w_0().gap_1();
-        if let Some(error) = self.config_error.as_ref().or(draft.error.as_ref()) {
+        if let Some(error) = self
+            .config_error
+            .as_ref()
+            .or(draft.error.as_ref())
+            .or(self.home.error.as_ref())
+        {
             footer = footer.child(label(error.clone(), text::SMALL, colors.warning));
         }
         if let Status::Reconnecting(e) | Status::Attention(e) = &self.status {

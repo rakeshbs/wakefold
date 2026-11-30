@@ -251,7 +251,7 @@ fn tinted_icon(icon: Icon, size: f32, glyph: f32, ink: u32) -> Div {
 
 pub(crate) fn action(
     colors: crate::theme::Palette,
-    id: &'static str,
+    id: impl Into<SharedString>,
     text: &'static str,
     primary: bool,
 ) -> Stateful<Div> {

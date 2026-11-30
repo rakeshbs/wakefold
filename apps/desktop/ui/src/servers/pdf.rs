@@ -75,7 +75,7 @@ pub(super) struct PdfReader {
 }
 
 impl PdfReader {
-    fn open(
+    pub(super) fn open(
         directory: tempfile::TempDir,
         path: PathBuf,
         file_ref: String,

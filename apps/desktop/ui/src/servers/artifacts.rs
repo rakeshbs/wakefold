@@ -43,11 +43,11 @@ fn document_extension(name: &str) -> Option<String> {
     .then_some(ext)
 }
 
-pub(super) fn artifact_tab_icon(file: &ArtifactRevision) -> Icon {
-    if file.filename.ends_with(".wakefold.zip") {
+pub(super) fn artifact_tab_icon(filename: &str) -> Icon {
+    if filename.ends_with(".wakefold.zip") {
         return Icon::Dashboard;
     }
-    match document_extension(&file.filename).as_deref() {
+    match document_extension(filename).as_deref() {
         Some("pdf") => Icon::Pdf,
         Some("csv" | "tsv" | "xlsx" | "ods") => Icon::Spreadsheet,
         _ => Icon::File,
@@ -261,26 +261,35 @@ impl Servers {
             ));
         }
         for (index, draft) in self.dashboard.drafts.iter().cloned().enumerate() {
+            let pin = self.pin_draft_button(&draft, cx);
             list = list.child(
-                hit(format!("view-dashboard-{index}"))
-                    .min_w_0()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
+                row()
                     .rounded_lg()
                     .border_1()
                     .border_color(rgb(colors.artifact_border))
-                    .hover(|style| style.bg(rgb(colors.tint)))
-                    .child(workspace_icon(Icon::Dashboard, 35., 18., colors))
+                    .pr_2()
                     .child(
-                        column()
+                        hit(format!("view-dashboard-{index}"))
                             .flex_1()
                             .min_w_0()
-                            .child(heading(colors, draft.title.clone(), text::BODY).truncate())
-                            .child(label("Live draft", text::SMALL, colors.muted)),
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .hover(|style| style.bg(rgb(colors.tint)))
+                            .child(workspace_icon(Icon::Dashboard, 35., 18., colors))
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        heading(colors, draft.title.clone(), text::BODY).truncate(),
+                                    )
+                                    .child(label("Live draft", text::SMALL, colors.muted)),
+                            )
+                            .child(Icon::Right.draw(14., colors.muted))
+                            .on_click(cx.listener(move |s, _, _, cx| s.open_dashboard(&draft, cx))),
                     )
-                    .child(Icon::Right.draw(14., colors.muted))
-                    .on_click(cx.listener(move |s, _, _, cx| s.open_dashboard(&draft, cx))),
+                    .child(pin),
             );
         }
         for file in &self.artifacts.revisions {
@@ -293,21 +302,26 @@ impl Servers {
                     .gap(px(space::XS))
                     .child(self.artifact_card(file, cx))
                     .child(
-                        hit(format!("reference-{}-{}", file.artifact_id, file.revision))
-                            .self_start()
-                            .h(px(height::ICON_BUTTON))
-                            // Lines the link up with the card's file icon.
-                            .px(px(space::MD))
-                            .gap(px(space::SM))
-                            .child(Icon::Attach.draw(13., colors.muted))
-                            .child(label("Reference in chat", text::SMALL, colors.muted))
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                if let Some(draft) = s.current_draft() {
-                                    draft.input.update(cx, |input, cx| {
-                                        input.append_reference(&reference, w, cx)
-                                    });
-                                }
-                            })),
+                        row()
+                            .justify_between()
+                            .child(
+                                hit(format!("reference-{}-{}", file.artifact_id, file.revision))
+                                    .self_start()
+                                    .h(px(height::ICON_BUTTON))
+                                    // Lines the link up with the card's file icon.
+                                    .px(px(space::MD))
+                                    .gap(px(space::SM))
+                                    .child(Icon::Attach.draw(13., colors.muted))
+                                    .child(label("Reference in chat", text::SMALL, colors.muted))
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        if let Some(draft) = s.current_draft() {
+                                            draft.input.update(cx, |input, cx| {
+                                                input.append_reference(&reference, w, cx)
+                                            });
+                                        }
+                                    })),
+                            )
+                            .child(self.pin_artifact_button(file, cx)),
                     ),
             );
         }
@@ -393,6 +407,7 @@ impl Servers {
                         && self.html.can_review(),
                     |actions| actions.child(self.review_button(panel, cx)),
                 )
+                .child(self.pin_artifact_button(file, cx))
                 .child(self.download_button(file, cx))
                 .when(document_extension(&file.filename).is_some(), |r| {
                     r.child(self.open_external_button(file, cx))
@@ -583,7 +598,7 @@ async fn package_document(
         app: None,
     })
 }
-async fn preview_revision(
+pub(super) async fn preview_revision(
     client: &Daemon,
     chat: Uuid,
     file: &ArtifactRevision,

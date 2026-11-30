@@ -7,6 +7,15 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::watch, task::JoinSet};
 
+pub(crate) fn http_fixture(address: SocketAddr) -> Result<Daemon> {
+    Ok(Daemon {
+        url: Url::parse(&format!("http://{address}/"))?,
+        http: Client::builder().no_proxy().build()?,
+        auth: None,
+        tls: None,
+    })
+}
+
 pub(crate) fn certificates(dir: &Path) -> Result<()> {
     fn openssl(dir: &Path, args: &[&str]) -> Result<()> {
         let output = Command::new("openssl")

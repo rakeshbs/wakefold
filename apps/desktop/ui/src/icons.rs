@@ -14,6 +14,9 @@ pub enum Icon {
     Sidebar,
     Search,
     New,
+    Home,
+    Pin,
+    More,
     Library,
     History,
     Folder,
@@ -55,6 +58,11 @@ impl Icon {
             Self::New => {
                 "M4 12 L4 19 Q4 21 6 21 L18 21 Q20 21 20 19 L20 13 M4 10 L4 6 Q4 4 6 4 L13 4 M10 15 L11 11 L18.5 3.5 Q19.5 2.5 20.5 3.5 L21 4 Q22 5 21 6 L13.5 13.5 Z"
             }
+            Self::Home => {
+                "M3 11 L12 3 L21 11 M5 10 L5 21 L10 21 L10 15 L14 15 L14 21 L19 21 L19 10"
+            }
+            Self::Pin => "M9 3 L15 3 L15 9 L18 13 L18 15 L6 15 L6 13 L9 9 Z M12 15 L12 22",
+            Self::More => "M4 12 L6 12 M11 12 L13 12 M18 12 L20 12",
             Self::Library => {
                 "M3 5 L7 5 L7 20 L3 20 Z M10 5 L13.5 5 L13.5 20 L10 20 Z M16 6 L19.2 5 L23 19.2 L19.6 20 Z"
             }

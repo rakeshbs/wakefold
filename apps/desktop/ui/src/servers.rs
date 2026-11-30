@@ -5,6 +5,7 @@ mod chat_ui;
 mod conversation;
 mod dashboard;
 mod dock;
+mod home;
 mod html;
 mod mcp;
 mod pdf;
@@ -32,6 +33,7 @@ use gpui::component::scroll::ScrollableElement;
 use gpui::{
     Context, Div, Entity, Focusable, Render, ScrollHandle, Task, Window, div, prelude::*, px, rgb,
 };
+use home::Home;
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -97,6 +99,7 @@ pub(crate) struct Servers {
     portrait: Entity<Nori>,
     conversation: Conversation,
     dock: Dock,
+    home: Home,
     dashboard: DashboardState,
     html: html::HtmlSurface,
     review: Option<review::Review>,
@@ -145,6 +148,7 @@ impl Servers {
         let portrait = cx.new(|_| Nori::new(rig.clone(), PORTRAIT_SIZE, 1));
         let character = cx.new(|_| Nori::new(rig, WELCOME_SIZE, 0));
         let app_previews = web_app::AppPreviews::new(path.as_deref().and_then(Path::parent));
+        let home = Home::new(path.as_deref().and_then(Path::parent));
         let mut view = Self {
             runtime,
             // Preserve a settings file that could not be read.
@@ -169,6 +173,7 @@ impl Servers {
             portrait,
             conversation: Conversation::default(),
             dock: Dock::default(),
+            home,
             dashboard: DashboardState::default(),
             html: html::HtmlSurface::default(),
             review: None,
@@ -221,6 +226,7 @@ impl Servers {
         }
     }
     fn connect(&mut self, profile: Profile, cx: &mut Context<Self>) {
+        self.home.leave();
         self.stop_reader();
         self.load = None;
         self.save = None;
@@ -587,6 +593,7 @@ impl Servers {
         });
     }
     fn select_chat(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.home.leave();
         self.mcp = None;
 
         if self.chat != Some(id) {
@@ -610,6 +617,7 @@ impl Servers {
         cx.notify();
     }
     fn show_form(&mut self, cx: &mut Context<Self>) {
+        self.home.leave();
         self.mcp = None;
         self.save = None;
         self.form = Some(AddServer {
@@ -692,6 +700,7 @@ impl Servers {
     }
 
     fn show_chat_history(&mut self, cx: &mut Context<Self>) {
+        self.home.leave();
         self.sidebar_search = None;
         self.sidebar_expanded = Some(true);
         self.sidebar_chats_scroll.set_offset(gpui::Point::default());
@@ -699,6 +708,10 @@ impl Servers {
     }
 
     fn chat_visible(&self) -> bool {
+        !self.home.visible && self.chat_available()
+    }
+
+    fn chat_available(&self) -> bool {
         self.chat.is_some()
             && self.form.is_none()
             && self.mcp.is_none()
@@ -758,6 +771,13 @@ impl Servers {
                             cx.notify();
                         })),
                     "rail-expand-sidebar",
+                    2.,
+                    Glow::clear(colors.tint),
+                ))
+                .child(crate::motion::glowing(
+                    icon_button("show-home", Icon::Home, "Home", colors)
+                        .on_click(cx.listener(|s, _, _, cx| s.show_home(cx))),
+                    "rail-home",
                     2.,
                     Glow::clear(colors.tint),
                 ))
@@ -832,6 +852,20 @@ impl Servers {
             .child(crate::motion::glowing(
                 nav(
                     colors,
+                    "show-home",
+                    Icon::Home,
+                    colors.accent,
+                    "Home",
+                    self.home.visible,
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.show_home(cx))),
+                "show-home",
+                0.,
+                nav_glow(colors, self.home.visible),
+            ))
+            .child(crate::motion::glowing(
+                nav(
+                    colors,
                     "new-chat",
                     Icon::New,
                     colors.artifact,
@@ -871,8 +905,8 @@ impl Servers {
                 0.,
                 nav_glow(colors, false),
             ));
-        if self.chat_visible() {
-            let selected = self.dock.active == Some(Panel::Artifacts);
+        if self.chat_available() {
+            let selected = self.chat_visible() && self.dock.active == Some(Panel::Artifacts);
             side = side.child(crate::motion::glowing(
                 nav(
                     colors,
@@ -882,7 +916,10 @@ impl Servers {
                     "Artifacts",
                     selected,
                 )
-                .on_click(cx.listener(|s, _, _, cx| s.open_panel(Panel::Artifacts, cx))),
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.home.leave();
+                    s.open_panel(Panel::Artifacts, cx);
+                })),
                 "show-artifacts",
                 0.,
                 nav_glow(colors, selected),
@@ -1251,7 +1288,9 @@ impl Render for Servers {
         let chat_visible = self.chat_visible();
         let draft_open =
             chat_visible && matches!(self.dock.rendered_panel(), Some(Panel::Dashboard(_)));
-        let document = if draft_open {
+        let document = if self.home.visible {
+            self.home.document()
+        } else if draft_open {
             self.dashboard.document.clone()
         } else {
             self.dock.html_document().filter(|_| chat_visible)
@@ -1262,7 +1301,11 @@ impl Render for Servers {
             .as_ref()
             .filter(|_| draft_open)
             .and_then(|draft| Some((self.chat?, draft.agent_id, draft.dashboard_id.clone())));
-        let review_session = document.as_ref().and(self.review_session());
+        let review_session = if chat_visible {
+            document.as_ref().and(self.review_session())
+        } else {
+            None
+        };
         self.html.sync(
             document,
             stream,
@@ -1274,7 +1317,9 @@ impl Render for Servers {
             cx,
         );
         self.html.set_picker_session(review_session, cx);
-        let title = if chat_visible {
+        let title = if self.home.visible {
+            "Home".into()
+        } else if chat_visible {
             self.chats
                 .iter()
                 .find(|c| Some(c.chat_id) == self.chat)
@@ -1290,6 +1335,15 @@ impl Render for Servers {
                 text::SMALL,
                 colors.muted,
             ));
+        }
+        if self.home.visible {
+            buttons = buttons.child(
+                action(colors, "add-home-pin", "Pin files", false)
+                    .flex_row_reverse()
+                    .gap_2()
+                    .child(Icon::Plus.draw(14., colors.accent))
+                    .on_click(cx.listener(|s, _, _, cx| s.choose_home_files(None, cx))),
+            );
         }
         if chat_visible {
             let selected = self.dock.active.is_some();
@@ -1333,18 +1387,20 @@ impl Render for Servers {
                     .justify_center()
                     .gap_1()
                     .child(heading(colors, title, text::TITLE).truncate())
-                    .child(
-                        label(
-                            if chat_visible {
-                                "Root agent".into()
-                            } else {
-                                self.active.url.clone()
-                            },
-                            text::SMALL,
-                            colors.muted,
+                    .when(!self.home.visible, |title| {
+                        title.child(
+                            label(
+                                if chat_visible {
+                                    "Root agent".into()
+                                } else {
+                                    self.active.url.clone()
+                                },
+                                text::SMALL,
+                                colors.muted,
+                            )
+                            .truncate(),
                         )
-                        .truncate(),
-                    ),
+                    }),
             )
             .child(buttons);
         if chat_visible {
@@ -1356,7 +1412,6 @@ impl Render for Servers {
             .min_w_0()
             .min_h_0()
             .overflow_hidden();
-        let content = self.content(cx);
         let expanded = self.sidebar_expanded.unwrap_or(width > 860.);
         let workspace_width = width
             - if expanded {
@@ -1364,6 +1419,11 @@ impl Render for Servers {
             } else {
                 COLLAPSED_SIDEBAR_WIDTH
             };
+        let content = if self.home.visible {
+            self.home_content(workspace_width, cx)
+        } else {
+            self.content(cx)
+        };
         let workspace = if chat_visible && workspace_width < dock::OVERLAY_WIDTH {
             column()
                 .flex_1()
@@ -1380,12 +1440,15 @@ impl Render for Servers {
                 main
             }
         };
-        let hop = self.hop_overlay(window, cx);
+        let hop = if chat_visible {
+            self.hop_overlay(window, cx)
+        } else {
+            None
+        };
         row()
             .relative()
             .on_action(cx.listener(|s, _: &crate::SendMessage, w, cx| {
-                if s.mcp.is_none()
-                    && s.form.is_none()
+                if s.chat_visible()
                     && s.current_draft()
                         .is_some_and(|d| d.input.focus_handle(cx).is_focused(w))
                 {
