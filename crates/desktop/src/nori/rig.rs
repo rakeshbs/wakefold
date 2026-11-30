@@ -24,6 +24,9 @@ const SHEEN: f32 = 0.1;
 const HIGHLIGHT: f32 = 3.;
 /// How much richer the colour grows as paper turns into shade.
 const DEEPEN: f32 = 0.6;
+/// The tone of shadows and show-through, in the paper's own hue.
+const SHADOW_SATURATION: f32 = 0.72;
+const SHADOW_VALUE: f32 = 0.275;
 /// How round the paper's corners are, in sheet units.
 const SOFT: f32 = 1.6;
 const CREASE_LIGHT: f32 = 0.3;
@@ -240,17 +243,9 @@ impl Rig {
             })
             .collect();
         pieces.sort_by(|a, b| a.0.depth().total_cmp(&b.0.depth()));
-        let tint = if dark {
-            (70., 30., 20.)
-        } else {
-            (20., 70., 60.)
-        };
-        let tinted = |a: f32| Rgba {
-            r: tint.0 / 255.,
-            g: tint.1 / 255.,
-            b: tint.2 / 255.,
-            a,
-        };
+        // Shadow on paper is the paper's own colour, deep and rich, never grey.
+        let tint = retone(front, SHADOW_SATURATION, SHADOW_VALUE);
+        let tinted = |a: f32| Rgba { a, ..tint };
 
         for (piece, posed, n) in &pieces {
             let outline: Vec<Point<Pixels>> = posed.iter().map(|w| screen(*w)).collect();
@@ -513,7 +508,14 @@ fn shade(c: Rgba, k: f32) -> Rgba {
             value * k.max(0.),
         )
     };
-    // Rebuild each channel from its place between the lowest and highest.
+    retone(c, saturation, value)
+}
+
+/// `c` with the same hue at a new saturation and brightness.
+fn retone(c: Rgba, saturation: f32, value: f32) -> Rgba {
+    let high = c.r.max(c.g).max(c.b);
+    let low = c.r.min(c.g).min(c.b);
+    // Each channel keeps its place between the lowest and the highest.
     let spread = high - low;
     let channel = |x: f32| {
         let at = if spread > 0. { (x - low) / spread } else { 0. };
@@ -947,6 +949,18 @@ mod tests {
             .filter(|op| matches!(op, Op::Quad(..)))
             .count();
         assert_eq!(quads, 4, "only the four real corners round");
+    }
+
+    #[test]
+    fn shadows_take_the_paper_colour() {
+        let hue = |c: Rgba| gpui::Hsla::from(c).h;
+        // Mint, peach, and every portrait paper.
+        for paper in [0xb9f0df, 0xffc6a5, 0xa6bde9, 0xc8b2e3, 0xe4cc7d, 0xdfa3b5] {
+            let paper = rgb(paper);
+            let shadow = retone(paper, SHADOW_SATURATION, SHADOW_VALUE);
+            assert!((hue(shadow) - hue(paper)).abs() < 0.01, "{paper:?}");
+            assert!((shadow.r.max(shadow.g).max(shadow.b) - SHADOW_VALUE).abs() < 1e-5);
+        }
     }
 
     #[test]
