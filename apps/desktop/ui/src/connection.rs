@@ -284,6 +284,30 @@ impl Daemon {
             .json()
             .await?)
     }
+    pub(crate) async fn package_member(
+        &self,
+        chat: Uuid,
+        file: &ArtifactRevision,
+        member: &str,
+    ) -> Result<String> {
+        let mut response = self
+            .request(&format!(
+                "artifacts/{}/revisions/{}/files/{member}?chat_id={chat}",
+                file.artifact_id, file.revision
+            ))?
+            .send()
+            .await?
+            .error_for_status()?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            ensure!(
+                bytes.len() + chunk.len() <= 4 * 1024 * 1024,
+                "Dashboard member too large"
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(String::from_utf8(bytes)?)
+    }
     pub async fn download_revision(
         &self,
         chat: Uuid,

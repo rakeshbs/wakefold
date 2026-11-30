@@ -8,6 +8,7 @@ license.workspace = true
 sandbox = ["tokio/io-util", "tokio/sync"]
 
 [dependencies]
+zip = { version = "9.8", default-features = false }
 async-trait = "0.1"
 cap-fs-ext = "4"
 cap-std = "4"

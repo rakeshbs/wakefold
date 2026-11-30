@@ -1,5 +1,5 @@
 <script>
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { BarChart, LineChart } from 'layerchart/svg';
   import { scalePoint } from 'd3-scale';
   import * as Card from '$lib/components/ui/card/index.js';
@@ -33,9 +33,23 @@
     current = next;
   }
 
-  async function choose(event) {
+  onMount(() => {
+    if (!current.live) {
+      fetch('./input.json').then(async response => {
+        if (!response.ok) return;
+        const blob = await response.blob();
+        if (!loading) await loadInput(new File([blob], 'input.json'));
+      }).catch(() => {}); // A standalone HTML export can still use the file picker.
+    }
+  });
+
+  function choose(event) {
     const file = event.currentTarget.files?.[0];
     if (!file) return;
+    return loadInput(file);
+  }
+
+  async function loadInput(file) {
     const attempt = ++loading;
     try {
       if (file.size > maxFileBytes) throw new Error('Choose a data file under 4 MiB.');

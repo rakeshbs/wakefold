@@ -11,6 +11,9 @@ pub(super) struct Artifacts {
 }
 
 fn document_extension(name: &str) -> Option<String> {
+    if name.ends_with(".wakefold.zip") {
+        return Some("html".into());
+    }
     let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
     matches!(
         ext.as_str(),
@@ -85,7 +88,15 @@ impl Servers {
                 };
                 runtime
                     .spawn(async move {
-                        client.download_revision(chat, &file, &path).await?;
+                        if open && file.filename.ends_with(".wakefold.zip") {
+                            tokio::fs::write(
+                                &path,
+                                package_document(&client, chat, &file).await?.page(),
+                            )
+                            .await?;
+                        } else {
+                            client.download_revision(chat, &file, &path).await?;
+                        }
                         Ok::<_, anyhow::Error>(Some((directory, path)))
                     })
                     .await?
@@ -358,32 +369,88 @@ impl Servers {
         }
         match preview {
             Some(Preview::Html(doc, mode)) => {
-                let next = match mode {
-                    HtmlMode::Page => HtmlMode::Source,
-                    HtmlMode::Source => HtmlMode::Page,
-                };
-                body = body.child(
-                    action(
-                        colors,
-                        "html-mode",
-                        if next == HtmlMode::Source {
-                            "View source"
+                let mut tabs = row().gap_1();
+                for (choice, title) in [
+                    (HtmlMode::Page, "Preview"),
+                    (
+                        HtmlMode::Source,
+                        if doc.input.is_some() {
+                            "dashboard.html"
                         } else {
-                            "Preview"
+                            "View source"
                         },
-                        false,
-                    )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.dock.set_html_mode(next);
-                        cx.notify();
-                    })),
-                );
-                match mode {
-                    HtmlMode::Page => body.flex_1().min_h_0().child(self.html.element(cx)),
-                    HtmlMode::Source => body.child(
-                        label(doc.source.clone(), text::UI, colors.text).font_family("monospace"),
                     ),
+                    (HtmlMode::Input, "input.json"),
+                ] {
+                    if choice == HtmlMode::Input && doc.input.is_none() {
+                        continue;
+                    }
+                    tabs = tabs.child(action(colors, title, title, *mode == choice).on_click(
+                        cx.listener(move |s, _, _, cx| {
+                            s.dock.set_html_mode(choice);
+                            cx.notify();
+                        }),
+                    ));
                 }
+                body = body.child(tabs);
+                if *mode == HtmlMode::Page {
+                    return body.flex_1().min_h_0().child(self.html.element(cx));
+                }
+                let content = if *mode == HtmlMode::Input {
+                    doc.input.as_deref().unwrap_or_default()
+                } else {
+                    &doc.source
+                };
+                if doc.input.is_some() {
+                    let doc = doc.clone();
+                    let member = *mode;
+                    body = body.child(action(colors, "save-member", "Save file", false).on_click(
+                        cx.listener(move |s, _, _, cx| {
+                            let name = if member == HtmlMode::Input {
+                                "input.json"
+                            } else {
+                                "dashboard.html"
+                            };
+                            let dialog = cx.prompt_for_new_path(
+                                &dirs::download_dir().unwrap_or_else(std::env::temp_dir),
+                                Some(name),
+                            );
+                            let doc = doc.clone();
+                            let runtime = s.runtime.handle().clone();
+                            let chat = s.chat;
+                            cx.spawn(async move |this, cx| {
+                                let result: Result<()> = async {
+                                    if let Some(path) = dialog.await?? {
+                                        runtime
+                                            .spawn(async move {
+                                                let data = if member == HtmlMode::Input {
+                                                    doc.input.as_deref().unwrap_or_default()
+                                                } else {
+                                                    &doc.source
+                                                };
+                                                tokio::fs::write(path, data).await
+                                            })
+                                            .await??;
+                                    }
+                                    Ok(())
+                                }
+                                .await;
+                                if let Err(e) = result {
+                                    let _ = this.update(cx, |s, cx| {
+                                        if s.chat == chat {
+                                            s.artifacts.transfer = Some((id, rev, e.to_string()));
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            })
+                            .detach();
+                        }),
+                    ));
+                }
+                body.child(
+                    label(content.to_owned(), text::UI, colors.text).font_family("monospace"),
+                )
             }
             Some(Preview::Pdf(reader)) => body.p_0().flex_1().min_h_0().child(reader.clone()),
             None => body.child(label("Loading preview…", text::BODY, colors.muted)),
@@ -420,6 +487,7 @@ impl Servers {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HtmlMode {
+    Input,
     Page,
     Source,
 }
@@ -431,8 +499,28 @@ pub(super) enum Preview {
     Image(std::sync::Arc<gpui::Image>, Option<&'static str>),
     Notice(String),
 }
+async fn package_document(
+    client: &Daemon,
+    chat: Uuid,
+    file: &ArtifactRevision,
+) -> Result<HtmlDocument> {
+    let (source, input) = tokio::try_join!(
+        client.package_member(chat, file, "dashboard.html"),
+        client.package_member(chat, file, "input.json")
+    )?;
+    Ok(HtmlDocument {
+        source,
+        input: Some(input),
+    })
+}
 async fn preview_revision(client: &Daemon, chat: Uuid, file: &ArtifactRevision) -> Result<Preview> {
     use gpui::ImageFormat;
+    if file.filename.ends_with(".wakefold.zip") {
+        return Ok(Preview::Html(
+            Arc::new(package_document(client, chat, file).await?),
+            HtmlMode::Page,
+        ));
+    }
     let ext = Path::new(&file.filename)
         .extension()
         .and_then(|s| s.to_str())

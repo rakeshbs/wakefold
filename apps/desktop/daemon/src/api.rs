@@ -103,6 +103,10 @@ pub(crate) fn router(
         )
         .route("/artifacts", get(list_artifacts))
         .route(
+            "/artifacts/{artifact_id}/revisions/{revision}/files/{name}",
+            get(package_member),
+        )
+        .route(
             "/artifacts/{artifact_id}/revisions/{revision}",
             get(download_artifact),
         )
@@ -213,6 +217,48 @@ async fn artifact_revisions(
                 .map_err(ApiError::internal)
         })
         .await
+}
+
+async fn package_member(
+    State(state): State<AppState>,
+    Path((id, revision, name)): Path<(i64, u64, String)>,
+    Query(chat): Query<ArtifactChat>,
+) -> Result<Response, ApiError> {
+    let mime = match name.as_str() {
+        crate::package::HTML => "text/html",
+        crate::package::INPUT => "application/json",
+        _ => return Err(ApiError(StatusCode::NOT_FOUND, "unknown package file")),
+    };
+    let (meta, file) = state
+        .database(move |store| {
+            store
+                .open_artifact(chat.chat_id, id, revision)
+                .map_err(ApiError::internal)?
+                .ok_or(ApiError(StatusCode::NOT_FOUND, "unknown revision"))
+        })
+        .await?;
+    if !meta.filename.ends_with(".wakefold.zip")
+        || meta.size_bytes > (crate::package::LIMIT as u64 * 2 + 65536)
+    {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid dashboard package",
+        ));
+    }
+    let disposition = format!("attachment; filename=\"{name}\"");
+    let bytes = tokio::task::spawn_blocking(move || crate::package::member(file, &name))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY, "invalid dashboard file"))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CONTENT_DISPOSITION, &disposition),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 async fn download_artifact(

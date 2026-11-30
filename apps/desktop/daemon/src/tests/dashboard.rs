@@ -101,14 +101,7 @@ impl Provider for DashboardProvider {
                     "publish_view",
                     "artifacts.publish",
                     json!({
-                        "title":"Library dashboard","path":tool.value["path"],
-                    }),
-                ),
-                "publish_view" => call(
-                    "publish_input",
-                    "artifacts.publish",
-                    json!({
-                        "title":"Library input","path":result("charts")["input_path"],
+                        "title":"Library dashboard","path":tool.value["path"],"input_path":tool.value["input_path"],
                     }),
                 ),
                 "read_input" => edit_line("edit_input", input_path, &tool.value, "25", "42").into(),
@@ -117,11 +110,11 @@ impl Provider for DashboardProvider {
                     "publish_input2",
                     "artifacts.publish",
                     json!({
-                        "title":"Library input","path":tool.value["input_path"],
-                        "artifact_id":result("publish_input")["artifact_id"]
+                        "title":"Library dashboard","path":tool.value["path"],"input_path":tool.value["input_path"],
+                        "artifact_id":result("publish_view")["artifact_id"]
                     }),
                 ),
-                "publish_input" | "publish_input2" => {
+                "publish_view" | "publish_input2" => {
                     ModelResponse::Final("Dashboard and input ready.".into())
                 }
                 id => panic!("unexpected dashboard tool result {id}"),
@@ -198,15 +191,17 @@ async fn dashboard_builds_and_revises_input_across_restart() -> Result<(), Daemo
         let versions = format!("http://{addr}/chats/{chat}/artifact-revisions");
         let published = json_at(&client, versions.clone()).await?;
         let files = published.as_array().unwrap();
-        assert_eq!(files.len(), 2);
-        let download = |filename: &'static str, rev| {
-            let id = files.iter().find(|file| file["filename"] == filename).unwrap()["artifact_id"].clone();
-            client.get(format!("http://{addr}/artifacts/{id}/revisions/{rev}?chat_id={chat}"))
-        };
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["filename"], "dashboard.wakefold.zip");
+        let id = files[0]["artifact_id"].as_i64().unwrap();
+        let download = |name: &str, rev| client.get(format!("http://{addr}/artifacts/{id}/revisions/{rev}/files/{name}?chat_id={chat}"));
         let html = download("dashboard.html", 1).send().await?.error_for_status()?.text().await?;
         assert!(html.contains("\"label\":\"Total visits\"") && !html.contains("\"visits\":25"));
-        let input: Value = download("input.json", 1).send().await?.error_for_status()?.json().await?;
+        let input = download("input.json", 1).send().await?.error_for_status()?.json::<Value>().await?;
         assert_eq!(input, json!({"schema_version":1,"rows":[{"branch":"Central","visits":25}]}));
+        assert_eq!(download("unknown.txt", 1).send().await?.status(), StatusCode::NOT_FOUND);
+        let other_chat = wakefold::ChatId::new_v4();
+        assert_eq!(client.get(format!("http://{addr}/artifacts/{id}/revisions/1/files/input.json?chat_id={other_chat}")).send().await?.status(), StatusCode::NOT_FOUND);
 
         let updated = submit(&client, addr, &json!({"chat_id":chat,"run_key":"refresh","prompt":REFRESH})).await;
         until_event(addr, updated["run_id"].as_i64().unwrap(), "run_finished").await;
@@ -215,7 +210,7 @@ async fn dashboard_builds_and_revises_input_across_restart() -> Result<(), Daemo
         assert_ne!(updated_draft["input_revision"], completed["input_revision"]);
         assert_eq!(updated_draft["input"]["rows"][0]["visits"], 42);
         let revisions = json_at(&client, versions).await?;
-        assert_eq!(revisions.as_array().unwrap().len(), 3);
+        assert_eq!(revisions.as_array().unwrap().len(), 2);
         assert_eq!(download("dashboard.html", 1).send().await?.error_for_status()?.text().await?, html);
         assert_eq!(download("input.json", 2).send().await?.error_for_status()?.json::<Value>().await?["rows"][0]["visits"], 42);
         assert_eq!(download("input.json", 1).send().await?.error_for_status()?.json::<Value>().await?, input);

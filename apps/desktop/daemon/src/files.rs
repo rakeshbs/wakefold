@@ -12,9 +12,7 @@ use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use wakefold::{
-    PublishArtifact, RunWorkspace, Tool, ToolContext, ToolError, ToolRecovery, ToolSpec,
-};
+use wakefold::{RunWorkspace, Tool, ToolContext, ToolError, ToolRecovery, ToolSpec};
 
 use crate::{DaemonError, config::RegisteredSkill};
 
@@ -72,7 +70,7 @@ pub(crate) fn skill() -> RegisteredSkill {
             "Read, create, patch and delete files in your agent workspace, and publish artifacts"
                 .into(),
         tools: vec![
-            Box::new(PublishArtifact),
+            Box::new(crate::package::Publish),
             Box::new(FileTool::Read),
             Box::new(FileTool::Write),
             Box::new(FileTool::Edit),
@@ -251,7 +249,7 @@ pub(crate) fn read(agent: &Dir, path: &str, limit: usize) -> Result<Vec<u8>, Dae
     read_limited(&dir, name, limit)
 }
 
-fn read_limited(dir: &Dir, name: &str, limit: usize) -> Result<Vec<u8>, DaemonError> {
+pub(crate) fn read_limited(dir: &Dir, name: &str, limit: usize) -> Result<Vec<u8>, DaemonError> {
     let mut bytes = Vec::new();
     regular_file(dir, name)?
         .take(limit as u64 + 1)
@@ -338,9 +336,7 @@ struct Mutation {
     result: Value,
 }
 
-fn mutate(agent: &Dir, relative: &Path, key: &str, change: Change) -> Result<Value, DaemonError> {
-    let path = change.path();
-    split_path(path)?;
+pub(crate) fn lock_workspace(agent: &Dir) -> Result<(Dir, std::fs::File), DaemonError> {
     ensure_dir(agent, OPERATIONS)?;
     let operations = agent.open_dir_nofollow(OPERATIONS)?;
     let lock = operations
@@ -353,6 +349,13 @@ fn mutate(agent: &Dir, relative: &Path, key: &str, change: Change) -> Result<Val
         )?
         .into_std();
     lock.lock()?;
+    Ok((operations, lock))
+}
+
+fn mutate(agent: &Dir, relative: &Path, key: &str, change: Change) -> Result<Value, DaemonError> {
+    let path = change.path();
+    split_path(path)?;
+    let (operations, _lock) = lock_workspace(agent)?;
     let done = format!("{key}.json");
     if operations.try_exists(&done)? {
         return Ok(serde_json::from_slice(&operations.read(&done)?)?);

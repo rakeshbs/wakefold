@@ -5,6 +5,7 @@ mod config;
 mod dashboard;
 mod files;
 mod mcp;
+mod package;
 mod pdf;
 mod remote;
 mod replay;

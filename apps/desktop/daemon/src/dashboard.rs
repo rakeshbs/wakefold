@@ -218,7 +218,7 @@ impl Tool for DashboardTool {
         ToolSpec::new(
             "render",
             format!(
-                "Render a dashboard from separate view and input JSON files created with artifacts.write_file and revised with artifacts.edit_file. Open a live draft with its title and fields before collecting data. Reuse dashboard_id and render again as panels and data arrive. Publish the returned path (dashboard.html) and input_path (input.json) separately with artifacts.publish. View JSON schema: {}. Input JSON schema: {}.",
+                "Render a dashboard from separate view and input JSON files created with artifacts.write_file and revised with artifacts.edit_file. Open a live draft with its title and fields before collecting data. Reuse dashboard_id and render again as panels and data arrive. Publish one dashboard with artifacts.publish using both returned path and input_path in the same call. View JSON schema: {}. Input JSON schema: {}.",
                 schema_for!(View).to_value(),
                 schema_for!(Input).to_value(),
             ),
