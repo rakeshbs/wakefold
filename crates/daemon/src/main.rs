@@ -2,6 +2,7 @@
 
 mod api;
 mod config;
+mod dashboard;
 mod mcp;
 mod pdf;
 mod remote;

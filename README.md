@@ -228,6 +228,23 @@ Agents can load the built-in `artifacts` skill. Set `artifacts.publish` to `requ
 
 Published copies survive restarts and workspace edits. The run's event stream records the revision it delivered.
 
+### Build an interactive dashboard
+
+In a new chat, ask for a dashboard with a separate input file. The `dashboard`
+skill saves the layout and expected fields using `dashboard.view`. Later view
+calls can add metrics, bar and line charts, or a category filter while keeping
+the same dashboard ID. `dashboard.input` saves a separate JSON snapshot with
+`schema_version: 1` and a `rows` array keyed by field name.
+
+Publish `dashboard.html` and `input.json` as two artifacts. Open the downloaded
+HTML in a browser, then choose the downloaded input file. The same view can
+load later input revisions offline. A data refresh publishes a revision of the
+input artifact, and a layout edit publishes a revision of the view artifact.
+
+The daemon embeds a prebuilt Svelte viewer with shadcn-svelte components and
+LayerChart. To change the viewer, run `npm ci` and `npm run build` in
+`crates/daemon/dashboard-viewer`, then rebuild the Rust binaries.
+
 ### Create and revise a PDF
 
 The daemon includes the on-demand `pdf` skill. Ask a new chat for a report with

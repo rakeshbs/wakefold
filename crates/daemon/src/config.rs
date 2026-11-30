@@ -230,6 +230,9 @@ impl Runtime {
         }
         skills.entry("pdf".into()).or_insert_with(crate::pdf::skill);
         skills
+            .entry("dashboard".into())
+            .or_insert_with(crate::dashboard::skill);
+        skills
             .entry("artifacts".into())
             .or_insert_with(|| RegisteredSkill {
                 description: "Publish finished files from the chat workspace".into(),

@@ -259,7 +259,7 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
     .expect("both turns finish across the restart");
 }
 
-async fn submit(client: &Client, address: SocketAddr, request: &Value) -> Value {
+pub(super) async fn submit(client: &Client, address: SocketAddr, request: &Value) -> Value {
     client
         .post(format!("http://{address}/runs"))
         .json(request)
@@ -286,7 +286,7 @@ async fn history(client: &Client, address: SocketAddr, chat: wakefold::ChatId) -
         .unwrap()
 }
 
-async fn until_event(address: SocketAddr, run: i64, kind: &str) -> Value {
+pub(super) async fn until_event(address: SocketAddr, run: i64, kind: &str) -> Value {
     let (mut socket, _) = connect_async(format!("ws://{address}/runs/{run}/events"))
         .await
         .unwrap();

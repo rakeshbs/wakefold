@@ -1,0 +1,26 @@
+@import "tailwindcss" source(none);
+@source "./";
+
+:root {
+  color-scheme: dark;
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: #1d202b;
+  color: #edf0fa;
+}
+
+@theme {
+  --color-background: #1d202b;
+  --color-foreground: #edf0fa;
+  --color-card: #252936;
+  --color-card-foreground: #edf0fa;
+  --color-muted: #33384a;
+  --color-muted-foreground: #b7bfd3;
+  --color-border: #3d4356;
+  --color-input: #4b5369;
+  --color-primary: #a6b8ff;
+  --color-primary-foreground: #202538;
+  --color-ring: #a6b8ff;
+  --color-destructive: #ffafbb;
+}
+
+option { color: var(--color-foreground); background: var(--color-card); }

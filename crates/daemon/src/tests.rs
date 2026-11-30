@@ -1,5 +1,6 @@
 mod artifacts;
 mod continuation;
+mod dashboard;
 mod dynamic;
 mod pdf;
 

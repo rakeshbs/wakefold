@@ -27,6 +27,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 #[derive(Clone)]
 struct AppState {
     store: Arc<Mutex<WorkspaceStore>>,
+    workspace_root: std::path::PathBuf,
     defaults: Arc<wakefold::AgentSettings>,
     stop: CancellationToken,
     management: Arc<crate::config::management::McpManagement>,
@@ -68,6 +69,7 @@ impl IntoResponse for ApiError {
 
 pub(crate) fn router(
     store: WorkspaceStore,
+    workspace_root: std::path::PathBuf,
     defaults: wakefold::AgentSettings,
     management: Arc<crate::config::management::McpManagement>,
     stop: CancellationToken,
@@ -88,6 +90,11 @@ pub(crate) fn router(
         .route("/chats/{chat_id}/runs", get(chat_runs))
         .route("/chats/{chat_id}", delete(delete_chat))
         .route("/chats/{chat_id}/history", get(chat_history))
+        .route("/chats/{chat_id}/dashboards", get(dashboard_drafts))
+        .route(
+            "/chats/{chat_id}/dashboards/{agent_id}/{dashboard_id}",
+            get(dashboard_draft),
+        )
         .route("/approvals", get(pending_approvals))
         .route("/approvals/{wait_id}", post(resolve_approval))
         .route(
@@ -102,10 +109,46 @@ pub(crate) fn router(
         .layer(middleware::from_fn_with_state(bearer, authorize))
         .with_state(AppState {
             store: Arc::new(Mutex::new(store)),
+            workspace_root,
             defaults: Arc::new(defaults),
             management,
             stop,
         })
+}
+
+async fn dashboard_drafts(
+    State(state): State<AppState>,
+    Path(chat): Path<ChatId>,
+) -> Result<Json<Vec<crate::dashboard::DraftSummary>>, ApiError> {
+    let workspace = state.workspace_root.clone();
+    state
+        .database(move |store| {
+            if store.chat_is_deleted(chat).map_err(ApiError::internal)? {
+                return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
+            }
+            crate::dashboard::list_drafts(&workspace, chat)
+                .map(Json)
+                .map_err(ApiError::internal)
+        })
+        .await
+}
+
+async fn dashboard_draft(
+    State(state): State<AppState>,
+    Path((chat, agent, draft)): Path<(ChatId, i64, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let workspace = state.workspace_root.clone();
+    state
+        .database(move |store| {
+            if store.chat_is_deleted(chat).map_err(ApiError::internal)? {
+                return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
+            }
+            crate::dashboard::load_draft(&workspace, chat, agent, &draft)
+                .map_err(ApiError::internal)?
+                .map(Json)
+                .ok_or(ApiError(StatusCode::NOT_FOUND, "unknown dashboard draft"))
+        })
+        .await
 }
 
 async fn mcp_inventory(State(state): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {

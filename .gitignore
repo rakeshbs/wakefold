@@ -1,2 +1,4 @@
 /target/
 /PLAN.md
+/crates/daemon/dashboard-viewer/node_modules/
+/crates/daemon/dashboard-viewer/dist/

@@ -25,6 +25,7 @@ pub(crate) async fn serve(
     let remote = runtime.remote.take();
     let app = api::router(
         store,
+        runtime.state_directory.join("workspaces"),
         runtime.defaults.clone(),
         runtime.management.clone(),
         stop.clone(),

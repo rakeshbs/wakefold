@@ -1,0 +1,22 @@
+{
+  "name": "wakefold-dashboard-viewer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build && node inline.mjs"
+  },
+  "dependencies": {
+    "clsx": "2.1.1",
+    "d3-scale": "4.0.2",
+    "layerchart": "2.14.0",
+    "svelte": "5.59.2",
+    "tailwind-merge": "3.6.0"
+  },
+  "devDependencies": {
+    "@lucide/svelte": "^1.84.0",
+    "@sveltejs/vite-plugin-svelte": "7.3.2",
+    "@tailwindcss/vite": "4.3.3",
+    "tailwindcss": "4.3.3",
+    "vite": "8.3.4"
+  }
+}
