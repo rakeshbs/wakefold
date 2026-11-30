@@ -52,6 +52,8 @@ impl HtmlSurface {
     ) {
         #[cfg(target_os = "macos")]
         {
+            use wry::WebViewBuilderExtDarwin;
+
             if self
                 .current
                 .as_ref()
@@ -92,15 +94,19 @@ impl HtmlSurface {
             self.current = document;
             if let Some(document) = &self.current {
                 let builder = wry::WebViewBuilder::new()
-                    .with_incognito(true)
                     .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
                 let builder = if let Some(app) = &document.app {
                     let origin = app.url().to_owned();
+                    let builder = match app.data_store() {
+                        Some(store) => builder.with_data_store_identifier(*store.as_bytes()),
+                        None => builder.with_incognito(true),
+                    };
                     builder
                         .with_url(app.url())
                         .with_navigation_handler(move |url| url.starts_with(&origin))
                 } else {
                     builder
+                        .with_incognito(true)
                         .with_html(document.page())
                         .with_navigation_handler(|url| {
                             matches!(url.as_str(), "about:blank" | "about:srcdoc")

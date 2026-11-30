@@ -273,6 +273,11 @@ agent-relative directory to `artifacts.preview` and use relative URLs for
 assets and links. Wakefold opens the app in the shared viewer and gives it
 its own local preview origin. Use hash-based routing for single-page apps.
 
+On macOS, the viewer keeps browser `localStorage` when you close a preview,
+rebuild it, or restart Wakefold. Each live draft has its own storage, and all
+published revisions of an artifact share storage with one another. App data
+is local to this Mac.
+
 Register a compiled app's output directory with `build_only: true` after
 its first successful build. Use `workspace.run_command` with that directory
 as `preview_directory` for subsequent builds. A failed build leaves the last
@@ -290,8 +295,7 @@ a shadcn-svelte task tracker starter. Rebuild the image to install the starter
 at `/usr/local/share/wakefold/web-app/starter`. On Linux with Bubblewrap,
 plain apps work with the existing tools. For the starter, provision its
 dependencies from the lockfile on the host before launching the guest.
-The preview runs browser code with local assets. Hosting backend processes
-or databases requires a separate runtime.
+The preview runs frontend code with local assets and browser storage.
 
 ### Build an interactive dashboard
 

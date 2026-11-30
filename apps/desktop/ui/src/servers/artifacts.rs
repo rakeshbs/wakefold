@@ -1,6 +1,6 @@
 //! Immutable publications in the selected chat.
 use super::html::HtmlDocument;
-use super::web_app::{self, AppFiles, WebApp};
+use super::web_app::{self, AppFiles, AppId, AppPreviews, AppTarget};
 use super::*;
 use crate::connection::ArtifactRevision;
 use std::{path::Path, sync::Arc};
@@ -326,9 +326,11 @@ impl Servers {
             self.load_pdf(client, chat, file, cx);
             return;
         }
+        let previews = self.app_previews.clone();
+        let server = url.clone();
         let task = self
             .runtime
-            .spawn(async move { preview_revision(&client, chat, &file).await });
+            .spawn(async move { preview_revision(&client, chat, &file, &previews, server).await });
         cx.spawn(async move |view, cx| {
             let preview = match task.await {
                 Ok(Ok(preview)) => preview,
@@ -567,14 +569,29 @@ async fn package_document(
         app: None,
     })
 }
-async fn preview_revision(client: &Daemon, chat: Uuid, file: &ArtifactRevision) -> Result<Preview> {
+async fn preview_revision(
+    client: &Daemon,
+    chat: Uuid,
+    file: &ArtifactRevision,
+    previews: &AppPreviews,
+    server: String,
+) -> Result<Preview> {
     use gpui::ImageFormat;
     if file.filename == web_app::FILENAME {
         let bundle = client.artifact_bundle(chat, file).await?;
         let files = tokio::task::spawn_blocking(move || AppFiles::read(bundle)).await??;
-        let app = Arc::new(WebApp::start(files).await?);
+        let app = previews
+            .open(
+                AppId {
+                    server,
+                    chat,
+                    target: AppTarget::Artifact(file.artifact_id),
+                },
+                files,
+            )
+            .await?;
         return Ok(Preview::Html(
-            Arc::new(HtmlDocument::web_app(app)),
+            Arc::new(HtmlDocument::web_app(Arc::new(app))),
             HtmlMode::Page,
         ));
     }

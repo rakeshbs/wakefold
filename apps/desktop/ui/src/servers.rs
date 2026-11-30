@@ -28,7 +28,10 @@ use dashboard::DashboardState;
 use dock::{Dock, Panel};
 use gpui::component::scroll::ScrollableElement;
 use gpui::{Context, Div, Entity, Focusable, Render, Task, Window, div, prelude::*, px, rgb};
-use std::{collections::VecDeque, path::PathBuf};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
 use tokio::{runtime::Runtime, sync::mpsc};
 use uuid::Uuid;
 
@@ -91,6 +94,7 @@ pub(crate) struct Servers {
     dock: Dock,
     dashboard: DashboardState,
     html: html::HtmlSurface,
+    app_previews: web_app::AppPreviews,
     viewport: Option<gpui::Size<gpui::Pixels>>,
     sidebar_expanded: Option<bool>,
     watch_version: u64,
@@ -133,6 +137,7 @@ impl Servers {
         let rig = Rig::load();
         let portrait = cx.new(|_| Nori::new(rig.clone(), PORTRAIT_SIZE, 1));
         let character = cx.new(|_| Nori::new(rig, WELCOME_SIZE, 0));
+        let app_previews = web_app::AppPreviews::new(path.as_deref().and_then(Path::parent));
         let mut view = Self {
             runtime,
             // Preserve a settings file that could not be read.
@@ -159,6 +164,7 @@ impl Servers {
             dock: Dock::default(),
             dashboard: DashboardState::default(),
             html: html::HtmlSurface::default(),
+            app_previews,
             viewport: None,
             sidebar_expanded: None,
             watch_version: 0,

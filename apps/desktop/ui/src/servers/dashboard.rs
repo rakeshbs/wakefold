@@ -1,7 +1,7 @@
 //! Show validated dashboard checkpoints alongside the conversation.
 
 use super::html::HtmlDocument;
-use super::web_app::{AppFiles, WebApp};
+use super::web_app::{AppFiles, AppId, AppTarget, WebApp};
 use crate::connection::DashboardDraft;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
@@ -145,6 +145,15 @@ impl Servers {
         let request = draft.clone();
         let key = (draft.agent_id, draft.dashboard_id.clone());
         let previous = self.dashboard.apps.get(&key).cloned();
+        let app_id = AppId {
+            server: self.active.url.clone(),
+            chat,
+            target: AppTarget::Draft {
+                agent: draft.agent_id,
+                id: draft.dashboard_id.clone(),
+            },
+        };
+        let previews = self.app_previews.clone();
         let fetch = self.runtime.spawn(async move {
             if !request.web_app {
                 return Ok(LoadedDraft::Page(
@@ -156,7 +165,7 @@ impl Servers {
             let (app, replacement) = if let Some(previous) = previous {
                 (previous, Some(files))
             } else {
-                (Arc::new(WebApp::start(files).await?), None)
+                (Arc::new(previews.open(app_id, files).await?), None)
             };
             Ok::<_, anyhow::Error>(LoadedDraft::App(app, replacement))
         });
