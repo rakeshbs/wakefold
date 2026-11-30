@@ -7,8 +7,8 @@ use async_openai::config::{OPENAI_API_BASE, OpenAIConfig};
 use async_openai::types::responses::{
     CreateResponse, EasyInputContent, EasyInputMessage, FunctionCallOutput,
     FunctionCallOutputItemParam, FunctionTool, FunctionToolCall, FunctionToolParam, IncludeEnum,
-    InputItem, InputParam, Item, NamespaceToolParam, NamespaceToolParamTool, OutputItem,
-    OutputMessageContent, Reasoning, Response, ResponseStreamEvent, Role, Tool,
+    InputItem, InputParam, Item, MessagePhase, NamespaceToolParam, NamespaceToolParamTool,
+    OutputItem, OutputMessageContent, Reasoning, Response, ResponseStreamEvent, Role, Tool,
 };
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -285,14 +285,23 @@ fn text_message(role: Role, text: &str) -> InputItem {
 fn completed_turn(response: Response) -> Result<ModelTurn, ProviderError> {
     let mut calls = Vec::new();
     let mut text = String::new();
+    let mut progress = Vec::new();
     for item in &response.output {
         match item {
             OutputItem::Message(message) => {
+                let mut content = String::new();
                 for part in &message.content {
                     match part {
-                        OutputMessageContent::OutputText(part) => text.push_str(&part.text),
+                        OutputMessageContent::OutputText(part) => content.push_str(&part.text),
                         OutputMessageContent::Refusal(part) => text.push_str(&part.refusal),
                     }
+                }
+                if message.phase == Some(MessagePhase::Commentary) {
+                    if !content.trim().is_empty() {
+                        progress.push(content);
+                    }
+                } else {
+                    text.push_str(&content);
                 }
             }
             OutputItem::FunctionCall(call) => {
@@ -319,11 +328,17 @@ fn completed_turn(response: Response) -> Result<ModelTurn, ProviderError> {
             }
         }
     }
+    let progress = (!progress.is_empty()).then(|| progress.join("\n\n"));
     let result = if calls.is_empty() {
-        ModelResponse::Final(text)
+        match &progress {
+            Some(update) if text.trim().is_empty() => ModelResponse::Progress(update.clone()),
+            _ => ModelResponse::Final(text),
+        }
     } else {
         ModelResponse::ToolCalls {
-            text: (!text.is_empty()).then_some(text),
+            text: (!text.is_empty())
+                .then_some(text)
+                .or_else(|| progress.clone()),
             calls,
         }
     };
@@ -334,6 +349,7 @@ fn completed_turn(response: Response) -> Result<ModelTurn, ProviderError> {
         )
     });
     let mut turn = ModelTurn::new(result, usage);
+    turn.progress = progress;
     turn.replay_data = Some(serde_json::to_value(response.output).map_err(|source| {
         ProviderError::with_source("could not preserve Responses replay data", source)
     })?);

@@ -224,6 +224,21 @@ impl Nori {
     }
 }
 
+/// A child portrait uses the origami rig with its own paper and ink.
+pub(crate) fn child_portrait(
+    color: usize,
+    intent: Intent,
+    width: f32,
+    height: f32,
+) -> impl IntoElement {
+    picture(
+        Rig::for_child(color),
+        Snapshot::of(&Motion::new(intent, 0)),
+        (width, height),
+        None,
+    )
+}
+
 /// Small slots frame the sheet snugly, so the face stays readable.
 fn framing_for(height: f32) -> Framing {
     if height < 60. {

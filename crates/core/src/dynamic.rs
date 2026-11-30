@@ -158,14 +158,39 @@ impl WorkspaceStore {
                     json_extract(last.event_json, '$.kind'), r.run_id, s.spawned_by_run_id,
                     CASE WHEN r.reply_deleted=0 AND r.status IN ('completed','failed')
                          THEN json_extract(last.event_json, '$.data') END,
-                    r.prompt_deleted, r.reply_deleted
+                    r.prompt_deleted, r.reply_deleted,
+                    (SELECT json_group_array(json_object(
+                        'sequence', sequence,
+                        'text', COALESCE(json_extract(event_json, '$.data.progress'),
+                                          json_extract(event_json, '$.data.response.Progress'),
+                                          json_extract(event_json, '$.data.response.ToolCalls.text')),
+                        'tool', CASE WHEN json_extract(event_json, '$.kind')='tool_call_started' THEN
+                            CASE json_extract(event_json, '$.data.call.name') WHEN 'call_tool' THEN
+                                COALESCE(json_extract(event_json, '$.data.call.arguments.tool_name'),
+                                         json_extract(event_json, '$.data.call.arguments.name'), 'call_tool')
+                            ELSE json_extract(event_json, '$.data.call.name') END END,
+                        'child_run', CASE WHEN json_extract(event_json, '$.kind')='tool_call_completed'
+                                          AND json_type(event_json, '$.data.value.run_id')='integer'
+                                          THEN json_extract(event_json, '$.data.value.run_id') END
+                     ) ORDER BY sequence) FROM run_events WHERE run_id=r.run_id AND (
+                        json_extract(event_json, '$.kind')='tool_call_started'
+                        OR (json_extract(event_json, '$.kind')='tool_call_completed'
+                            AND json_type(event_json, '$.data.value.run_id')='integer')
+                        OR (json_extract(event_json, '$.kind')='model_call_completed' AND
+                            COALESCE(json_extract(event_json, '$.data.progress'),
+                                     json_extract(event_json, '$.data.response.Progress'),
+                                     json_extract(event_json, '$.data.response.ToolCalls.text')) <> '')
+                     )), last.sequence
              FROM agent_runs r JOIN agent_sessions s USING(agent_id)
              JOIN run_events last ON last.run_id=r.run_id AND last.sequence=(
                  SELECT MAX(sequence) FROM run_events WHERE run_id=r.run_id)
              WHERE r.chat_id=?1 AND r.status<>'reserved' ORDER BY r.run_id",
         )?;
-        let rows = query.query_map([chat], |row| {
-            Ok(json!({
+        let mut rows = query.query([chat])?;
+        let mut runs = Vec::new();
+        while let Some(row) = rows.next()? {
+            let activity: JsonValue = serde_json::from_str(&row.get::<_, String>(11)?)?;
+            runs.push(json!({
                 "agent_id": row.get::<_, i64>(0)?,
                 "run_id": row.get::<_, i64>(6)?,
                 "parent_agent_id": row.get::<_, Option<i64>>(1)?,
@@ -177,9 +202,11 @@ impl WorkspaceStore {
                 "outcome": row.get::<_, Option<String>>(8)?,
                 "prompt_deleted": row.get::<_, bool>(9)?,
                 "reply_deleted": row.get::<_, bool>(10)?,
-            }))
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+                "activity": activity,
+                "latest_sequence": row.get::<_, u64>(12)?,
+            }));
+        }
+        Ok(runs)
     }
 }
 
@@ -207,6 +234,7 @@ fn admit(
         return Ok(());
     }
     let mut instructions = settings.instructions.clone();
+    instructions.push_str("\nBefore using tools, give a short public progress update about what you are doing. Use commentary for progress and keep private reasoning private.");
     instructions.push_str("\nAvailable skills:");
     for (name, description) in &settings.catalog {
         if parent.is_none() || name != "agents" {

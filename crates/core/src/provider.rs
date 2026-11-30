@@ -33,6 +33,8 @@ pub enum Message {
 pub enum ModelResponse {
     /// The final answer to the user.
     Final(String),
+    /// Public commentary that keeps the run going without invoking a tool.
+    Progress(String),
     /// An assistant message with an ordered list of tool calls and optional text.
     /// Wakefold treats nonempty text with zero calls as a final answer.
     ToolCalls {
@@ -56,6 +58,7 @@ impl From<ToolCall> for ModelResponse {
 #[derive(serde::Deserialize)]
 enum StoredModelResponse {
     Final(String),
+    Progress(String),
     ToolCalls {
         text: Option<String>,
         calls: Vec<ToolCall>,
@@ -67,6 +70,7 @@ impl From<StoredModelResponse> for ModelResponse {
     fn from(stored: StoredModelResponse) -> Self {
         match stored {
             StoredModelResponse::Final(answer) => Self::Final(answer),
+            StoredModelResponse::Progress(update) => Self::Progress(update),
             StoredModelResponse::ToolCalls { text, calls } => {
                 Self::ToolCalls { text, calls }.normalize_text_only()
             }
@@ -89,7 +93,7 @@ impl ModelResponse {
     /// Text emitted by the model during this turn, if any.
     pub fn text(&self) -> Option<&str> {
         match self {
-            Self::Final(answer) => Some(answer),
+            Self::Final(text) | Self::Progress(text) => Some(text),
             Self::ToolCalls { text, .. } => text.as_deref(),
         }
     }
@@ -103,7 +107,7 @@ impl ModelResponse {
     /// Tool calls requested by the model during this turn.
     pub fn tool_calls(&self) -> &[ToolCall] {
         match self {
-            Self::Final(_) => &[],
+            Self::Final(_) | Self::Progress(_) => &[],
             Self::ToolCalls { calls, .. } => calls,
         }
     }
@@ -149,6 +153,9 @@ pub struct ModelTurn {
     pub response: ModelResponse,
     /// Usage when reported by the provider.
     pub usage: Option<TokenUsage>,
+    /// User-facing commentary published alongside the completed turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<String>,
     /// Provider-specific data to replay alongside this assistant turn.
     #[serde(rename = "context")]
     pub replay_data: Option<JsonValue>,
@@ -160,6 +167,7 @@ impl ModelTurn {
         Self {
             response,
             usage,
+            progress: None,
             replay_data: None,
         }
     }

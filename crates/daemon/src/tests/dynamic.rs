@@ -12,10 +12,19 @@ impl Provider for DynamicProvider {
         request: ModelRequest<'_>,
         _: &mut (dyn for<'a> FnMut(&'a str) + Send),
     ) -> Result<ModelTurn, ProviderError> {
-        Ok(ModelTurn::new(
+        let mut turn = ModelTurn::new(
             self.complete_response(request).await?,
             Some(TokenUsage::new(3, 2)),
-        ))
+        );
+        if turn
+            .response
+            .tool_calls()
+            .iter()
+            .any(|call| call.id.as_str() == "first")
+        {
+            turn.progress = Some("I’ll ask another agent to check the sources.".into());
+        }
+        Ok(turn)
     }
 
     async fn complete_response(
@@ -190,6 +199,17 @@ async fn parent_and_children_resume_after_restart() {
         .as_i64()
         .unwrap();
     let tree = wait_for_tree(&client, address, chat, "wait_started").await;
+    let activity = tree[0]["activity"].as_array().unwrap();
+    let progress = activity
+        .iter()
+        .position(|entry| entry["text"] == "I’ll ask another agent to check the sources.")
+        .unwrap();
+    let spawned = activity
+        .iter()
+        .position(|entry| entry["child_run"] == tree[1]["run_id"])
+        .unwrap();
+    assert_eq!(activity[progress + 1]["tool"], "agents.spawn");
+    assert!(progress < spawned);
     assert_eq!(
         client
             .delete(format!("http://{address}/chats/{chat}"))

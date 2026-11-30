@@ -1,5 +1,5 @@
 //! Chat commands and presentation for the selected daemon.
-use super::*;
+use super::{activity, *};
 use gpui::{PromptButton, PromptLevel};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,7 +17,8 @@ pub(super) struct Conversation {
     drafts: BTreeMap<(String, Uuid), Draft>,
     decisions: BTreeSet<(String, String)>,
     deletions: BTreeSet<(String, Uuid)>,
-    activity_expanded: BTreeMap<i64, bool>,
+    activity_expanded: BTreeMap<(i64, bool), bool>,
+    tool_history: BTreeSet<i64>,
     show_events: bool,
     tool_detail: Option<(i64, u64)>,
     loaded: bool,
@@ -42,6 +43,7 @@ impl Conversation {
 
     pub(super) fn reset_view(&mut self) {
         self.activity_expanded.clear();
+        self.tool_history.clear();
         self.show_events = false;
         self.tool_detail = None;
         self.loaded = false;
@@ -609,18 +611,14 @@ impl Servers {
         #[cfg(test)]
         TURNS_RENDERED.with(|count| count.set(count.get() + 1));
         let id = root.run_id;
-        let count = children.len();
-        // Without child agents the events are the only detail, so the Activity
-        // row opens them directly instead of nesting a second disclosure.
-        let expanded = if count == 0 {
-            self.events_open(id)
-        } else {
-            self.conversation
-                .activity_expanded
-                .get(&id)
-                .copied()
-                .unwrap_or(true)
-        };
+        let key = (id, root.finished());
+        let expanded = self
+            .conversation
+            .activity_expanded
+            .get(&key)
+            .copied()
+            .unwrap_or(!root.finished());
+        let summary = label(activity::summary(root), text::SMALL, colors.muted);
         let mut body = column()
             .gap_2()
             .flex_1()
@@ -637,79 +635,43 @@ impl Servers {
                         colors.muted,
                     ))
                     .child(heading(colors, "Activity", text::SMALL))
-                    .child({
-                        let summary = label(
-                            match count {
-                                0 => root.status.clone(),
-                                1 => "1 child agent".into(),
-                                n => format!("{n} child agents"),
-                            },
-                            text::SMALL,
-                            colors.muted,
-                        );
-                        if root.finished() {
-                            summary.into_any_element()
-                        } else {
-                            crate::motion::pulse(summary, format!("activity-pulse-{id}"))
-                                .into_any_element()
-                        }
+                    .child(if root.finished() {
+                        summary.into_any_element()
+                    } else {
+                        crate::motion::pulse(summary, format!("activity-pulse-{id}"))
+                            .into_any_element()
                     })
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        if count == 0 {
-                            s.toggle_events(id, cx);
-                        } else {
-                            s.conversation.activity_expanded.insert(id, !expanded);
-                            if !expanded {
-                                s.conversation.open(format!("activity-{id}"));
-                            }
-                            cx.notify()
+                        s.conversation.activity_expanded.insert(key, !expanded);
+                        if !expanded {
+                            s.conversation.open(format!("activity-{id}"));
                         }
+                        s.conversation
+                            .transcript
+                            .invalidate_hidden_turn(&s.runs, id);
+                        cx.notify();
                     })),
             );
-        if expanded && count == 0 {
-            body = body.child(self.disclosed_events(id, cx));
-        } else if expanded {
-            let mut cards = row().flex_wrap().gap_2();
-            for r in children {
-                let child_id = r.run_id;
-                cards =
-                    cards.child(crate::motion::glowing(
-                        hit(format!("child-{child_id}"))
-                            .gap_2()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(colors.border))
-                            .child(tile(Icon::Branch, colors.tint, colors.accent))
-                            .child(
-                                column()
-                                    .child(heading(
-                                        colors,
-                                        format!("Agent {}", r.agent_id),
-                                        text::SMALL,
-                                    ))
-                                    .child(label(r.status.clone(), text::CAPTION, colors.muted)),
-                            )
-                            .child(Icon::Right.draw(12., colors.muted))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.open_panel(Panel::Child(child_id), cx)
-                            })),
-                        format!("child-{child_id}"),
-                        2.,
-                        Glow::new(
-                            if self.dock.active == Some(Panel::Child(child_id)) {
-                                colors.tint
-                            } else {
-                                colors.surface
-                            },
-                            colors.tint,
-                        ),
-                    ));
+        if expanded {
+            let mut timeline = column()
+                .gap_2()
+                .pl_3()
+                .border_l_1()
+                .border_color(rgb(colors.border));
+            for entry in activity::timeline(root, children) {
+                timeline = match entry {
+                    activity::Entry::Progress(sequence, text) => timeline.child(
+                        label(text.to_owned(), text::UI, colors.muted)
+                            .debug_selector(move || format!("activity-progress-{id}-{sequence}")),
+                    ),
+                    activity::Entry::Children(agents) => {
+                        timeline.child(self.child_cards(agents, cx))
+                    }
+                };
             }
             let key = format!("activity-{id}");
             body = body.child(crate::motion::slide_open(
-                column().gap_2().child(cards).child(self.event_list(id, cx)),
+                timeline.child(self.event_list(id, cx)),
                 format!("{key}-slide"),
                 self.conversation.just_opened(&key),
             ));
@@ -723,15 +685,6 @@ impl Servers {
                 format!("reply-pop-{id}"),
                 self.conversation.arriving(format!("reply-{id}")),
                 12.,
-            ));
-        } else if !root.finished() {
-            body = body.child(crate::motion::pulse(
-                label(
-                    format!("{} · {}", root.status, root.latest_event.replace('_', " ")),
-                    text::SMALL,
-                    colors.muted,
-                ),
-                format!("status-pulse-{id}"),
             ));
         }
         for a in &self.approvals {
@@ -843,9 +796,12 @@ impl Servers {
             .child(
                 row()
                     .gap_3()
-                    .child(tile(Icon::Branch, colors.tint, colors.accent))
-                    .child(heading(colors, format!("Agent {}", child.agent_id), 16.))
-                    .child(label(child.status.clone(), text::SMALL, colors.muted)),
+                    .child(self.child_avatar(child, 52., 48.))
+                    .child(
+                        column()
+                            .child(heading(colors, self.child_name(child), 16.))
+                            .child(label(activity::summary(child), text::SMALL, colors.muted)),
+                    ),
             )
             .child(
                 column()
@@ -859,60 +815,99 @@ impl Servers {
                         format!("assignment-{}", child.run_id),
                         &child.task,
                     )),
-            )
-            .child(self.event_list(child.run_id, cx));
-        if let Some(events) = self.dock.child_events(child.run_id) {
-            for e in events {
-                let data = &e.event.data;
-                if e.event.kind == "model_call_completed"
-                    && let Some(text) = data
-                        .pointer("/response/ToolCalls/text")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                {
-                    panel = panel.child(crate::markdown::markdown(
-                        colors,
-                        format!("child-message-{}-{}", e.run_id, e.sequence),
-                        text,
-                    ));
-                }
-                let (label_text, details) = match e.event.kind.as_str() {
-                    "tool_call_started" => {
-                        let name = data
-                            .pointer("/call/name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("Tool");
-                        (format!("Called {name}"), data.pointer("/call/arguments"))
-                    }
-                    "tool_call_completed" => ("Tool result".into(), data.get("value")),
-                    _ => continue,
-                };
-                let key = (e.run_id, e.sequence);
-                let expanded = self.conversation.tool_detail == Some(key);
-                let mut tool = column().gap_1().child(
-                    hit(format!("child-tool-{}-{}", e.run_id, e.sequence))
+            );
+        let id = child.run_id;
+        if let Some(events) = self.dock.child_events(id) {
+            let calls: Vec<_> = events
+                .iter()
+                .filter(|e| e.event.kind == "tool_call_started")
+                .collect();
+            if !calls.is_empty() {
+                let open = self.conversation.tool_history.contains(&id);
+                panel = panel.child(
+                    hit(format!("child-tools-{id}"))
                         .gap_2()
-                        .child(
-                            if expanded { Icon::Down } else { Icon::Right }.draw(12., colors.muted),
-                        )
-                        .child(label(label_text, text::SMALL, colors.muted))
+                        .py_1()
+                        .child(if open { Icon::Down } else { Icon::Right }.draw(12., colors.muted))
+                        .child(heading(colors, "Tool details", text::SMALL))
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            s.conversation.tool_detail = (!expanded).then_some(key);
+                            if open {
+                                s.conversation.tool_history.remove(&id);
+                            } else {
+                                s.conversation.tool_history.insert(id);
+                            }
                             cx.notify();
                         })),
                 );
-                if expanded && let Some(details) = details {
-                    let value = serde_json::to_string_pretty(details).unwrap_or_default();
-                    tool = tool.child(
-                        label(value, text::SMALL, colors.text)
-                            .font_family("monospace")
-                            .p_2()
-                            .bg(rgb(colors.sidebar)),
-                    );
+                if open {
+                    let results: BTreeMap<_, _> = events
+                        .iter()
+                        .filter(|e| e.event.kind == "tool_call_completed")
+                        .filter_map(|e| {
+                            Some((
+                                e.event.data["call_id"].as_str()?,
+                                e.event.data.get("value")?,
+                            ))
+                        })
+                        .collect();
+                    for call in calls {
+                        let data = &call.event.data;
+                        let key = (id, call.sequence);
+                        let expanded = self.conversation.tool_detail == Some(key);
+                        let mut tool = column().pl_4().gap_1().child(
+                            hit(format!("child-tool-{id}-{}", call.sequence))
+                                .gap_2()
+                                .child(
+                                    if expanded { Icon::Down } else { Icon::Right }
+                                        .draw(12., colors.muted),
+                                )
+                                .child(label(
+                                    activity::tool_label(
+                                        crate::connection::tool_name(data).unwrap_or("tool"),
+                                    ),
+                                    text::SMALL,
+                                    colors.text,
+                                ))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.conversation.tool_detail = (!expanded).then_some(key);
+                                    cx.notify();
+                                })),
+                        );
+                        if expanded {
+                            let result = data
+                                .pointer("/call/id")
+                                .and_then(|id| id.as_str())
+                                .and_then(|id| results.get(id).copied());
+                            for (name, value) in [
+                                ("Input", data.pointer("/call/arguments")),
+                                ("Result", result),
+                            ] {
+                                if let Some(value) = value {
+                                    let value =
+                                        serde_json::to_string_pretty(value).unwrap_or_default();
+                                    tool = tool.child(heading(colors, name, text::SMALL)).child(
+                                        label(value, text::SMALL, colors.text)
+                                            .font_family("monospace")
+                                            .p_2()
+                                            .bg(rgb(colors.sidebar)),
+                                    );
+                                }
+                            }
+                        }
+                        panel = panel.child(tool);
+                    }
                 }
-                panel = panel.child(tool);
             }
         }
+        for update in child
+            .activity
+            .iter()
+            .filter_map(|item| item.text.as_deref())
+            .filter(|text| !text.trim().is_empty())
+        {
+            panel = panel.child(label(update.to_owned(), text::UI, colors.muted));
+        }
+        panel = panel.child(self.event_list(id, cx));
         if let Some(outcome) = &child.outcome {
             panel = panel
                 .child(heading(
@@ -1153,6 +1148,8 @@ mod tests {
             spawned_by_run_id: None,
             run_key: run_id.to_string(),
             latest_event: "run_finished".into(),
+            latest_sequence: 0,
+            activity: vec![],
             task: format!("Summarize report {run_id}"),
             outcome: Some(
                 "## Findings\n\n- **Storage** stays local.\n- Uploads resume after reconnecting."
@@ -1496,32 +1493,115 @@ mod tests {
     }
 
     #[gpui::test]
-    fn activity_opens_events_directly_without_child_agents(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
+    fn activity_collapses_after_completion_and_reopens_to_the_saved_agents(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::connection::Activity;
+        cx.update(|app| app.set_reduce_motion(true));
+        let directory = tempfile::tempdir().unwrap();
+        let mut root = run(1);
+        root.activity = vec![
+            Activity {
+                sequence: 2,
+                text: Some("I’ll verify the totals.".into()),
+                tool: None,
+                child_run: None,
+            },
+            Activity {
+                sequence: 3,
+                text: None,
+                tool: Some("agents.spawn".into()),
+                child_run: None,
+            },
+            Activity {
+                sequence: 4,
+                text: None,
+                tool: None,
+                child_run: Some(2),
+            },
+        ];
+        let mut child = run(2);
+        child.agent_id = 2;
+        child.parent_agent_id = Some(1);
+        child.spawned_by_run_id = Some(1);
         let (view, cx) = cx.add_window_view(|_, cx| {
-            let path = dir.path().join("settings.json");
-            let mut server = Servers::with_settings(Runtime::new().unwrap(), Some(path), cx);
+            let mut server = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
             server.load = None;
             server.chat = Some(Uuid::new_v4());
-            server.apply(snapshot(vec![run(1)]), cx);
+            let mut active = root.clone();
+            active.status = "runnable".into();
+            active.outcome = None;
+            server.apply(snapshot(vec![active, child.clone()]), cx);
             server
         });
         cx.simulate_resize(size(px(1180.), px(745.)));
         cx.run_until_parked();
-        assert!(cx.debug_bounds("events-1").is_none());
-        let activity = cx.debug_bounds("activity-1").unwrap();
-        cx.simulate_click(activity.center(), Default::default());
-        cx.run_until_parked();
+        assert!(cx.debug_bounds("activity-progress-1-2").is_some());
+        assert!(cx.debug_bounds("child-2").is_some());
+
         cx.update(|_, app| {
-            let s = view.read(app);
-            assert!(s.events_open(1));
-            // Clicking open slides the events in; closing does not.
-            assert!(s.conversation.just_opened("events-1"));
+            view.update(app, |s, cx| {
+                s.apply(snapshot(vec![root, child]), cx);
+                cx.notify();
+            })
         });
-        assert!(cx.debug_bounds("events-1").is_none());
-        cx.simulate_click(activity.center(), Default::default());
         cx.run_until_parked();
-        cx.update(|_, app| assert!(!view.read(app).events_open(1)));
+        assert!(cx.debug_bounds("activity-progress-1-2").is_none());
+        assert!(cx.debug_bounds("child-2").is_none());
+        let disclosure = cx.debug_bounds("activity-1").unwrap();
+        cx.simulate_click(disclosure.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("activity-progress-1-2").is_some());
+        let card = cx.debug_bounds("child-2").unwrap();
+        cx.simulate_click(card.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("child-panel").is_some());
+        cx.update(|_, app| {
+            let server = view.read(app);
+            assert_eq!(server.dock.active, Some(Panel::Child(2)));
+            assert_eq!(server.child_name(&server.runs[1]), "Lumen");
+        });
+    }
+
+    #[test]
+    fn nearby_launches_anchor_at_the_first_child_and_new_work_starts_a_new_group() {
+        let mut root = run(1);
+        root.activity = serde_json::from_value(serde_json::json!([
+            {"sequence": 1, "tool": "agents.spawn"},
+            {"sequence": 2, "child_run": 2},
+            {"sequence": 3, "text": "I’ll check a second source."},
+            {"sequence": 4, "tool": "agents.spawn"},
+            {"sequence": 5, "child_run": 3},
+            {"sequence": 6, "tool": "mailbox.receive"},
+            {"sequence": 7, "text": "I’ll verify the combined result."},
+            {"sequence": 8, "tool": "agents.spawn"},
+            {"sequence": 9, "child_run": 4}
+        ]))
+        .unwrap();
+        let children = [run(2), run(3), run(4)];
+        let refs: Vec<_> = children.iter().collect();
+        let entries = activity::timeline(&root, &refs);
+        let [
+            activity::Entry::Children(first),
+            activity::Entry::Progress(3, _),
+            activity::Entry::Progress(7, _),
+            activity::Entry::Children(second),
+        ] = entries.as_slice()
+        else {
+            panic!("expected two groups with the progress updates in sequence");
+        };
+        assert_eq!(
+            first.iter().map(|child| child.run_id).collect::<Vec<_>>(),
+            [2, 3]
+        );
+        assert_eq!(
+            second.iter().map(|child| child.run_id).collect::<Vec<_>>(),
+            [4]
+        );
     }
 
     #[gpui::test]

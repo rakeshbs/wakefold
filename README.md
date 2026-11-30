@@ -67,9 +67,11 @@ when launching the client.
 
 Choose **New chat** and press Return to send. Shift + Return inserts a line break,
 and pasting keeps newlines and indentation. Open an existing chat in the sidebar. Each
-follow-up goes to the same root agent. Expand **Activity** under a reply to
-see its child agents. Select a child to read its assignment and final result
-in a tab beside the conversation. Choose **Artifacts** for the chat’s published
+follow-up goes to the same root agent. **Activity** shows progress and groups of
+delegated work while a run is active. It collapses when the run finishes and
+can be reopened from history. Each subagent has a name and a colored paper
+portrait. Select its card to read the assignment, progress, tool details, and
+result in a tab beside the conversation. Choose **Artifacts** for the chat’s published
 revisions, or click a file under a reply to preview that revision in another tab.
 Drag the divider to resize the panel. Each tab keeps its scroll position,
 and the message box stays available. The chat follows new replies while you
@@ -188,6 +190,8 @@ roots can load the spawning skill. Agents can load `mailbox` and use:
 chats. Pass the last `root_agent_id` as `before` to read the next page.
 
 `GET /chats/{chat_id}/runs` lists the root's requests and child runs.
+Each run includes a display activity timeline with public progress, tool names,
+and IDs of newly launched child runs.
 `GET /chats/{chat_id}/history?after=<sequence>` reads the root's journal across
 requests. `GET /runs/{run_id}/events` streams events for one request over
 WebSocket. History and run events use the agent's journal sequence numbers.

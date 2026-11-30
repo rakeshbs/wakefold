@@ -71,6 +71,21 @@ impl Rig {
         })
     }
 
+    pub(super) fn for_child(color: usize) -> std::rc::Rc<Self> {
+        // Cornflower, lilac, honey, and rose. Dark and light paper use the same ink.
+        const PAPER: [((u32, u32), u32); 4] = [
+            ((0xa6bde9, 0xadc8ff), 0x253861),
+            ((0xc8b2e3, 0xd6bdf6), 0x442d61),
+            ((0xe4cc7d, 0xf0d98f), 0x53401b),
+            ((0xdfa3b5, 0xf1b3c5), 0x632d42),
+        ];
+        let (front, ink) = PAPER[color % PAPER.len()];
+        std::rc::Rc::new(Self {
+            front,
+            ink: (ink, ink),
+        })
+    }
+
     /// The scale and the point the sheet's centre maps to in `bounds`. A
     /// stage leaves room above for jumps and below for the floor shadow; a
     /// portrait frames the sheet snugly.

@@ -1,4 +1,5 @@
 //! Server selection, saved chats and the currently watched run.
+mod activity;
 mod artifacts;
 mod conversation;
 mod dock;
@@ -368,8 +369,22 @@ impl Servers {
                 }
                 self.conversation.follow_if_near_bottom();
                 if let Some(run) = self.runs.iter_mut().find(|r| r.run_id == e.run_id) {
-                    if !run.finished() {
+                    if run
+                        .activity
+                        .last()
+                        .is_none_or(|entry| entry.sequence < e.sequence)
+                        && let Some(entry) = crate::connection::Activity::from_event(&e)
+                    {
+                        run.activity.push(entry);
+                    }
+                    if !run.finished() && e.sequence >= run.latest_sequence {
+                        run.latest_sequence = e.sequence;
                         run.latest_event.clone_from(&e.event.kind);
+                        match e.event.kind.as_str() {
+                            "wait_started" => run.status = "waiting".into(),
+                            "woken" => run.status = "runnable".into(),
+                            _ => {}
+                        }
                         if matches!(e.event.kind.as_str(), "run_finished" | "run_failed") {
                             run.status = if e.event.kind == "run_finished" {
                                 "completed"

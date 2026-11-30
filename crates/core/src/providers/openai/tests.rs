@@ -198,6 +198,20 @@ fn output_message(text: &str) -> JsonValue {
     })
 }
 
+#[test]
+fn public_commentary_is_saved_apart_from_the_final_answer() {
+    let mut commentary = output_message("I’ll compare the totals.");
+    commentary["id"] = json!("msg_update");
+    commentary["phase"] = json!("commentary");
+    let event = terminal_event(
+        "completed",
+        vec![commentary, output_message("Revenue rose.")],
+    );
+    let turn = completed_turn(serde_json::from_value(event["response"].clone()).unwrap()).unwrap();
+    assert_eq!(turn.progress.as_deref(), Some("I’ll compare the totals."));
+    assert_eq!(turn.response, ModelResponse::Final("Revenue rose.".into()));
+}
+
 #[derive(Default)]
 struct LookupPrice(Mutex<Vec<String>>);
 

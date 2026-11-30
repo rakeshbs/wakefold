@@ -761,6 +761,9 @@ fn next_action(messages: &[Message], remaining_turns: usize) -> Option<Action<'_
     let turn = messages[..messages.len() - completed_calls].last()?;
 
     match turn {
+        Message::Assistant(crate::ModelResponse::Progress(_)) => {
+            (remaining_turns > 0).then_some(Action::CallModel)
+        }
         Message::Assistant(response) if response.tool_calls().is_empty() => {
             Some(Action::Finish(response.text().unwrap_or_default()))
         }

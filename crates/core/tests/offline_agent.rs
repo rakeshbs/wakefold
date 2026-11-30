@@ -13,6 +13,42 @@ use wakefold::{
 
 const CHAT: wakefold::ChatId = wakefold::ChatId::from_u128(1);
 
+#[test]
+fn resumes_after_public_progress_without_treating_it_as_the_answer()
+-> Result<(), Box<dyn std::error::Error>> {
+    use wakefold::{ModelTurn, RunEvent, WorkspaceStore};
+
+    let state = tempfile::tempdir()?;
+    let update = ModelResponse::Progress("I’ll check the totals.".into());
+    {
+        let mut store = WorkspaceStore::open(state.path())?;
+        store.open_journal(CHAT, "progress")?.append(
+            0,
+            &[
+                RunEvent::RunStarted("Check the report".into()),
+                RunEvent::ModelCallRequested,
+                RunEvent::ModelCallCompleted(ModelTurn::new(update.clone(), None)),
+            ],
+        )?;
+    }
+    let mut store = WorkspaceStore::open(state.path())?;
+    let provider = ScriptedProvider::new([ScriptedTurn::new(
+        vec![
+            Message::User("Check the report".into()),
+            Message::Assistant(update),
+        ],
+        ModelResponse::Final("The report balances.".into()),
+    )]);
+    let report = block_on(store.open_journal(CHAT, "progress")?.run_or_resume(
+        "Check the report",
+        &provider,
+        &[],
+        RunOptions::new(2),
+    ))?;
+    assert_eq!(report.answer, "The report balances.");
+    Ok(())
+}
+
 #[derive(Default)]
 struct Echo {
     calls: AtomicUsize,

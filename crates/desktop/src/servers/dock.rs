@@ -30,6 +30,7 @@ struct Tab {
 
 pub(super) struct Dock {
     tabs: Vec<Tab>,
+    closed_children: std::collections::BTreeMap<i64, Tab>,
     pub(super) active: Option<Panel>,
     width: f32,
     tab_scroll: ScrollHandle,
@@ -38,6 +39,7 @@ impl Default for Dock {
     fn default() -> Self {
         Self {
             tabs: vec![],
+            closed_children: Default::default(),
             active: None,
             width: 480.,
             tab_scroll: ScrollHandle::new(),
@@ -47,19 +49,24 @@ impl Default for Dock {
 impl Dock {
     pub(super) fn clear(&mut self) {
         self.tabs.clear();
+        self.closed_children.clear();
         self.active = None;
         self.tab_scroll = ScrollHandle::new();
     }
     fn select(&mut self, panel: Panel, title: String) -> bool {
         let existing = self.tabs.iter().position(|t| t.panel == panel);
         let index = existing.unwrap_or_else(|| {
-            self.tabs.push(Tab {
+            let saved = match panel {
+                Panel::Child(id) => self.closed_children.remove(&id),
+                _ => None,
+            };
+            self.tabs.push(saved.unwrap_or_else(|| Tab {
                 panel,
                 title,
                 scroll: ScrollHandle::new(),
                 preview: None,
                 events: VecDeque::new(),
-            });
+            }));
             self.tabs.len() - 1
         });
         self.active = Some(panel);
@@ -142,7 +149,7 @@ impl Servers {
                 let Some(run) = self.runs.iter().find(|r| r.run_id == id) else {
                     return;
                 };
-                format!("Agent {}", run.agent_id)
+                self.child_name(run)
             }
             Panel::File(id, rev) => {
                 let Some(file) = self
@@ -181,7 +188,10 @@ impl Servers {
         let Some(i) = self.dock.tabs.iter().position(|t| t.panel == panel) else {
             return;
         };
-        self.dock.tabs.remove(i);
+        let closed = self.dock.tabs.remove(i);
+        if let Panel::Child(id) = panel {
+            self.dock.closed_children.insert(id, closed);
+        }
         if self.dock.active == Some(panel) {
             if let Some(tab) = self.dock.tabs.get(i).or_else(|| self.dock.tabs.last()) {
                 let next = tab.panel;
@@ -467,7 +477,7 @@ mod tests {
             let mut s=Servers::with_settings(Runtime::new().unwrap(),Some(directory.path().join("settings.json")),cx);
             s.load=None;
             s.chat=Some(Uuid::new_v4());
-            let run=Run{ run_id:1,agent_id:1,parent_agent_id:None,spawned_by_run_id:None,run_key:"first".into(),latest_event:"run_finished".into(),outcome:Some("## Findings\n\n1. First point\n   - Nested **detail**\n\n```\n    source indentation\n```\n".repeat(12)),task:"Compare the two options.".into(),status:"completed".into(),prompt_deleted:false};
+            let run=Run{ run_id:1,agent_id:1,parent_agent_id:None,spawned_by_run_id:None,run_key:"first".into(),latest_event:"run_finished".into(),latest_sequence:0,activity:vec![],outcome:Some("## Findings\n\n1. First point\n   - Nested **detail**\n\n```\n    source indentation\n```\n".repeat(12)),task:"Compare the two options.".into(),status:"completed".into(),prompt_deleted:false};
             let mut child=run.clone();
             child.run_id=2;child.agent_id=2;child.parent_agent_id=Some(1);child.spawned_by_run_id=Some(1);
             s.apply(Update::Snapshot{ chats:vec![],runs:vec![run,child],approvals:vec![],artifacts:vec![] },cx);

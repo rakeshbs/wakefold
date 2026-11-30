@@ -40,11 +40,62 @@ pub struct Run {
     pub spawned_by_run_id: Option<i64>,
     pub run_key: String,
     pub latest_event: String,
+    #[serde(default)]
+    pub latest_sequence: u64,
     pub outcome: Option<String>,
     pub task: String,
     pub status: String,
     #[serde(default)]
     pub prompt_deleted: bool,
+    #[serde(default)]
+    pub activity: Vec<Activity>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Activity {
+    pub sequence: u64,
+    pub text: Option<String>,
+    pub tool: Option<String>,
+    pub child_run: Option<i64>,
+}
+
+impl Activity {
+    pub(crate) fn from_event(event: &Event) -> Option<Self> {
+        let data = &event.event.data;
+        let mut entry = Self {
+            sequence: event.sequence,
+            text: None,
+            tool: None,
+            child_run: None,
+        };
+        match event.event.kind.as_str() {
+            "model_call_completed" => {
+                let update = data["progress"].as_str().or_else(|| {
+                    data["response"]["Progress"].as_str().or_else(|| {
+                        data.pointer("/response/ToolCalls/text")
+                            .and_then(Value::as_str)
+                    })
+                })?;
+                entry.text = Some(update.to_owned());
+            }
+            "tool_call_started" => entry.tool = Some(tool_name(data)?.to_owned()),
+            "tool_call_completed" => entry.child_run = Some(data["value"]["run_id"].as_i64()?),
+            _ => return None,
+        }
+        Some(entry)
+    }
+}
+
+pub(crate) fn tool_name(data: &Value) -> Option<&str> {
+    let call = &data["call"];
+    let name = call["name"].as_str()?;
+    if name == "call_tool" {
+        return call["arguments"]["tool_name"]
+            .as_str()
+            .or_else(|| call["arguments"]["name"].as_str())
+            .or(Some(name));
+    }
+    Some(name)
 }
 impl Run {
     pub fn finished(&self) -> bool {
@@ -415,13 +466,13 @@ impl Daemon {
         updates: &mpsc::Sender<Update>,
     ) -> Result<()> {
         let snapshot = self.snapshot(chat).await?;
-        let mut socket = match run {
-            Some(id)
-                if !*complete
-                    && matches!(&snapshot, Update::Snapshot { runs, .. } if runs.iter().any(|r| r.run_id == id)) =>
-            {
-                Some(self.socket(id, *after).await?)
-            }
+        let selected = match &snapshot {
+            Update::Snapshot { runs, .. } => runs.iter().find(|r| Some(r.run_id) == run),
+            _ => None,
+        };
+        let saved_sequence = selected.map_or(0, |r| r.latest_sequence);
+        let mut socket = match selected {
+            Some(r) if !*complete => Some(self.socket(r.run_id, *after).await?),
             _ => None,
         };
         updates.send(snapshot).await?;
@@ -452,9 +503,16 @@ impl Daemon {
                             }
                             let sequence = event.sequence;
                             let terminal = matches!(event.event.kind.as_str(), "run_finished" | "run_failed");
+                            let child_launched = saved_sequence != 0 && sequence > saved_sequence
+                                && event.event.kind == "tool_call_completed"
+                                && event.event.data["value"]["run_id"].is_i64();
                             updates.send(Update::Event(event)).await?;
                             *after = sequence;
                             *complete |= terminal;
+                            if child_launched {
+                                // The marker arrives with the tool result. Fetch the child record now.
+                                updates.send(self.snapshot(chat).await?).await?;
+                            }
                         }
                         Some(Message::Close(_)) | None if *complete => {
                             socket = None;
