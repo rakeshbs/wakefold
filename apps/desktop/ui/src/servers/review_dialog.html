@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  * { box-sizing:border-box }
+  html, body { margin:0; height:100%; background:transparent; font:13px -apple-system,system-ui,sans-serif; color:var(--text) }
+  form { margin:0; height:100%; padding:10px 12px; display:flex; flex-direction:column; gap:5px;
+    border:1px solid var(--border); border-radius:12px; background:var(--surface); overflow:auto }
+  h1 { font-size:13px; font-weight:650; line-height:1.25; margin:0 }
+  #target { color:var(--muted); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  textarea { width:100%; flex:1; min-height:1.5em; resize:none; padding:6px 7px; color:inherit; background:var(--surface);
+    border:1px solid var(--border); border-radius:5px; font:inherit }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:-1px }
+  footer { display:flex; justify-content:flex-end; gap:6px }
+  button { font:600 11px -apple-system,system-ui; padding:5px 9px; border:1px solid var(--border);
+    border-radius:5px; color:var(--text); background:var(--surface); cursor:pointer }
+  button[type=submit] { background:var(--accent); color:var(--on-accent); border-color:transparent }
+  button:disabled { opacity:.5; cursor:default }
+  @media (prefers-reduced-motion:no-preference) {
+    form { animation:arrive 160ms ease-out both }
+    @keyframes arrive { from {opacity:0;transform:translateY(3px)} }
+  }
+</style>
+<body>
+<form role="dialog" aria-labelledby="question" aria-describedby="target">
+  <h1 id="question">What would you like to change here?</h1>
+  <div id="target"></div>
+  <textarea aria-label="Describe your change" placeholder="Describe your change…"></textarea>
+  <footer><button type="button">Cancel</button><button type="submit" disabled>Save note</button></footer>
+</form>
+<script>
+  const {label, colors} = __DIALOG__;
+  for (const [name, value] of Object.entries(colors)) document.documentElement.style.setProperty('--' + name, value);
+  const field = document.querySelector('textarea');
+  const save = document.querySelector('button[type=submit]');
+  document.getElementById('target').textContent = label;
+  const post = type => window.ipc.postMessage(JSON.stringify({type, text:field.value}));
+  field.addEventListener('input', () => { save.disabled = !field.value.trim(); post('input'); });
+  document.querySelector('form').onsubmit = event => { event.preventDefault(); if (field.value.trim()) post('save'); };
+  document.querySelector('button[type=button]').onclick = () => post('cancel');
+  field.onkeydown = event => {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') { event.preventDefault(); post('cancel'); }
+    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && field.value.trim()) {
+      event.preventDefault(); post('save');
+    }
+  };
+  field.focus({preventScroll:true});
+</script>
+</html>

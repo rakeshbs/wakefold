@@ -1,10 +1,6 @@
 //! Review notes belong to a specific published artifact revision.
 
 use super::*;
-use crate::nori::{Expression, Gaze, Intent};
-use gpui::{Animation, AnimationExt};
-use std::time::Duration;
-
 const MAX_NOTES: usize = 8;
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -35,17 +31,16 @@ pub(super) struct Review {
     panel: Panel,
     session: Uuid,
     open: bool,
-    input: Entity<TextInput>,
+    input: String,
     target: Option<ElementTarget>,
     notes: Vec<Note>,
     request: Option<Uuid>,
     status: Option<&'static str>,
-    arrival: u64,
 }
 
 impl Review {
-    fn save_note(&mut self, cx: &mut Context<Servers>) {
-        let change = self.input.read(cx).text().trim();
+    fn save_note(&mut self) {
+        let change = self.input.trim();
         if change.is_empty() || self.notes.len() == MAX_NOTES {
             return;
         }
@@ -54,10 +49,7 @@ impl Review {
                 target,
                 change: change.to_owned(),
             });
-            self.input.update(cx, |input, cx| {
-                input.reset();
-                cx.notify();
-            });
+            self.input.clear();
         }
     }
 }
@@ -80,24 +72,24 @@ impl Servers {
             review.open = !review.open;
             if review.open {
                 review.session = Uuid::new_v4();
-                review.arrival = 0;
+            } else {
+                review.save_note();
+                review.target = None;
+                review.input.clear();
             }
         } else {
             if self.review.as_ref().is_some_and(|r| r.request.is_some()) {
                 return;
             }
-            let input = cx.new(|cx| TextInput::multiline("Describe your change…", cx));
-            cx.observe(&input, |_, _, cx| cx.notify()).detach();
             self.review = Some(Review {
                 panel,
                 session: Uuid::new_v4(),
                 open: true,
-                input,
+                input: String::new(),
                 target: None,
                 notes: Vec::new(),
                 request: None,
                 status: None,
-                arrival: 0,
             });
         }
         cx.notify();
@@ -107,7 +99,9 @@ impl Servers {
     pub(super) fn select_review_target(
         &mut self,
         session: Uuid,
+        selection: u64,
         target: ElementTarget,
+        bounds: Option<html::DialogBounds>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -117,14 +111,54 @@ impl Servers {
         let Some(review) = &mut self.review else {
             return;
         };
-        review.save_note(cx);
+        review.save_note();
         if review.notes.len() == MAX_NOTES {
+            self.html.clear_dialog(selection, cx);
             cx.notify();
             return;
         }
-        review.target = Some(target);
-        review.arrival += 1;
-        review.input.read(cx).focus_handle(cx).focus(window, cx);
+        review.input.clear();
+        review.target = None;
+        match self
+            .html
+            .open_dialog(selection, &target.label, bounds, window, cx)
+        {
+            Ok(()) => {
+                review.target = Some(target);
+                review.status = None;
+            }
+            Err(error) => {
+                eprintln!("Open artifact review dialogue: {error}");
+                review.status = Some("Couldn’t open the note. Select the element again.");
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn review_dialog_action(
+        &mut self,
+        selection: u64,
+        action: html::DialogAction,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(review) = &mut self.review else {
+            return;
+        };
+        review.input = text;
+        match action {
+            html::DialogAction::Input => {}
+            html::DialogAction::Save => {
+                review.save_note();
+                self.html.clear_dialog(selection, cx);
+            }
+            html::DialogAction::Cancel => {
+                review.target = None;
+                review.input.clear();
+                self.html.clear_dialog(selection, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -148,7 +182,7 @@ impl Servers {
         if pending != review.request {
             return;
         }
-        review.save_note(cx);
+        review.save_note();
         if review.notes.is_empty() {
             return;
         }
@@ -238,7 +272,7 @@ impl Servers {
                 .is_some_and(|draft| draft.send_failed())
             && self.can_send();
         let writing = !queued && review.target.is_some();
-        let ready = writing && !review.input.read(cx).text().trim().is_empty();
+        let ready = writing && !review.input.trim().is_empty();
         let can_apply = retry
             || (!queued
                 && self.can_send()
@@ -252,41 +286,11 @@ impl Servers {
             } else {
                 "Nori is applying your changes…"
             }
-        } else if writing {
-            "What would you like to change here?"
         } else if review.notes.len() == MAX_NOTES {
             "Apply your notes to continue."
         } else {
             "Select an element to edit"
         };
-        let intent = Intent {
-            attentive: writing,
-            expression: if writing {
-                Expression::Curious
-            } else {
-                Expression::Neutral
-            },
-            looking_at: Gaze {
-                x: if writing { 0.65 } else { 0. },
-                y: 0.,
-            },
-            ..Intent::default()
-        };
-        let avatar = div().relative().size(px(40.)).flex_none().child(
-            div()
-                .absolute()
-                .child(self.portrait.read(cx).still(intent, 40., 36.))
-                .with_animation(
-                    format!("review-nori-{}-{}", review.session, review.arrival),
-                    Animation::new(Duration::from_millis(390)),
-                    |avatar, time| {
-                        let remaining = 1. - time;
-                        avatar.left(px(-72. * remaining.powi(3))).top(px(2.
-                            - 52. * time * remaining.powi(2)
-                            + 18. * remaining.powi(3)))
-                    },
-                ),
-        );
         let mut controls = column()
             .id("artifact-review")
             .debug_selector(|| "artifact-review".into())
@@ -298,22 +302,26 @@ impl Servers {
             .border_color(rgb(colors.border))
             .bg(rgb(colors.surface))
             .child(
-                row().gap_2().child(avatar).child(
-                    column()
-                        .min_w_0()
-                        .child(heading(colors, question, text::SMALL))
-                        .when_some(review.target.as_ref(), |body, target| {
-                            body.child(
-                                label(target.label.clone(), text::SMALL, colors.muted).truncate(),
+                row()
+                    .min_h(px(crate::style::height::BUTTON))
+                    .gap_2()
+                    .justify_between()
+                    .child(label(question, text::SMALL, colors.muted))
+                    .when(can_apply, |actions| {
+                        actions.child(
+                            action(
+                                colors,
+                                "apply-review",
+                                if retry { "Retry" } else { "Apply changes" },
+                                true,
                             )
-                        }),
-                ),
+                            .debug_selector(|| "apply-review".into())
+                            .on_click(cx.listener(|s, _, _, cx| s.apply_review(cx))),
+                        )
+                    }),
             );
         if let Some(status) = review.status {
             controls = controls.child(label(status, text::SMALL, colors.warning));
-        }
-        if writing {
-            controls = controls.child(review.input.clone());
         }
         if !review.notes.is_empty() {
             controls = controls.child(column().gap_1().children(
@@ -353,36 +361,6 @@ impl Servers {
                         })
                 }),
             ));
-        }
-        if ready || can_apply {
-            controls = controls.child(
-                row()
-                    .gap_1()
-                    .when(ready, |actions| {
-                        actions.child(
-                            action(colors, "save-review-note", "Save note", false).on_click(
-                                cx.listener(|s, _, _, cx| {
-                                    if let Some(review) = &mut s.review {
-                                        review.save_note(cx);
-                                        cx.notify();
-                                    }
-                                }),
-                            ),
-                        )
-                    })
-                    .when(can_apply, |actions| {
-                        actions.child(
-                            action(
-                                colors,
-                                "apply-review",
-                                if retry { "Retry" } else { "Apply changes" },
-                                true,
-                            )
-                            .debug_selector(|| "apply-review".into())
-                            .on_click(cx.listener(|s, _, _, cx| s.apply_review(cx))),
-                        )
-                    }),
-            );
         }
         Some(controls)
     }

@@ -8,7 +8,7 @@
 </style>
 <body><output role="status"></output>
 <script>
-let active, pending, dashboardState, reviewSession;
+let active, pending, dashboardState, reviewArgs = [];
 const status = document.querySelector('output');
 const installPicker = __PICKER__;
 
@@ -20,7 +20,7 @@ function bootstrap(input, installPicker) {
   addEventListener('load', () => parent.postMessage({type: 'preview-ready', failed}, '*'), {once:true});
   addEventListener('message', event => {
     if (event.source !== parent) return;
-    if (event.data?.type === 'review-mode') setReview(event.data.session);
+    if (event.data?.type === 'review-mode') setReview(...event.data.args);
     if (event.data?.type === 'dashboard-update') {
       dispatchEvent(new CustomEvent('wakefold-dashboard', {detail:event.data.state}));
     }
@@ -59,14 +59,14 @@ function updateDashboard(state) {
   active?.contentWindow.postMessage({type:'dashboard-update', state}, '*');
 }
 
-window.setWakefoldReview = session => {
-  reviewSession = session;
-  active?.contentWindow.postMessage({type: 'review-mode', session}, '*');
+window.setWakefoldReview = (...args) => {
+  reviewArgs = args;
+  active?.contentWindow.postMessage({type: 'review-mode', args}, '*');
 };
 
 addEventListener('message', event => {
-  if (reviewSession && active && event.source === active.contentWindow &&
-      event.data?.type === 'review-target' && event.data.session === reviewSession) {
+  if (reviewArgs[0] && active && event.source === active.contentWindow &&
+      ['review-target', 'review-position'].includes(event.data?.type) && event.data.session === reviewArgs[0]) {
     window.ipc?.postMessage(JSON.stringify(event.data));
     return;
   }
@@ -80,7 +80,7 @@ addEventListener('message', event => {
     active.className = '';
     status.textContent = event.data.failed ? 'The page reported a script error.' : '';
     if (dashboardState) updateDashboard(dashboardState);
-    window.setWakefoldReview(reviewSession);
+    window.setWakefoldReview(...reviewArgs);
   }
   pending = undefined;
 });

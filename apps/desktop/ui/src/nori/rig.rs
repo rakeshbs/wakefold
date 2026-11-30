@@ -1046,97 +1046,44 @@ impl Snapshot {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+mod svg;
+
+#[cfg(target_os = "macos")]
+impl Rig {
+    pub(crate) fn review_svg(&self, dark: bool) -> String {
+        use super::motion::{Expression, Gaze, Intent};
+        let intent = Intent {
+            attentive: true,
+            expression: Expression::Curious,
+            looking_at: Gaze { x: 0.55, y: 0.2 },
+            ..Intent::default()
+        };
+        let mut pen = svg::SvgPen {
+            body: String::new(),
+            next: 0,
+        };
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(64.), px(60.)));
+        self.draw(
+            &Snapshot::of(&Motion::new(intent, 0)),
+            bounds,
+            dark,
+            Framing::Portrait,
+            &mut pen,
+        );
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 60">{}</svg>"#,
+            pen.body
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::gestures::Action;
     use super::super::motion::{Activity, Expression, Intent};
+    use super::svg::SvgPen;
     use super::*;
-
-    struct SvgPen {
-        body: String,
-        next: usize,
-    }
-
-    impl SvgPen {
-        fn d(path: &[Op]) -> String {
-            let xy = |p: Point<Pixels>| format!("{:.2} {:.2}", f32::from(p.x), f32::from(p.y));
-            path.iter()
-                .map(|op| match *op {
-                    Op::Move(p) => format!("M{}", xy(p)),
-                    Op::Line(p) => format!("L{}", xy(p)),
-                    Op::Quad(c, p) => format!("Q{} {}", xy(c), xy(p)),
-                    Op::Close => "Z".into(),
-                })
-                .collect()
-        }
-        fn color(c: Rgba) -> String {
-            let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
-            format!("rgba({},{},{},{:.3})", byte(c.r), byte(c.g), byte(c.b), c.a)
-        }
-    }
-
-    impl Pen for SvgPen {
-        fn fill(&mut self, path: &[Op], fill: Fill) {
-            let paint = match fill {
-                Fill::Solid(c) => Self::color(c),
-                Fill::Linear {
-                    start,
-                    end,
-                    from,
-                    to,
-                } => {
-                    self.next += 1;
-                    self.body += &format!(
-                        r#"<linearGradient id="g{}" gradientUnits="userSpaceOnUse" x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}"><stop offset="0" stop-color="{}"/><stop offset="1" stop-color="{}"/></linearGradient>"#,
-                        self.next,
-                        start.0,
-                        start.1,
-                        end.0,
-                        end.1,
-                        Self::color(from),
-                        Self::color(to)
-                    );
-                    format!("url(#g{})", self.next)
-                }
-            };
-            self.body += &format!(r#"<path d="{}" fill="{}"/>"#, Self::d(path), paint);
-        }
-        fn stroke(&mut self, path: &[Op], width: f32, color: Rgba) {
-            self.body += &format!(
-                r#"<path d="{}" fill="none" stroke="{}" stroke-width="{width:.2}" stroke-linecap="round"/>"#,
-                Self::d(path),
-                Self::color(color)
-            );
-        }
-        fn fold_shadow(&mut self, shadow: &FoldShadow<'_>) {
-            use base64::Engine as _;
-            let Some((b, pixels)) = shadow.rasterize(2.) else {
-                return;
-            };
-            let mut png = std::io::Cursor::new(Vec::new());
-            pixels
-                .write_to(&mut png, image::ImageFormat::Png)
-                .expect("encode the fold shadow");
-            let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
-            self.body += &format!(
-                r#"<image x="{}" y="{}" width="{}" height="{}" href="data:image/png;base64,{data}"/>"#,
-                f32::from(b.origin.x),
-                f32::from(b.origin.y),
-                f32::from(b.size.width),
-                f32::from(b.size.height)
-            );
-        }
-        fn soft_ellipse(&mut self, center: (f32, f32), radii: (f32, f32), color: Rgba) {
-            self.body += &format!(
-                r#"<ellipse cx="{:.1}" cy="{:.1}" rx="{:.1}" ry="{:.1}" fill="{}" filter="url(#soft)"/>"#,
-                center.0,
-                center.1,
-                radii.0,
-                radii.1,
-                Self::color(color)
-            );
-        }
-    }
 
     fn pts(list: &[(f32, f32)]) -> Vec<Point<Pixels>> {
         list.iter().map(|(x, y)| point(px(*x), px(*y))).collect()

@@ -31,8 +31,10 @@ uuid = { version = "1", features = ["serde", "v4"] }
 zip = { version = "9.8", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png"] }
 gpui-webview = "=0.11.0"
-wry = { package = "lb-wry", version = "0.53.3" }
+wry = { package = "lb-wry", version = "0.53.3", features = ["transparent"] }
 
 [dev-dependencies]
 base64 = "0.22"

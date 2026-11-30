@@ -7,9 +7,14 @@ use std::sync::Arc;
 const PICKER: &str = include_str!("html_picker.js");
 
 #[cfg(target_os = "macos")]
+mod dialog;
+#[cfg(target_os = "macos")]
+pub(super) use dialog::{DialogAction, DialogBounds};
+
+#[cfg(target_os = "macos")]
 enum ReviewEvent {
     Loaded,
-    Target(Uuid, super::review::ElementTarget),
+    Picker(PickerMessage),
 }
 
 #[cfg(target_os = "macos")]
@@ -18,7 +23,14 @@ enum ReviewEvent {
 enum PickerMessage {
     ReviewTarget {
         session: Uuid,
+        selection: u64,
         target: super::review::ElementTarget,
+        bounds: Option<DialogBounds>,
+    },
+    ReviewPosition {
+        session: Uuid,
+        selection: u64,
+        bounds: Option<DialogBounds>,
     },
 }
 
@@ -63,6 +75,12 @@ pub(super) struct HtmlSurface {
     view_id: Option<Uuid>,
     #[cfg(target_os = "macos")]
     picker_session: Option<Uuid>,
+    #[cfg(target_os = "macos")]
+    dialog: Option<dialog::ReviewDialog>,
+    #[cfg(target_os = "macos")]
+    avatar: Option<(bool, String)>,
+    #[cfg(target_os = "macos")]
+    reduced: bool,
 }
 
 impl HtmlSurface {
@@ -113,6 +131,7 @@ impl HtmlSurface {
                     return;
                 }
             }
+            self.dismiss_dialog(cx);
             self.stream = stream;
             self.view = None;
             self.view_id = None;
@@ -136,11 +155,8 @@ impl HtmlSurface {
                         {
                             return;
                         }
-                        if let Ok(PickerMessage::ReviewTarget { session, target }) =
-                            serde_json::from_str(message.body())
-                            && target.valid()
-                        {
-                            let _ = tx.try_send(ReviewEvent::Target(session, target));
+                        if let Ok(pick) = serde_json::from_str(message.body()) {
+                            let _ = tx.try_send(ReviewEvent::Picker(pick));
                         }
                     })
                     .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
@@ -178,13 +194,27 @@ impl HtmlSurface {
                                         return false;
                                     }
                                     match event {
-                                        ReviewEvent::Loaded => s.html.update_picker(cx),
-                                        ReviewEvent::Target(session, target)
-                                            if s.html.picker_session == Some(session) =>
+                                        ReviewEvent::Loaded => s.html.update_picker(None, cx),
+                                        ReviewEvent::Picker(PickerMessage::ReviewTarget {
+                                            session,
+                                            selection,
+                                            target,
+                                            bounds,
+                                        }) if s.html.picker_session == Some(session)
+                                            && target.valid() =>
                                         {
-                                            s.select_review_target(session, target, window, cx);
+                                            s.select_review_target(
+                                                session, selection, target, bounds, window, cx,
+                                            );
                                         }
-                                        ReviewEvent::Target(..) => {}
+                                        ReviewEvent::Picker(PickerMessage::ReviewPosition {
+                                            session,
+                                            selection,
+                                            bounds,
+                                        }) if s.html.picker_session == Some(session) => {
+                                            s.html.position_dialog(selection, bounds, cx);
+                                        }
+                                        ReviewEvent::Picker(_) => {}
                                     }
                                     true
                                 })
@@ -211,19 +241,38 @@ impl HtmlSurface {
 
     pub(super) fn set_picker_session(&mut self, session: Option<Uuid>, cx: &mut Context<Servers>) {
         #[cfg(target_os = "macos")]
-        if self.picker_session != session {
-            self.picker_session = session;
-            self.update_picker(cx);
+        {
+            use base64::Engine as _;
+            let dark = crate::theme::current(cx) == crate::theme::Theme::Dark;
+            let refresh =
+                session.is_some() && self.avatar.as_ref().is_none_or(|(theme, _)| *theme != dark);
+            if refresh {
+                let svg = crate::nori::Rig::load().review_svg(dark);
+                let encoded = base64::engine::general_purpose::STANDARD.encode(svg);
+                self.avatar = Some((dark, format!("data:image/svg+xml;base64,{encoded}")));
+            }
+            if self.picker_session != session || refresh || self.reduced != cx.reduce_motion() {
+                if self.picker_session != session {
+                    self.dismiss_dialog(cx);
+                }
+                self.picker_session = session;
+                self.reduced = cx.reduce_motion();
+                self.update_picker(None, cx);
+            }
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (session, cx);
     }
 
     #[cfg(target_os = "macos")]
-    fn update_picker(&self, cx: &mut Context<Servers>) {
+    fn update_picker(&self, clear: Option<u64>, cx: &mut Context<Servers>) {
         if let Some(view) = &self.view {
-            let session = serde_json::json!(self.picker_session);
-            let script = format!("window.setWakefoldReview?.({session})");
+            let avatar = self
+                .picker_session
+                .and(self.avatar.as_ref())
+                .map(|(_, uri)| uri);
+            let args = serde_json::json!([self.picker_session, avatar, self.reduced, clear]);
+            let script = format!("window.setWakefoldReview?.(...{args})");
             let _ = view.update(cx, |view, _| view.raw().evaluate_script(&script));
         }
     }
@@ -231,7 +280,21 @@ impl HtmlSurface {
     pub(super) fn element(&self, cx: &Context<Servers>) -> Div {
         #[cfg(target_os = "macos")]
         if let Some(view) = &self.view {
-            return div().flex_1().min_h_0().child(view.clone());
+            let mut surface = div().relative().flex_1().min_h_0().child(view.clone());
+            if let Some(dialog) = &self.dialog
+                && let Some(b) = dialog.bounds
+            {
+                surface = surface.child(
+                    div()
+                        .absolute()
+                        .left(gpui::relative(b.left))
+                        .top(gpui::relative(b.top))
+                        .w(gpui::relative(b.width))
+                        .h(gpui::relative(b.height))
+                        .child(dialog.view.clone()),
+                );
+            }
+            return surface;
         }
         label(
             "Use Open in browser to view this page.",
