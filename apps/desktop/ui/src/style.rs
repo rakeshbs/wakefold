@@ -69,6 +69,38 @@ pub(crate) fn column() -> Div {
 pub(crate) fn row() -> Div {
     div().flex().items_center()
 }
+
+/// Anchors the message and its avatar to the right edge of the conversation.
+pub(crate) fn user_message(content: impl IntoElement, colors: Palette) -> Div {
+    row()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .justify_end()
+        .gap(px(space::MD))
+        .child(
+            div()
+                .max_w(gpui::relative(0.75))
+                .min_w_0()
+                .rounded_xl()
+                .rounded_tr_sm()
+                .px_3()
+                .py_2()
+                .bg(rgb(colors.conversation_surface))
+                .line_height(px(22.))
+                .child(content),
+        )
+        .child(
+            row()
+                .size(px(32.))
+                .flex_none()
+                .rounded_full()
+                .justify_center()
+                .bg(rgb(colors.tint))
+                .child(Icon::Person.draw(17., colors.text)),
+        )
+}
+
 /// Keeps the library scrollbar fixed beside its independently scrolling content.
 pub(crate) fn scroll_pane(
     id: &'static str,

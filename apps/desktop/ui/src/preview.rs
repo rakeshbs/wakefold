@@ -440,32 +440,17 @@ impl Desktop {
                 .child(label("Publication declined", text::SMALL, colors.muted)),
         }
     }
-    fn turn(
-        &self,
-        t: usize,
-        latest_reply: Option<usize>,
-        narrow: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn turn(&self, t: usize, latest_reply: Option<usize>, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
         let turn = &self.chat().turns[t];
-        let mut group = column().gap_5().flex_none().child(
-            row().justify_end().child(
-                div()
-                    .child(crate::markdown::markdown(
-                        colors,
-                        format!("preview-prompt-{}-{t}", self.current),
-                        &turn.prompt,
-                    ))
-                    .max_w(px(if narrow { 385. } else { 550. }))
-                    .rounded_xl()
-                    .rounded_br_sm()
-                    .px_4()
-                    .py_3()
-                    .bg(rgb(colors.conversation_surface))
-                    .line_height(px(22.)),
+        let mut group = column().gap_5().flex_none().child(user_message(
+            crate::markdown::markdown(
+                colors,
+                format!("preview-prompt-{}-{t}", self.current),
+                &turn.prompt,
             ),
-        );
+            colors,
+        ));
         if let Some(reply) = turn.reply {
             let mut body =
                 column()
@@ -492,7 +477,14 @@ impl Desktop {
                     .still(Default::default(), 58., 50.)
                     .into_any_element()
             };
-            group = group.child(div().flex().items_start().gap_2().child(figure).child(body));
+            group = group.child(
+                row()
+                    .items_start()
+                    .justify_start()
+                    .gap_2()
+                    .child(figure)
+                    .child(body),
+            );
         } else {
             group = group.child(row().justify_end().child(label(
                 "Saved in this local preview",
@@ -627,7 +619,7 @@ impl Desktop {
             .gap_6()
             .flex_none();
         for t in 0..chat.turns.len() {
-            turns = turns.child(self.turn(t, latest, compact, cx));
+            turns = turns.child(self.turn(t, latest, cx));
         }
         feed = feed.child(turns);
         main.child(scroll_pane("preview-chat-scrollbar", feed, &chat.scroll))

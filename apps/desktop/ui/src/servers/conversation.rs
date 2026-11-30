@@ -730,38 +730,15 @@ impl Servers {
                 .into_any_element()
         };
         let arriving = self.conversation.arriving(format!("turn-{id}"));
-        // Avatars sit on the first line of their message, not its middle.
-        let prompt = row()
-            .items_start()
-            .gap(px(space::MD))
-            .child(
-                row()
-                    .size(px(32.))
-                    .flex_none()
-                    .rounded_full()
-                    .justify_center()
-                    .bg(rgb(colors.tint))
-                    .child(Icon::Person.draw(17., colors.text)),
-            )
-            .child(
-                div()
-                    .child(crate::markdown::markdown(
-                        colors,
-                        format!("prompt-{id}"),
-                        &root.task,
-                    ))
-                    .max_w(gpui::relative(0.75))
-                    .min_w_0()
-                    .rounded_xl()
-                    .px_3()
-                    .py_2()
-                    .bg(rgb(colors.conversation_surface))
-                    .line_height(px(22.)),
-            );
-        let answer = div()
-            .flex()
+        let prompt = user_message(
+            crate::markdown::markdown(colors, format!("prompt-{id}"), &root.task),
+            colors,
+        );
+        let answer = row()
+            .w_full()
             .min_w_0()
             .items_start()
+            .justify_start()
             .gap(px(space::MD))
             .child(
                 div()
@@ -1175,6 +1152,53 @@ mod tests {
             runs,
             approvals: vec![],
             artifacts: vec![],
+        }
+    }
+
+    #[gpui::test]
+    fn messages_keep_their_sides_at_wide_and_narrow_widths(cx: &mut TestAppContext) {
+        cx.update(|app| app.set_reduce_motion(true));
+        let directory = tempfile::tempdir().unwrap();
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut server = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
+            server.load = None;
+            server.select_chat(Uuid::new_v4(), cx);
+            let mut long = run(2);
+            long.task = concat!(
+                "Compare the final report with the earlier draft and explain which changes ",
+                "should be kept. Include examples from the notes to show how they affect the outcome. ",
+            )
+            .repeat(2);
+            server.apply(snapshot(vec![run(1), long]), cx);
+            server
+        });
+        for width in [1180., 584.] {
+            cx.simulate_resize(size(px(width), px(745.)));
+            cx.run_until_parked();
+            let short = cx.debug_bounds("prompt-1").unwrap();
+            let long = cx.debug_bounds("prompt-2").unwrap();
+            let first_reply = cx.debug_bounds("reply-1").unwrap();
+            let second_reply = cx.debug_bounds("reply-2").unwrap();
+            let conversation = cx.debug_bounds("conversation").unwrap();
+            assert_eq!(short.right(), long.right(), "user edge at width {width}");
+            assert_eq!(
+                first_reply.left(),
+                second_reply.left(),
+                "assistant edge at width {width}",
+            );
+            assert!(
+                short.left() > first_reply.left() && long.left() > second_reply.left(),
+                "opposite sides at width {width}"
+            );
+            assert!(
+                long.size.height > short.size.height,
+                "wrap at width {width}"
+            );
+            assert!(long.right() < conversation.right(), "fit at width {width}");
         }
     }
 
