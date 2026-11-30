@@ -40,7 +40,7 @@ pub(crate) struct Config {
     #[serde(default = "enabled")]
     chat_titles: bool,
     #[cfg(feature = "sandbox")]
-    #[serde(default)]
+    #[serde(default = "sandbox::desktop_default")]
     sandbox: Option<sandbox::Config>,
     defaults: wakefold::AgentSettings,
 }

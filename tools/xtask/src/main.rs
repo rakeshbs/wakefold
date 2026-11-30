@@ -19,6 +19,8 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
             "wakefold-daemon",
             "--package",
             "wakefold-desktop",
+            "--features",
+            "wakefold-daemon/sandbox",
             "--message-format=json-render-diagnostics",
         ])
         .stderr(Stdio::inherit())

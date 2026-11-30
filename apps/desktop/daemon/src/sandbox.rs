@@ -54,7 +54,12 @@ enum Backend {
 }
 
 fn default_container() -> PathBuf {
-    "container".into()
+    ["/usr/local/bin/container", "/opt/homebrew/bin/container"]
+        .into_iter()
+        .map(Path::new)
+        .find(|path| path.is_file())
+        .unwrap_or(Path::new("container"))
+        .to_owned()
 }
 
 fn default_vm_memory() -> NonZeroU32 {
@@ -74,6 +79,31 @@ pub(crate) struct Config {
     call_timeout_seconds: NonZeroU32,
     #[serde(default)]
     read_peers: BTreeMap<i64, Vec<i64>>,
+}
+
+// Standalone configurations opt in explicitly. The desktop launcher selects a
+// platform default for existing and new configs; an explicit null disables it.
+pub(crate) fn desktop_default() -> Option<Config> {
+    if std::env::var_os("WAKEFOLD_DESKTOP_SANDBOX").as_deref() != Some(OsStr::new("1")) {
+        return None;
+    }
+    let backend = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", _) => Backend::Bubblewrap,
+        ("macos", "aarch64") => Backend::AppleContainer {
+            image: "wakefold-sandbox".into(),
+            executable: default_container(),
+            vm_memory_mib: default_vm_memory(),
+        },
+        _ => return None,
+    };
+    Some(Config {
+        backend,
+        memory_mib: NonZeroU32::new(256).expect("positive memory limit"),
+        max_processes: default_processes(),
+        idle_seconds: default_idle_seconds(),
+        call_timeout_seconds: default_timeout(),
+        read_peers: BTreeMap::new(),
+    })
 }
 
 fn default_processes() -> NonZeroU32 {
@@ -478,7 +508,17 @@ fn apple_command(executable: &Path) -> Command {
 }
 
 async fn apple_output(mut command: Command) -> Result<Vec<u8>, DaemonError> {
-    let output = timeout(START_TIMEOUT, command.output()).await??;
+    let output = timeout(START_TIMEOUT, command.output())
+        .await?
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "could not run Apple container at {}: {error}",
+                    command.as_std().get_program().to_string_lossy()
+                ),
+            )
+        })?;
     if output.status.success() {
         Ok(output.stdout)
     } else {

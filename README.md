@@ -288,7 +288,21 @@ revisions published by other skills.
 
 ## Per-agent sandboxing
 
-Build the daemon with `--features sandbox`. On Linux, the `bubblewrap`
+The desktop build includes the **workspace** skill on Linux and Apple silicon.
+Load it and call `workspace.run_command` with a guest executable and literal
+arguments, for example `{"argv":["nl","-ba","dashboard.html"]}`. The optional
+`cwd` resolves inside the sandbox. For a pipeline, pass `["sh","-c","…"]`.
+Each call returns `exit_code`, `stdout`, `stderr`, `timed_out` and a truncation
+flag for each output stream (32 KiB each). Files persist across commands. Changes
+to a registered HTML draft or its JSON input refresh the desktop preview.
+Publication remains explicit through `artifacts.publish`.
+
+`cargo desktop` enables the platform backend for the bundled daemon. The host
+prerequisites below must be available. Set `"sandbox": null` in `daemon.json`
+to disable it or provide a sandbox configuration to override the defaults. For
+a standalone daemon build with `--features sandbox` and configure the backend.
+
+On Linux, the `bubblewrap`
 backend requires Bubblewrap, Python 3, libseccomp, and a systemd user
 session with cgroup v2 memory and process controllers. On Apple silicon
 with macOS 26 or later, start Apple's `container` service and build the

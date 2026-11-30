@@ -152,6 +152,7 @@ async fn start(client: &Daemon, directory: &Path, key: &str) -> Result<()> {
         .arg("serve")
         .arg(&config)
         .env("OPENAI_API_KEY", key)
+        .env("WAKEFOLD_DESKTOP_SANDBOX", "1")
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
