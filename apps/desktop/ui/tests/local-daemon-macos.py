@@ -169,7 +169,7 @@ def main():
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         probe.bind(("127.0.0.1", 8700))
-    repo = Path(__file__).resolve().parents[3]
+    repo = Path(__file__).resolve().parents[4]
     binaries = executables(["build", "-p", "wakefold-daemon", "-p", "wakefold-desktop"], repo)
     with tempfile.TemporaryDirectory(prefix="wakefold-local-") as directory:
         exercise(binaries["wakefold-desktop"], binaries["wakefold"], Path(directory))

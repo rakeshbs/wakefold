@@ -58,4 +58,4 @@ jobs:
       - name: Test desktop
         run: cargo test --locked -p wakefold-desktop
       - name: Test reconnect, delegation, approvals and artifact revisions
-        run: python crates/desktop/tests/remote.py
+        run: python apps/desktop/ui/tests/remote.py

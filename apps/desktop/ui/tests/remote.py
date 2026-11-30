@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 TESTS = (
     "connection::tests::reconnect_to_remote_daemon",
     "servers::workflow_test::reopen_chat_and_restart_daemon",

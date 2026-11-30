@@ -31,6 +31,10 @@ the token grants access to that daemon's chats and management API.
 
 ## Desktop client
 
+The desktop product lives under `apps/desktop`. The `ui` package builds
+`wakefold-desktop` and the `daemon` package builds its companion `wakefold`
+executable. The reusable runtime lives in `crates/core`.
+
 Build both executables with `cargo build -p wakefold-daemon -p wakefold-desktop`
 and open `target/debug/wakefold-desktop`. Keep `wakefold` (the daemon) beside
 the desktop executable when installing them.
@@ -96,10 +100,10 @@ reconnects, it fetches the saved answers and pending approvals and catches
 up on the selected run's events. Expand **Run events** to see up to 200 of
 them. Launch with `--preview` to explore the design with sample data.
 
-On macOS, run `python3 crates/desktop/tests/local-daemon-macos.py` with port 8700 free
+On macOS, run `python3 apps/desktop/ui/tests/local-daemon-macos.py` with port 8700 free
 to exercise first launch, daemon reuse and quitting the native app in temporary profiles.
-Run `python3 crates/desktop/tests/remote.py` on macOS or Linux, or
-`py -3 crates/desktop/tests/remote.py` on Windows, with the OpenSSL CLI on your
+Run `python3 apps/desktop/ui/tests/remote.py` on macOS or Linux, or
+`py -3 apps/desktop/ui/tests/remote.py` on Windows, with the OpenSSL CLI on your
 path. The runner starts a separate daemon with temporary TLS credentials and a
 deterministic model. The tests replay events after a connection drop, reopen
 a chat with two children, restart the daemon during a pending approval, and
@@ -248,7 +252,7 @@ input artifact, and a layout edit publishes a revision of the view artifact.
 
 The daemon embeds a prebuilt Svelte viewer with shadcn-svelte components and
 LayerChart. To change the viewer, run `npm ci` and `npm run build` in
-`crates/daemon/dashboard-viewer`, then rebuild the Rust binaries.
+`apps/desktop/daemon/dashboard-viewer`, then rebuild the Rust binaries.
 
 ### Create and revise a PDF
 
@@ -273,7 +277,7 @@ with macOS 26 or later, start Apple's `container` service and build the
 guest image:
 
 ```sh
-container build -t wakefold-sandbox -f crates/daemon/src/sandbox/Containerfile crates/daemon/src/sandbox
+container build -t wakefold-sandbox -f apps/desktop/daemon/src/sandbox/Containerfile apps/desktop/daemon/src/sandbox
 ```
 
 Set the daemon's top-level `sandbox` configuration. Agents can read peer

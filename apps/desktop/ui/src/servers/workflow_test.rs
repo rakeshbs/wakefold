@@ -65,7 +65,7 @@ fn window(dir: &Path, phase: &str) -> Result<Process> {
     ))
 }
 #[test]
-#[ignore = "runs desktop and daemon processes with TLS; use crates/desktop/tests/remote.py"]
+#[ignore = "runs desktop and daemon processes with TLS; use apps/desktop/ui/tests/remote.py"]
 fn reopen_chat_and_restart_daemon() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let d = dir.path();

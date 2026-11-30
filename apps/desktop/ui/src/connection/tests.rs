@@ -108,7 +108,7 @@ async fn post(d: &Daemon, path: &str, body: Value) -> Result<reqwest::Response> 
 }
 
 #[tokio::test]
-#[ignore = "launches a daemon process and opens TLS sockets; run crates/desktop/tests/remote.py"]
+#[ignore = "launches a daemon process and opens TLS sockets; run apps/desktop/ui/tests/remote.py"]
 async fn reconnect_to_remote_daemon() -> Result<()> {
     time::timeout(Duration::from_secs(55), scenario()).await?
 }
@@ -130,7 +130,7 @@ async fn scenario() -> Result<()> {
         }))?,
     )?;
     let executable =
-        std::env::var_os("WAKEFOLD_TEST_DAEMON").context("Run crates/desktop/tests/remote.py")?;
+        std::env::var_os("WAKEFOLD_TEST_DAEMON").context("Run apps/desktop/ui/tests/remote.py")?;
     let mut process = tokio::process::Command::new(executable)
         .kill_on_drop(true)
         .args([

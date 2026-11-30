@@ -1,2 +1,2 @@
 *.pdf binary
-crates/daemon/src/dashboard/viewer.html -diff -whitespace linguist-generated=true
+apps/desktop/daemon/src/dashboard/viewer.html -diff -whitespace linguist-generated=true

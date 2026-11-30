@@ -30,7 +30,7 @@ tokio = { version = "1", features = ["fs", "macros", "net", "process", "rt-multi
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "std"] }
-wakefold = { path = "../core", default-features = false, features = ["openai"] }
+wakefold = { path = "../../../crates/core", default-features = false, features = ["openai"] }
 
 [dev-dependencies]
 futures-util = "0.3"
