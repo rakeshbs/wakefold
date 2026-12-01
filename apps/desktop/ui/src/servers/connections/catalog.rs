@@ -32,7 +32,9 @@ impl Servers {
             );
         let screen = column().flex_1().min_h_0().child(controls);
         let Some(inventory) = &view.inventory else {
-            return screen;
+            return screen.when(view.inventory_request.is_some(), |screen| {
+                screen.child(label("Loading connections…", text::UI, colors.muted).mx_6())
+            });
         };
         let query = view.search.read(cx).text().trim().to_lowercase();
         let mut results = column().w_full().max_w(px(880.)).px_6().pb_6();
@@ -111,7 +113,17 @@ impl Servers {
                 )),
             ));
         }
-        screen.child(page_scroll("connections-service-list", results))
+        screen.child(scroll_pane(
+            "connections-service-list",
+            column()
+                .id("catalog-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&view.catalog_scroll)
+                .child(results.flex_none()),
+            &view.catalog_scroll,
+        ))
     }
 
     fn provider_row(

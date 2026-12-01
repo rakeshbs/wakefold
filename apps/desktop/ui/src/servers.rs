@@ -1217,7 +1217,7 @@ impl Servers {
                 ),
         )
     }
-    fn content(&self, cx: &mut Context<Self>) -> Div {
+    fn content(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
         let mut body = column()
             .flex_1()
@@ -1258,7 +1258,7 @@ impl Servers {
             return self.mcp_view(mcp, cx);
         }
         if let Some(connections) = &self.connections {
-            return self.connections_view(connections, cx);
+            return self.connections_view(connections, window, cx);
         }
         if self.chat.is_some() {
             return self.chat_view(cx);
@@ -1344,6 +1344,11 @@ impl Render for Servers {
             self.active.name.clone()
         };
         let mut buttons = row().gap_3().flex_none();
+        if self.opening_connection_page() {
+            buttons = buttons
+                .child(crate::motion::run_spinner(colors.accent))
+                .child(label("Opening…", text::UI, colors.muted));
+        }
         if self.browsing_connections() {
             buttons = buttons.child(
                 action(colors, "connections-mcp", "MCP servers", false)
@@ -1455,7 +1460,7 @@ impl Render for Servers {
         let content = if self.home.visible {
             self.home_content(workspace_width, cx)
         } else {
-            self.content(cx)
+            self.content(window, cx)
         };
         let workspace = if chat_visible && workspace_width < dock::OVERLAY_WIDTH {
             column()

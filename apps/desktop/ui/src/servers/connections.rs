@@ -5,10 +5,12 @@ use crate::connection::connections::{
     Account, AccountAction, AccountActions, Authorization, ConnectionMode, Field, Inventory,
     OAuthClient, RequestStatus, Setup, segment, tool_label,
 };
+use gpui::{AnimationExt, SpringAnimation};
 use reqwest::Method;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::time::{Duration, Instant};
 
 const GOOGLE_SERVICES: &[&str] = &["gmail", "googledrive", "googledocs", "googlesheets"];
 const PAGE: usize = 50;
@@ -16,13 +18,20 @@ const PAGE: usize = 50;
 pub(super) struct ConnectionsView {
     inventory: Option<Inventory>,
     search: Entity<TextInput>,
+    catalog_scroll: ScrollHandle,
     limit: usize,
+    inventory_request: Option<Task<()>>,
     detail: Option<Detail>,
     access: Option<AccessEditor>,
-    request: Option<Task<()>>,
-    sign_in_url: Option<String>,
+    request: Option<(Pending, Task<()>)>,
     notice: Option<String>,
     error: Option<String>,
+}
+
+enum Pending {
+    OpeningPage,
+    Submitting,
+    BrowserSignIn(String),
 }
 
 struct AccessEditor {
@@ -30,6 +39,12 @@ struct AccessEditor {
     actions: Vec<AccountAction>,
     allowed: BTreeSet<String>,
     search: Entity<TextInput>,
+    feedback: Option<(SelectionChange, Instant)>,
+}
+
+enum SelectionChange {
+    Tool(String),
+    Bulk,
 }
 
 struct Detail {
@@ -128,7 +143,6 @@ impl Detail {
 }
 
 enum Reply {
-    Inventory(Inventory),
     Setup {
         service: String,
         name: String,
@@ -143,10 +157,18 @@ enum Reply {
 }
 
 impl Servers {
-    pub(super) fn browsing_connections(&self) -> bool {
+    pub(super) fn opening_connection_page(&self) -> bool {
         self.connections
             .as_ref()
-            .is_some_and(|v| v.detail.is_none() && v.access.is_none() && v.request.is_none())
+            .is_some_and(|v| matches!(&v.request, Some((Pending::OpeningPage, _))))
+    }
+
+    pub(super) fn browsing_connections(&self) -> bool {
+        self.connections.as_ref().is_some_and(|view| {
+            view.detail.is_none()
+                && view.access.is_none()
+                && matches!(view.request, None | Some((Pending::OpeningPage, _)))
+        })
     }
 
     pub(super) fn connection_nav_label(&self) -> &'static str {
@@ -170,9 +192,15 @@ impl Servers {
         self.form = None;
         self.mcp = None;
         let search = cx.new(|cx| TextInput::with_placeholder("Search services or accounts", cx));
-        cx.observe(&search, |s, _, cx| {
-            if let Some(view) = &mut s.connections {
+        let mut previous_query = String::new();
+        cx.observe(&search, move |s, input, cx| {
+            let query = input.read(cx).text();
+            if let Some(view) = &mut s.connections
+                && query != previous_query
+            {
+                previous_query = query.to_owned();
                 view.limit = PAGE;
+                view.catalog_scroll.set_offset(Default::default());
                 cx.notify();
             }
         })
@@ -180,11 +208,12 @@ impl Servers {
         self.connections = Some(ConnectionsView {
             inventory: None,
             search,
+            catalog_scroll: ScrollHandle::new(),
             limit: PAGE,
+            inventory_request: None,
             detail: None,
             access: None,
             request: None,
-            sign_in_url: None,
             notice: None,
             error: None,
         });
@@ -194,6 +223,7 @@ impl Servers {
 
     fn connections_request<F>(
         &mut self,
+        pending: Pending,
         request: impl FnOnce(Daemon, PathBuf) -> F + Send + 'static,
         cx: &mut Context<Self>,
     ) where
@@ -202,7 +232,10 @@ impl Servers {
         let Some(view) = &mut self.connections else {
             return;
         };
-        if view.request.is_some() {
+        if matches!(
+            &view.request,
+            Some((Pending::Submitting | Pending::BrowserSignIn(_), _))
+        ) {
             return;
         }
         let Some((client, directory)) = self.client.clone().zip(local_daemon::config_dir()) else {
@@ -211,16 +244,20 @@ impl Servers {
             return;
         };
         view.error = None;
+        view.notice = None;
         let task = self
             .runtime
             .spawn(async move { request(client, directory).await });
-        view.request = Some(cx.spawn(async move |entity, cx| {
-            let result = task
-                .await
-                .map_err(anyhow::Error::from)
-                .and_then(|result| result);
-            let _ = entity.update(cx, |s, cx| s.connections_reply(result, cx));
-        }));
+        view.request = Some((
+            pending,
+            cx.spawn(async move |entity, cx| {
+                let result = task
+                    .await
+                    .map_err(anyhow::Error::from)
+                    .and_then(|result| result);
+                let _ = entity.update(cx, |s, cx| s.connections_reply(result, cx));
+            }),
+        ));
         cx.notify();
     }
 
@@ -230,7 +267,6 @@ impl Servers {
         };
         view.request = None;
         match result {
-            Ok(Reply::Inventory(inventory)) => view.inventory = Some(inventory),
             Ok(Reply::Setup {
                 service,
                 name,
@@ -250,6 +286,7 @@ impl Servers {
                 };
                 detail.select(detail.preferred_auth(), cx);
                 view.detail = Some(detail);
+                view.notice = None;
             }
             Ok(Reply::Authorization(authorization)) => {
                 let url = reqwest::Url::parse(&authorization.authorization_url);
@@ -259,17 +296,15 @@ impl Servers {
                     return;
                 }
                 cx.open_url(&authorization.authorization_url);
-                view.sign_in_url = Some(authorization.authorization_url);
-                view.notice = Some("Finish sign-in in your browser, then return here.".into());
-                self.poll_connection(authorization.connection_request_id, cx);
+                view.notice = None;
+                self.poll_connection(authorization, cx);
             }
             Ok(Reply::Status(status)) => {
-                view.sign_in_url = None;
                 if status.status == "connected" {
                     if let Some(detail) = &mut view.detail {
                         detail.adding_account = false;
                     }
-                    view.notice = Some("Account connected.".into());
+                    view.notice = Some("Connected".into());
                     self.refresh_connections(cx);
                 } else {
                     view.notice = None;
@@ -292,8 +327,10 @@ impl Servers {
                     }
                     detail.select(detail.selected, cx);
                 }
-                view.notice = Some("Sign-in setup saved for this device.".into());
                 self.begin_sign_in(service, None, cx);
+                if let Some(view) = &mut self.connections {
+                    view.notice = Some("Sign-in setup saved for this device.".into());
+                }
             }
             Ok(Reply::AccountChanged) => {
                 if let Some(detail) = &mut view.detail {
@@ -316,6 +353,7 @@ impl Servers {
                     actions: result.actions,
                     allowed: result.allowed.unwrap_or_default(),
                     search,
+                    feedback: None,
                 });
                 view.notice = None;
             }
@@ -324,7 +362,6 @@ impl Servers {
                 view.notice = Some("Agent access updated.".into());
             }
             Err(error) => {
-                view.sign_in_url = None;
                 view.notice = None;
                 view.error = Some(error.to_string());
             }
@@ -333,20 +370,45 @@ impl Servers {
     }
 
     fn refresh_connections(&mut self, cx: &mut Context<Self>) {
-        self.connections_request(
-            |client, directory| async move {
-                Ok(Reply::Inventory(
-                    client
-                        .connections(&directory, Method::GET, "connections", None)
-                        .await?,
-                ))
-            },
-            cx,
-        );
+        let Some(view) = &mut self.connections else {
+            return;
+        };
+        let Some((client, directory)) = self.client.clone().zip(local_daemon::config_dir()) else {
+            view.error = Some("Connect to the local Paperwing daemon.".into());
+            cx.notify();
+            return;
+        };
+        view.error = None;
+        // Keep the current page interactive while its inventory refreshes.
+        let fetch = self.runtime.spawn(async move {
+            client
+                .connections(&directory, Method::GET, "connections", None)
+                .await
+        });
+        view.inventory_request = Some(cx.spawn(async move |entity, cx| {
+            let result = fetch.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let _ = entity.update(cx, |s, cx| s.inventory_reply(result, cx));
+        }));
+        cx.notify();
+    }
+
+    fn inventory_reply(&mut self, result: Result<Inventory>, cx: &mut Context<Self>) {
+        let Some(view) = &mut self.connections else {
+            return;
+        };
+        view.inventory_request = None;
+        match result {
+            Ok(inventory) => view.inventory = Some(inventory),
+            Err(error) => {
+                view.error.get_or_insert_with(|| error.to_string());
+            }
+        }
+        cx.notify();
     }
 
     fn open_connection_provider(&mut self, service: String, name: String, cx: &mut Context<Self>) {
         self.connections_request(
+            Pending::OpeningPage,
             move |client, directory| async move {
                 let path = format!("connections/providers/{}", segment(&service));
                 let setup = client
@@ -364,6 +426,7 @@ impl Servers {
 
     fn begin_sign_in(&mut self, service: String, account: Option<String>, cx: &mut Context<Self>) {
         self.connections_request(
+            Pending::Submitting,
             move |client, directory| async move {
                 let body = json!({"service": service, "account": account});
                 Ok(Reply::Authorization(
@@ -376,40 +439,48 @@ impl Servers {
         );
     }
 
-    fn poll_connection(&mut self, id: String, cx: &mut Context<Self>) {
+    fn poll_connection(&mut self, authorization: Authorization, cx: &mut Context<Self>) {
         // Dropping the view stops the UI poll, even if the browser later completes OAuth.
-        let Some((client, directory)) = self.client.clone().zip(local_daemon::config_dir()) else {
-            return;
-        };
         let Some(view) = &mut self.connections else {
             return;
         };
+        let Some((client, directory)) = self.client.clone().zip(local_daemon::config_dir()) else {
+            view.error = Some("Reconnect to the local Paperwing daemon to check sign-in.".into());
+            cx.notify();
+            return;
+        };
         let runtime = self.runtime.handle().clone();
-        view.request = Some(cx.spawn(async move |entity, cx| {
-            let path = format!("connections/requests/{}", segment(&id));
-            let mut result = Ok(Reply::Status(RequestStatus {
-                status: "expired".into(),
-            }));
-            for _ in 0..305 {
-                let client = client.clone();
-                let directory = directory.clone();
-                let path = path.clone();
-                let request = runtime.spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    client
-                        .connections::<RequestStatus>(&directory, Method::GET, &path, None)
-                        .await
-                });
-                match request.await.map_err(anyhow::Error::from).and_then(|r| r) {
-                    Ok(status) if status.status == "initiated" => continue,
-                    outcome => {
-                        result = outcome.map(Reply::Status);
-                        break;
+        view.request = Some((
+            Pending::BrowserSignIn(authorization.authorization_url),
+            cx.spawn(async move |entity, cx| {
+                let path = format!(
+                    "connections/requests/{}",
+                    segment(&authorization.connection_request_id)
+                );
+                let mut result = Ok(Reply::Status(RequestStatus {
+                    status: "expired".into(),
+                }));
+                for _ in 0..305 {
+                    let client = client.clone();
+                    let directory = directory.clone();
+                    let path = path.clone();
+                    let request = runtime.spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        client
+                            .connections::<RequestStatus>(&directory, Method::GET, &path, None)
+                            .await
+                    });
+                    match request.await.map_err(anyhow::Error::from).and_then(|r| r) {
+                        Ok(status) if status.status == "initiated" => continue,
+                        outcome => {
+                            result = outcome.map(Reply::Status);
+                            break;
+                        }
                     }
                 }
-            }
-            let _ = entity.update(cx, |s, cx| s.connections_reply(result, cx));
-        }));
+                let _ = entity.update(cx, |s, cx| s.connections_reply(result, cx));
+            }),
+        ));
     }
 
     fn save_connection_form(&mut self, cx: &mut Context<Self>) {
@@ -465,7 +536,7 @@ impl Servers {
         let service = detail.service.clone();
         let account = detail.credential_account.clone();
         let kind = auth.kind.clone();
-        self.connections_request(move |client, directory| async move {
+        self.connections_request(Pending::Submitting, move |client, directory| async move {
             let provider = format!("connections/providers/{}", segment(&service));
             if kind == "oauth2" {
                 let client_id = values.remove("clientId").unwrap_or_else(|| json!(""));
@@ -499,6 +570,7 @@ impl Servers {
         }
         detail.confirm_disconnect = None;
         self.connections_request(
+            Pending::Submitting,
             move |client, directory| async move {
                 let path = format!("connections/accounts/{}", segment(&id));
                 client
@@ -529,6 +601,7 @@ impl Servers {
 
     fn show_account_actions(&mut self, id: String, cx: &mut Context<Self>) {
         self.connections_request(
+            Pending::OpeningPage,
             move |client, directory| async move {
                 let path = format!("connections/accounts/{}/actions", segment(&id));
                 let actions = client
@@ -551,6 +624,7 @@ impl Servers {
         let id = editor.account.clone();
         let body = json!({ "allowed": editor.allowed });
         self.connections_request(
+            Pending::Submitting,
             move |client, directory| async move {
                 let path = format!("connections/accounts/{}/actions", segment(&id));
                 client
@@ -563,30 +637,88 @@ impl Servers {
         );
     }
 
-    pub(super) fn connections_view(&self, view: &ConnectionsView, cx: &mut Context<Self>) -> Div {
+    pub(super) fn connections_view(
+        &self,
+        view: &ConnectionsView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let colors = crate::theme::palette(cx);
         let mut body = column().flex_1().min_h_0().min_w_0();
-        for (message, ink, background) in [
-            (&view.error, colors.warning, colors.warning_surface),
-            (&view.notice, colors.accent, colors.tint),
-        ] {
-            if let Some(message) = message {
-                body = body.child(
-                    label(message.clone(), text::UI, ink)
-                        .mx_6()
-                        .mt_3()
-                        .p_2()
-                        .rounded_md()
-                        .bg(rgb(background)),
-                );
-            }
+        if let Some(error) = &view.error {
+            body = body.child(
+                label(error.clone(), text::UI, colors.warning)
+                    .mx_6()
+                    .mt_3()
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(colors.warning_surface)),
+            );
         }
-        if view.request.is_some() {
-            let mut pending = row().m_6().flex_wrap().gap_2();
-            if let Some(url) = &view.sign_in_url {
-                let open = url.clone();
-                let copy = url.clone();
-                pending = pending
+        if let Some(notice) = &view.notice {
+            body = body.child(
+                row()
+                    .gap_2()
+                    .mx_6()
+                    .mt_3()
+                    .p_2()
+                    .rounded_md()
+                    .bg(rgb(colors.tint))
+                    .child(Icon::Check.draw(15., colors.accent))
+                    .child(label(notice.clone(), text::UI, colors.accent)),
+            );
+        }
+        let pending = view.request.as_ref().map(|(pending, _)| pending);
+        let page = if let Some(Pending::BrowserSignIn(url)) = pending {
+            self.browser_sign_in_wait(url, cx)
+        } else if let Some(Pending::Submitting) = pending {
+            column()
+                .m_6()
+                .child(label("Working…", text::UI, colors.muted))
+        } else if let Some(access) = &view.access {
+            self.connection_access(view, access, window, cx)
+        } else if let Some(detail) = &view.detail {
+            column().flex_1().min_h_0().child(page_scroll(
+                "connection-detail",
+                self.connection_detail(view, detail, cx)
+                    .w_full()
+                    .max_w(px(PAGE_WIDTH))
+                    .p_6(),
+            ))
+        } else {
+            self.connection_catalog(view, cx)
+        };
+        // One stable spring holds the previous depth, including across loading frames.
+        let depth = f32::from(u8::from(view.detail.is_some()) + u8::from(view.access.is_some()));
+        body.overflow_hidden().child(
+            page.relative()
+                .debug_selector(|| "connections-page".into())
+                .with_spring(
+                    "connections-navigation",
+                    SpringAnimation::new(crate::motion::SLIDE).to(depth),
+                    move |page, position| page.left(px(8. * (depth - position).clamp(-1., 1.))),
+                ),
+        )
+    }
+
+    fn browser_sign_in_wait(&self, url: &str, cx: &mut Context<Self>) -> Div {
+        let colors = crate::theme::palette(cx);
+        let open = url.to_owned();
+        let copy = url.to_owned();
+        column()
+            .m_6()
+            .gap_3()
+            .child(
+                row()
+                    .gap_2()
+                    .debug_selector(|| "waiting-for-browser".into())
+                    .child(crate::motion::run_spinner(colors.accent))
+                    .child(heading(colors, "Waiting for browser sign-in", text::BODY)),
+            )
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap_2()
                     .child(
                         action(colors, "reopen-sign-in", "Open browser", true)
                             .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&open))),
@@ -603,39 +735,42 @@ impl Servers {
                             cx.listener(|s, _, _, cx| {
                                 if let Some(view) = &mut s.connections {
                                     view.request = None;
-                                    view.sign_in_url = None;
                                     view.notice = None;
                                     cx.notify();
                                 }
                             }),
                         ),
-                    );
-            } else {
-                pending = pending.child(label("Loading connections…", text::UI, colors.muted));
-            }
-            body.child(pending)
-        } else if let Some(access) = &view.access {
-            body.child(self.connection_access(view, access, cx))
-        } else if let Some(detail) = &view.detail {
-            body.child(page_scroll(
-                "connection-detail",
-                self.connection_detail(view, detail, cx)
-                    .w_full()
-                    .max_w(px(PAGE_WIDTH))
-                    .p_6(),
-            ))
-        } else {
-            body.child(self.connection_catalog(view, cx))
-        }
+                    ),
+            )
     }
 
     fn connection_access(
         &self,
         view: &ConnectionsView,
         access: &AccessEditor,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let colors = crate::theme::palette(cx);
+        let (mut toggled_tool, mut bulk_highlight) = (None, 0.);
+        if let Some((change, started)) = &access.feedback
+            && !cx.reduce_motion()
+        {
+            let duration = match change {
+                SelectionChange::Tool(_) => Duration::from_millis(140),
+                SelectionChange::Bulk => Duration::from_millis(260),
+            };
+            let elapsed = cx.background_executor().now() - *started;
+            if elapsed < duration {
+                let progress =
+                    gpui::ease_out_quint()(elapsed.as_secs_f32() / duration.as_secs_f32());
+                match change {
+                    SelectionChange::Tool(id) => toggled_tool = Some((id, progress)),
+                    SelectionChange::Bulk => bulk_highlight = 1. - progress,
+                }
+                window.request_animation_frame();
+            }
+        }
         let mut header = column()
             .gap_2()
             .px_6()
@@ -678,6 +813,10 @@ impl Servers {
                                 {
                                     editor.allowed =
                                         editor.actions.iter().map(|a| a.id.clone()).collect();
+                                    editor.feedback = Some((
+                                        SelectionChange::Bulk,
+                                        cx.background_executor().now(),
+                                    ));
                                     cx.notify();
                                 }
                             }),
@@ -690,6 +829,10 @@ impl Servers {
                                     s.connections.as_mut().and_then(|v| v.access.as_mut())
                                 {
                                     editor.allowed.clear();
+                                    editor.feedback = Some((
+                                        SelectionChange::Bulk,
+                                        cx.background_executor().now(),
+                                    ));
                                     cx.notify();
                                 }
                             }),
@@ -706,15 +849,23 @@ impl Servers {
             .py_3()
             .border_t_1()
             .border_color(rgb(colors.border))
-            .child(label(
-                format!(
-                    "{} of {} selected",
-                    access.allowed.len(),
-                    access.actions.len()
-                ),
-                text::UI,
-                colors.text,
-            ))
+            .child(
+                label(
+                    format!(
+                        "{} of {} selected",
+                        access.allowed.len(),
+                        access.actions.len()
+                    ),
+                    text::UI,
+                    colors.text,
+                )
+                .rounded_md()
+                .px_2()
+                .py_1()
+                .bg(gpui::rgba(
+                    (colors.accent << 8) | (72. * bulk_highlight) as u32,
+                )),
+            )
             .child(div().flex_1())
             .child(
                 connection_button("cancel-account-actions", "Cancel", cx).on_click(cx.listener(
@@ -756,6 +907,16 @@ impl Servers {
         for entry in visible {
             let id = entry.id.clone();
             let checked = access.allowed.contains(&id);
+            let fill = match toggled_tool {
+                Some((tool, progress)) if tool == &id => {
+                    if checked {
+                        progress
+                    } else {
+                        1. - progress
+                    }
+                }
+                _ => f32::from(u8::from(checked)),
+            };
             let checkbox = row()
                 .flex_none()
                 .size(px(18.))
@@ -767,9 +928,16 @@ impl Servers {
                 } else {
                     colors.secondary
                 }))
-                .when(checked, |b| {
-                    b.bg(rgb(colors.accent))
-                        .child(Icon::Check.draw(13., colors.on_accent))
+                .when(fill > 0., |b| {
+                    b.child(
+                        row()
+                            .size_full()
+                            .rounded_sm()
+                            .justify_center()
+                            .bg(rgb(colors.accent))
+                            .opacity(fill)
+                            .child(Icon::Check.draw(13., colors.on_accent)),
+                    )
                 });
             rows = rows.child(
                 hit(format!("grant-{id}"))
@@ -808,6 +976,10 @@ impl Servers {
                             if !editor.allowed.remove(&id) {
                                 editor.allowed.insert(id.clone());
                             }
+                            editor.feedback = Some((
+                                SelectionChange::Tool(id.clone()),
+                                cx.background_executor().now(),
+                            ));
                             cx.notify();
                         }
                     })),
@@ -840,6 +1012,7 @@ impl Servers {
                         .on_click(cx.listener(|s, _, _, cx| {
                             if let Some(view) = &mut s.connections {
                                 view.detail = None;
+                                view.request = None;
                                 view.notice = None;
                                 view.error = None;
                                 s.refresh_connections(cx);
@@ -1436,6 +1609,149 @@ mod tests {
     use gpui::{TestAppContext, size};
 
     #[gpui::test]
+    fn back_restores_the_filtered_catalog_and_reverses_the_slide(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut s = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("servers.json")),
+                cx,
+            );
+            s.load = None;
+            s.show_connections(cx);
+            let providers: Vec<_> = (0..70)
+                .map(|i| {
+                    json!({
+                        "service": format!("mail-{i}"), "displayName": format!("Mail {i}")
+                    })
+                })
+                .collect();
+            s.inventory_reply(
+                Ok(serde_json::from_value(json!({"accounts":[], "providers":providers})).unwrap()),
+                cx,
+            );
+            s
+        });
+        cx.simulate_resize(size(px(960.), px(650.)));
+        cx.run_until_parked();
+        let search = cx.debug_bounds("connections-search").unwrap().center();
+        cx.simulate_click(search, Default::default());
+        cx.simulate_input("Mail");
+        cx.run_until_parked();
+        let scroll = cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                let catalog = s.connections.as_mut().unwrap();
+                catalog.limit += PAGE;
+                cx.notify();
+                catalog.catalog_scroll.clone()
+            })
+        });
+        cx.run_until_parked();
+        let position = cx
+            .debug_bounds("connections-service-list")
+            .unwrap()
+            .center();
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-320.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let offset = scroll.offset();
+        assert!(offset.y < px(0.));
+        let left = cx.debug_bounds("connections-page").unwrap().left();
+        cx.update(|_, app| {
+            app.set_reduce_motion(false);
+            view.update(app, |s, cx| {
+                s.connections_reply(
+                    Ok(Reply::Setup {
+                        service: "mail-42".into(),
+                        name: "Mail 42".into(),
+                        setup: serde_json::from_value(json!({"auth":[]})).unwrap(),
+                    }),
+                    cx,
+                )
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("connections-page").unwrap().left() > left);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.update(|window, app| window.draw(app).clear(app));
+        assert_eq!(cx.debug_bounds("connections-page").unwrap().left(), left);
+        let back = cx.debug_bounds("connections-back").unwrap().center();
+        cx.simulate_click(back, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("connections-page").unwrap().left() < left);
+        cx.update(|window, app| {
+            app.set_reduce_motion(true);
+            window.draw(app).clear(app);
+            let catalog = view.read(app).connections.as_ref().unwrap();
+            assert_eq!(catalog.search.read(app).text(), "Mail");
+            assert_eq!(catalog.limit, 2 * PAGE);
+        });
+        assert_eq!(cx.debug_bounds("connections-page").unwrap().left(), left);
+        assert_eq!(scroll.offset(), offset);
+    }
+
+    #[gpui::test]
+    fn sign_in_waits_for_confirmation_and_clears_on_cancel_or_failure(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut s = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("servers.json")),
+                cx,
+            );
+            s.load = None;
+            s.show_connections(cx);
+            // The connections client rejects remote profiles before reading a key or sending a request.
+            let profile = Profile::remote("Test", "https://example.invalid").unwrap();
+            s.client = Some(Daemon::new(&profile, Some("fixture"), None).unwrap());
+            s
+        });
+        let authorize = |s: &mut Servers, cx: &mut Context<Servers>| {
+            s.connections_reply(
+                Ok(Reply::Authorization(Authorization {
+                    authorization_url: "https://example.invalid/authorize".into(),
+                    connection_request_id: "fixture".into(),
+                })),
+                cx,
+            );
+        };
+        cx.update(|_, app| view.update(app, authorize));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("waiting-for-browser").is_some());
+        let stop = cx.debug_bounds("stop-sign-in-wait").unwrap().center();
+        cx.simulate_click(stop, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("waiting-for-browser").is_none());
+        for status in ["failed", "expired", "connected"] {
+            cx.update(|_, app| {
+                view.update(app, |s, cx| {
+                    authorize(s, cx);
+                    assert!(s.connections.as_ref().unwrap().notice.is_none());
+                    s.connections_reply(
+                        Ok(Reply::Status(RequestStatus {
+                            status: status.into(),
+                        })),
+                        cx,
+                    );
+                    let view = s.connections.as_ref().unwrap();
+                    assert_eq!(
+                        view.notice.as_deref(),
+                        (status == "connected").then_some("Connected")
+                    );
+                    if status != "connected" {
+                        assert!(view.error.is_some());
+                    }
+                })
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("waiting-for-browser").is_none());
+        }
+    }
+
+    #[gpui::test]
     fn manage_accounts_then_edit_filtered_permissions(cx: &mut TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -1453,7 +1769,7 @@ mod tests {
                 "accounts":[{"id":"work","service":"mail","authType":"api_key","alias":"work","displayName":"Work mail","status":"active"},
                     {"id":"public","service":"news","authType":"no_auth","alias":"default","displayName":"","status":"active"}]
             })).unwrap();
-            s.connections_reply(Ok(Reply::Inventory(inventory)), cx);
+            s.inventory_reply(Ok(inventory), cx);
             s
         });
         cx.simulate_resize(size(px(650.), px(660.)));
@@ -1555,14 +1871,14 @@ mod tests {
             server.load = None;
             server.status = Status::Connected;
             server.show_connections(cx);
-            server.connections_reply(Ok(Reply::Inventory(serde_json::from_value(json!({
+            server.inventory_reply(Ok(serde_json::from_value(json!({
                 "providers": [
                     {"service":"gmail","displayName":"Gmail","connectionMode":"setup_oauth"},
                     {"service":"googledrive","displayName":"Google Drive","connectionMode":"connect"},
                     {"service":"notion_mcp","displayName":"Notion MCP","connectionMode":"connect"}
                 ],
                 "accounts":[]
-            })).unwrap())), cx);
+            })).unwrap()), cx);
             server
         });
         cx.simulate_resize(size(px(1180.), px(745.)));
