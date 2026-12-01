@@ -19,7 +19,15 @@ Set `"openconnector": null` in `daemon.json` to disable the companion. To use a 
 
 The daemon waits for `/health` before loading MCP tools. If an automatically detected companion fails to start, Paperwing logs the error and continues starting the daemon. OpenConnector stops on daemon shutdown or unexpected exit. Windows uses process termination for shutdown, matching the upstream binary's behavior. [Upstream shutdown notes](https://github.com/oomol-lab/open-connector/blob/main/docs/single-binary.md#notes)
 
-## Connect accounts and grant access
+## Connect accounts in Paperwing
+
+Open **Connections** on the local Paperwing profile. **Connect Google** shows Gmail, Drive, Docs, and Sheets. Create a Google Web application OAuth client for your local OpenConnector callback, then enter its client ID and paste its secret on the provider’s setup screen. Paperwing reuses that configuration for Google services that still need setup. Choose **Connect** to give consent in the system browser. [Google OAuth setup](https://oomol.com/en/docs/openconnector-google-oauth-app/)
+
+For each account or service, open **Agent access**, select the exact actions the agent can use, and save. For example, select `gmail.send_email` to let the agent email an artifact by its published ID and revision. Agent action grants and disconnects take effect while the daemon is running. OpenConnector keeps the provider credentials locally.
+
+Use **MCP servers** for manual bindings, including remote profiles and separately managed MCP servers.
+
+## Manual OpenConnector bindings
 
 1. Configure a Google OAuth client and authorize the accounts in OpenConnector’s console. Register `http://localhost:3000/oauth/callback` with Google, using the configured port if it differs. [Google OAuth setup](https://oomol.com/en/docs/openconnector-google-oauth-app/)
 2. Create a runtime token in the console’s **Access** tab. Scope it to the intended account connections and actions, put its value in `PAPERWING_OPENCONNECTOR_TOKEN` in the daemon launch environment, and restart the daemon. [Runtime token permissions](https://github.com/oomol-lab/open-connector/blob/main/docs/runtime-api.md#access-surfaces)

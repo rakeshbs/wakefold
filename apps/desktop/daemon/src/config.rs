@@ -126,6 +126,7 @@ pub(crate) struct Runtime {
     pub(crate) mcp_servers: BTreeMap<String, McpServer>,
     openconnector: Option<openconnector::Companion>,
     pub(crate) connections: Option<Arc<crate::api::connections::Manager>>,
+    pub(crate) managed_openconnector: bool,
     pub(crate) chat_titles: bool,
     #[cfg(feature = "sandbox")]
     pub(crate) sandbox: Option<Arc<Sandbox>>,
@@ -182,10 +183,18 @@ impl Runtime {
             });
         // Keep the lock while stopping the companion if runtime construction fails.
         let state_lock = Arc::new(state_lock);
-        match Self::build_locked(config, remote, skills, provider, state_lock.clone()).await {
+        match Self::build_locked(
+            config,
+            remote,
+            skills,
+            provider,
+            state_lock.clone(),
+            connections,
+        )
+        .await
+        {
             Ok(mut runtime) => {
                 runtime.openconnector = openconnector;
-                runtime.connections = connections;
                 Ok(runtime)
             }
             Err(error) => {
@@ -203,9 +212,14 @@ impl Runtime {
         mut skills: BTreeMap<String, RegisteredSkill>,
         mut provider: impl FnMut(&str) -> Result<Box<dyn Provider>, DaemonError>,
         state_lock: Arc<File>,
+        connections: Option<Arc<crate::api::connections::Manager>>,
     ) -> Result<Self, DaemonError> {
-        let mut management =
-            management::McpManagement::new(&config, skills.keys().cloned().collect());
+        use crate::api::connections::tools;
+        let mut reserved_skills: std::collections::BTreeSet<_> = skills.keys().cloned().collect();
+        if connections.is_some() && !config.skills.contains_key(tools::SKILL) {
+            reserved_skills.insert(tools::SKILL.into());
+        }
+        let mut management = management::McpManagement::new(&config, reserved_skills);
         let publish = crate::package::Publish {
             #[cfg(feature = "sandbox")]
             read_peers: config
@@ -294,6 +308,14 @@ impl Runtime {
         skills
             .entry("artifacts".into())
             .or_insert_with(|| crate::files::skill(publish));
+        let managed_openconnector = if let (Some(manager), Entry::Vacant(slot)) =
+            (connections.as_ref(), skills.entry(tools::SKILL.into()))
+        {
+            slot.insert(tools::skill(manager.clone()));
+            true
+        } else {
+            false
+        };
         #[cfg(feature = "sandbox")]
         if let Some(sandbox) = &sandbox {
             skills
@@ -387,15 +409,28 @@ impl Runtime {
                 // Apply current run limits to saved roots and their children too.
                 let mut options = RunOptions::new(defaults.max_model_turns.get())
                     .with_token_budget(defaults.token_budget)
-                    .with_tool_grants(settings.tool_grants.iter().filter_map(|(name, saved)| {
-                        let current = defaults.tool_grants.get(name)?;
-                        let grant = if *current == ToolGrant::RequireApproval {
-                            *current
-                        } else {
-                            *saved
-                        };
-                        Some((name.as_str(), grant))
-                    }));
+                    .with_tool_grants(
+                        settings
+                            .tool_grants
+                            .iter()
+                            .filter_map(|(name, saved)| {
+                                let current = defaults.tool_grants.get(name)?;
+                                let grant = if *current == ToolGrant::RequireApproval {
+                                    *current
+                                } else {
+                                    *saved
+                                };
+                                Some((name.as_str(), grant))
+                            })
+                            .chain(tools::tool_names().into_iter().filter_map(|name| {
+                                if managed_openconnector && !settings.tool_grants.contains_key(name)
+                                {
+                                    defaults.tool_grants.get(name).map(|grant| (name, *grant))
+                                } else {
+                                    None
+                                }
+                            })),
+                    );
                 if let Some(limit) = settings.context_byte_budget {
                     options = options.with_context_byte_budget(limit.get());
                 }
@@ -416,7 +451,8 @@ impl Runtime {
             profiles,
             mcp_servers,
             openconnector: None,
-            connections: None,
+            connections,
+            managed_openconnector,
             chat_titles: config.chat_titles,
             #[cfg(feature = "sandbox")]
             sandbox,

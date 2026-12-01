@@ -1,4 +1,5 @@
 //! Local OpenConnector account management for the desktop Connections screen.
+pub(crate) mod tools;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
@@ -29,14 +30,23 @@ pub(crate) struct Manager {
     admin_token: String,
     desktop_token: String,
     http: Client,
+    state: std::path::PathBuf,
+    grants: tools::Grants,
 }
 
 impl Manager {
-    pub(crate) fn new(config: &Path, port: u16, admin_token: String) -> Result<Self, DaemonError> {
+    pub(crate) fn new(
+        config: &Path,
+        state: &Path,
+        port: u16,
+        admin_token: String,
+    ) -> Result<Self, DaemonError> {
         Ok(Self {
             origin: format!("http://127.0.0.1:{port}"),
             admin_token,
             desktop_token: desktop_token(config)?,
+            state: state.to_owned(),
+            grants: tools::Grants::open(state.join("openconnector").join("paperwing-grants.json"))?,
             http: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -61,6 +71,9 @@ impl Manager {
         }
         let response = request.send().await.map_err(|_| unavailable())?;
         let status = response.status();
+        if status == StatusCode::NO_CONTENT {
+            return serde_json::from_value(Value::Null).map_err(|_| unavailable());
+        }
         let payload: Value = response.json().await.map_err(|_| unavailable())?;
         if !status.is_success() {
             let message = match payload["errorCode"].as_str() {
@@ -89,13 +102,26 @@ impl Manager {
     }
 
     async fn account(&self, id: &str) -> Result<Account, ApiError> {
-        let account: Account = self
+        let account = self
             .request(
                 Method::GET,
                 &format!("/v1/connections/by-id/{}", segment(id)?),
                 None,
             )
-            .await?;
+            .await;
+        let account: Account = match account {
+            Ok(account) => account,
+            Err(ApiError(StatusCode::NOT_FOUND, _)) => self
+                .accounts()
+                .await?
+                .into_iter()
+                .find(|account| account.id == id && account.auth_type == "no_auth")
+                .ok_or(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "This connection is no longer available.",
+                ))?,
+            Err(error) => return Err(error),
+        };
         if account.scope.is_some() {
             return Err(ApiError(
                 StatusCode::NOT_FOUND,
@@ -103,6 +129,29 @@ impl Manager {
             ));
         }
         Ok(account)
+    }
+
+    async fn accounts(&self) -> Result<Vec<Account>, ApiError> {
+        let (mut accounts, virtual_connections): (Vec<Account>, Vec<Value>) = tokio::try_join!(
+            self.request(Method::GET, "/v1/connections", None),
+            self.request(Method::GET, "/api/connections", None),
+        )?;
+        accounts.retain(|account| account.scope.is_none());
+        accounts.extend(virtual_connections.into_iter().filter_map(|entry| {
+            if entry["virtual"] != true || entry["authType"] != "no_auth" {
+                return None;
+            }
+            Some(Account {
+                id: entry["id"].as_str()?.into(),
+                service: entry["service"].as_str()?.into(),
+                alias: "default".into(),
+                auth_type: "no_auth".into(),
+                status: "active".into(),
+                display_name: String::new(),
+                scope: None,
+            })
+        }));
+        Ok(accounts)
     }
 
     async fn require_local_oauth(&self, service: &str) -> Result<(), ApiError> {
@@ -203,6 +252,10 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/connections/requests", post(start_oauth))
         .route("/connections/requests/{id}", get(request_status))
         .route("/connections/accounts/{id}", delete(disconnect))
+        .route(
+            "/connections/accounts/{id}/actions",
+            get(tools::actions).put(tools::save_actions),
+        )
         .layer(map_response(|mut response: Response| async move {
             response.headers_mut().insert(
                 header::CACHE_CONTROL,
@@ -238,16 +291,15 @@ async fn inventory(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let manager = manager(&state, &headers)?;
-    let (mut providers, mut accounts): (Vec<Provider>, Vec<Account>) = tokio::try_join!(
+    let (mut providers, accounts): (Vec<Provider>, Vec<Account>) = tokio::try_join!(
         manager.request(Method::GET, "/api/providers", None),
-        manager.request(Method::GET, "/v1/connections", None),
+        manager.accounts(),
     )?;
     providers.sort_unstable_by(|a, b| {
         a.display_name
             .to_lowercase()
             .cmp(&b.display_name.to_lowercase())
     });
-    accounts.retain(|account| account.scope.is_none());
     Ok(Json(
         json!({ "providers": providers, "accounts": accounts }),
     ))
@@ -433,6 +485,7 @@ async fn start_oauth(
 
 impl Manager {
     async fn verify_local_account(&self, account: &Account) -> Result<(), ApiError> {
+        self.require_local_oauth(&account.service).await?;
         let summaries: Vec<Value> = self.request(Method::GET, "/api/connections", None).await?;
         let summary = summaries
             .iter()
@@ -481,6 +534,13 @@ async fn disconnect(
 ) -> Result<StatusCode, ApiError> {
     let manager = manager(&state, &headers)?;
     let account = manager.account(&id).await?;
+    if account.auth_type == "no_auth" {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Revoke the action grant for this service instead.",
+        ));
+    }
+    manager.set_actions(&account, Default::default()).await?;
     let _: Value = manager
         .request(
             Method::DELETE,

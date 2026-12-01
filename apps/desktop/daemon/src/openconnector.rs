@@ -173,7 +173,7 @@ impl Companion {
         state: &Path,
     ) -> Result<crate::api::connections::Manager, DaemonError> {
         let admin = Credentials::load(&state.join("openconnector"))?.admin_token;
-        crate::api::connections::Manager::new(config, self.port.get(), admin)
+        crate::api::connections::Manager::new(config, state, self.port.get(), admin)
     }
 
     pub(crate) async fn stop(mut self) {

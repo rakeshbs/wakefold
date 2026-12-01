@@ -128,17 +128,53 @@ impl HttpConfig {
         if loopback {
             http = http.no_proxy();
         }
-        let transport = StreamableHttpClientTransport::with_client(http.build()?, config);
-        Ok(client
-            .serve_with_lifecycle(
-                transport,
-                ClientLifecycleMode::Auto {
-                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-                    legacy_version: Some(ProtocolVersion::V_2025_11_25),
-                },
-            )
-            .await?)
+        connect_http(client, http.build()?, config).await
     }
+}
+
+async fn connect_http(
+    client: ClientConfig,
+    http: reqwest::Client,
+    config: StreamableHttpClientTransportConfig,
+) -> Result<RunningService<RoleClient, ClientConfig>, DaemonError> {
+    let transport = StreamableHttpClientTransport::with_client(http, config);
+    Ok(client
+        .serve_with_lifecycle(
+            transport,
+            ClientLifecycleMode::Auto {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                legacy_version: Some(ProtocolVersion::V_2025_11_25),
+            },
+        )
+        .await?)
+}
+
+pub(crate) async fn call_openconnector(
+    origin: &str,
+    bearer: String,
+    arguments: JsonValue,
+) -> Result<JsonValue, ToolError> {
+    let client = ClientConfig::new(
+        ClientCapabilities::default(),
+        Implementation::new("paperwing", env!("CARGO_PKG_VERSION")),
+    );
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| ToolError::new("Could not initialize the local MCP client."))?;
+    let config =
+        StreamableHttpClientTransportConfig::with_uri(format!("{origin}/mcp")).auth_header(bearer);
+    let mut service = timeout(START_TIMEOUT, connect_http(client, http, config))
+        .await
+        .map_err(|_| ToolError::new("OpenConnector MCP initialization timed out."))?
+        .map_err(|_| {
+            ToolError::new("Could not initialize OpenConnector MCP. Check the account grant.")
+        })?;
+    let result = call_mcp(service.peer(), "execute_action", &arguments).await;
+    let _ = service.close_with_timeout(STOP_TIMEOUT).await;
+    let result = result?;
+    Ok(result.get("structuredContent").cloned().unwrap_or(result))
 }
 
 pub(crate) struct McpServer {
@@ -244,24 +280,30 @@ impl Tool for McpTool {
     }
 
     async fn call(&self, arguments: &JsonValue) -> Result<JsonValue, ToolError> {
-        let arguments = arguments
-            .as_object()
-            .cloned()
-            .ok_or_else(|| ToolError::new("MCP arguments must be a JSON object"))?;
-        let request =
-            CallToolRequestParams::new(self.remote_name.clone()).with_arguments(arguments);
-        let response = timeout(CALL_TIMEOUT, self.client.call_tool_once(request))
-            .await
-            .map_err(|source| ToolError::with_source("MCP tool call timed out", source))?
-            .map_err(|source| ToolError::with_source("MCP tool call failed", source))?;
-        let CallToolResponse::Complete(mut result) = response else {
-            return Err(ToolError::new(
-                "MCP tool returned a task or requested additional input",
-            ));
-        };
-        result.meta = None;
-        serde_json::to_value(result).map_err(|source| {
-            ToolError::with_source("could not serialize the MCP tool result", source)
-        })
+        call_mcp(&self.client, &self.remote_name, arguments).await
     }
+}
+
+async fn call_mcp(
+    client: &Peer<RoleClient>,
+    remote_name: &str,
+    arguments: &JsonValue,
+) -> Result<JsonValue, ToolError> {
+    let arguments = arguments
+        .as_object()
+        .cloned()
+        .ok_or_else(|| ToolError::new("MCP arguments must be a JSON object"))?;
+    let request = CallToolRequestParams::new(remote_name.to_owned()).with_arguments(arguments);
+    let response = timeout(CALL_TIMEOUT, client.call_tool_once(request))
+        .await
+        .map_err(|source| ToolError::with_source("MCP tool call timed out", source))?
+        .map_err(|source| ToolError::with_source("MCP tool call failed", source))?;
+    let CallToolResponse::Complete(mut result) = response else {
+        return Err(ToolError::new(
+            "MCP tool returned a task or requested additional input",
+        ));
+    };
+    result.meta = None;
+    serde_json::to_value(result)
+        .map_err(|source| ToolError::with_source("could not serialize the MCP tool result", source))
 }

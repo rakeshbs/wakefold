@@ -93,7 +93,7 @@ async fn drive(runtime: &Runtime, stop: &CancellationToken) -> Result<(), Daemon
         .profiles
         .keys()
         .map(|settings| {
-            let root: Vec<_> = settings
+            let mut root: Vec<_> = settings
                 .catalog
                 .iter()
                 .filter_map(|(name, description)| {
@@ -105,6 +105,11 @@ async fn drive(runtime: &Runtime, stop: &CancellationToken) -> Result<(), Daemon
                         .map(|handlers| Skill::new(name, description, handlers))
                 })
                 .collect();
+            let service = crate::api::connections::tools::SKILL;
+            if runtime.managed_openconnector && !settings.catalog.contains_key(service) {
+                let skill = &runtime.skills[service];
+                root.push(Skill::new(service, &skill.description, &tools[service]));
+            }
             let child: Vec<_> = root
                 .iter()
                 .copied()

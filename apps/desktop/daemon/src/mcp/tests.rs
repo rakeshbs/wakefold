@@ -1,14 +1,17 @@
 use super::*;
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header::AUTHORIZATION};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::post};
 use serde_json::json;
 use tokio::net::TcpListener;
 
-async fn stateless_mcp(headers: HeaderMap, Json(request): Json<JsonValue>) -> Response {
-    // PATH is available even when the test binary is run directly. The server
-    // validates that the daemon resolves the reference for every request.
-    let expected = format!("Bearer {}", std::env::var("PATH").unwrap());
+async fn stateless_mcp(
+    State(token): State<String>,
+    headers: HeaderMap,
+    Json(request): Json<JsonValue>,
+) -> Response {
+    let expected = format!("Bearer {token}");
     if headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -37,6 +40,9 @@ async fn stateless_mcp(headers: HeaderMap, Json(request): Json<JsonValue>) -> Re
         Some("tools/call") if request["params"]["name"] == "list_connections" => {
             json!({"content":[{"type":"text","text":"connected"}]})
         }
+        Some("tools/call") if request["params"]["name"] == "execute_action" => {
+            json!({"structuredContent": request["params"]["arguments"], "content": []})
+        }
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
     Json(json!({"jsonrpc":"2.0", "id":id, "result": result})).into_response()
@@ -46,7 +52,9 @@ async fn stateless_mcp(headers: HeaderMap, Json(request): Json<JsonValue>) -> Re
 async fn discovers_and_calls_authenticated_stateless_http_tools() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-    let app = Router::new().route("/mcp", post(stateless_mcp));
+    let app = Router::new()
+        .route("/mcp", post(stateless_mcp))
+        .with_state(std::env::var("PATH").unwrap());
     let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
     let config: ServerConfig = serde_json::from_value(json!({
         "url": url, "bearer_token_env": "PATH"
@@ -64,5 +72,29 @@ async fn discovers_and_calls_authenticated_stateless_http_tools() {
         "connected"
     );
     mcp.close("connector").await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn managed_openconnector_calls_mcp_with_the_supplied_runtime_token() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let token = "test-per-account-token";
+    let app = Router::new()
+        .route("/mcp", post(stateless_mcp))
+        .with_state(token.to_owned());
+    let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+    let arguments = json!({ "actionId": "gmail.send_email", "connectionName": "work", "input": {
+        "attachments":[{"filename":"webapp.wakefold.zip", "contentBase64":"UEs="}]
+    }});
+    let result = call_openconnector(&origin, token.to_owned(), arguments.clone())
+        .await
+        .unwrap();
+    assert_eq!(result, arguments);
+    assert!(
+        call_openconnector(&origin, "ungranted".into(), arguments)
+            .await
+            .is_err()
+    );
     server.abort();
 }

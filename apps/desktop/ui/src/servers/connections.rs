@@ -1,10 +1,12 @@
 //! The local OpenConnector catalog and browser sign-in flow.
 use super::*;
 use crate::connection::connections::{
-    Account, Authorization, Field, Inventory, RequestStatus, Setup, segment,
+    Account, AccountAction, AccountActions, Authorization, Field, Inventory, RequestStatus, Setup,
+    segment,
 };
 use reqwest::Method;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 use std::future::Future;
 
 const GOOGLE_SERVICES: &[&str] = &["gmail", "googledrive", "googledocs", "googlesheets"];
@@ -16,9 +18,16 @@ pub(super) struct ConnectionsView {
     limit: usize,
     google: bool,
     detail: Option<Detail>,
+    access: Option<AccessEditor>,
     request: Option<Task<()>>,
     notice: Option<String>,
     error: Option<String>,
+}
+
+struct AccessEditor {
+    account: String,
+    actions: Vec<AccountAction>,
+    allowed: BTreeSet<String>,
 }
 
 struct Detail {
@@ -93,6 +102,8 @@ enum Reply {
     Status(RequestStatus),
     ClientSaved(String, String),
     AccountChanged,
+    Actions(String, AccountActions),
+    ActionsSaved,
 }
 
 impl Servers {
@@ -131,6 +142,7 @@ impl Servers {
             limit: PAGE,
             google: false,
             detail: None,
+            access: None,
             request: None,
             notice: None,
             error: None,
@@ -232,6 +244,22 @@ impl Servers {
             Ok(Reply::AccountChanged) => {
                 view.notice = Some("Connections updated.".into());
                 self.refresh_connections(cx);
+            }
+            Ok(Reply::Actions(account, mut result)) => {
+                result.actions.sort_by(|a, b| {
+                    (a.id != "gmail.send_email", &a.name)
+                        .cmp(&(b.id != "gmail.send_email", &b.name))
+                });
+                view.access = Some(AccessEditor {
+                    account,
+                    actions: result.actions,
+                    allowed: result.allowed.unwrap_or_default(),
+                });
+                view.notice = None;
+            }
+            Ok(Reply::ActionsSaved) => {
+                view.access = None;
+                view.notice = Some("Agent access updated.".into());
             }
             Err(error) => {
                 view.notice = None;
@@ -401,6 +429,41 @@ impl Servers {
         );
     }
 
+    fn show_account_actions(&mut self, id: String, cx: &mut Context<Self>) {
+        self.connections_request(
+            move |client, directory| async move {
+                let path = format!("connections/accounts/{}/actions", segment(&id));
+                let actions = client
+                    .connections(&directory, Method::GET, &path, None)
+                    .await?;
+                Ok(Reply::Actions(id, actions))
+            },
+            cx,
+        );
+    }
+
+    fn save_account_actions(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self
+            .connections
+            .as_ref()
+            .and_then(|view| view.access.as_ref())
+        else {
+            return;
+        };
+        let id = editor.account.clone();
+        let body = json!({ "allowed": editor.allowed });
+        self.connections_request(
+            move |client, directory| async move {
+                let path = format!("connections/accounts/{}/actions", segment(&id));
+                client
+                    .connections::<()>(&directory, Method::PUT, &path, Some(body))
+                    .await?;
+                Ok(Reply::ActionsSaved)
+            },
+            cx,
+        );
+    }
+
     pub(super) fn connections_view(&self, view: &ConnectionsView, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
         let mut body = page(colors, "Connections");
@@ -433,6 +496,8 @@ impl Servers {
                         },
                     ),
             );
+        } else if let Some(access) = &view.access {
+            body = body.child(self.connection_access(access, cx));
         } else if let Some(detail) = &view.detail {
             body = body.child(self.connection_detail(view, detail, cx));
         } else {
@@ -442,6 +507,60 @@ impl Servers {
             .flex_1()
             .min_h_0()
             .child(page_scroll("connections-content", body))
+    }
+
+    fn connection_access(&self, access: &AccessEditor, cx: &mut Context<Self>) -> Div {
+        let colors = crate::theme::palette(cx);
+        let mut body = column().gap_2().child(
+            row()
+                .gap_2()
+                .child(heading(colors, "Agent access", 19.).flex_1())
+                .child(
+                    connection_button("cancel-account-actions", "Cancel", cx).on_click(
+                        cx.listener(|s, _, _, cx| {
+                            if let Some(view) = &mut s.connections {
+                                view.access = None;
+                                view.error = None;
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                )
+                .child(
+                    action(colors, "save-account-actions", "Save access", true)
+                        .on_click(cx.listener(|s, _, _, cx| s.save_account_actions(cx))),
+                ),
+        );
+        for entry in &access.actions {
+            let id = entry.id.clone();
+            let checked = access.allowed.contains(&id);
+            body = body.child(
+                row()
+                    .gap_2()
+                    .justify_between()
+                    .py_1()
+                    .child(label(entry.name.clone(), text::BODY, colors.text))
+                    .child(
+                        action(
+                            colors,
+                            format!("grant-{id}"),
+                            if checked { "Allowed" } else { "Allow" },
+                            checked,
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(editor) =
+                                s.connections.as_mut().and_then(|view| view.access.as_mut())
+                            {
+                                if !editor.allowed.remove(&id) {
+                                    editor.allowed.insert(id.clone());
+                                }
+                                cx.notify();
+                            }
+                        })),
+                    ),
+            );
+        }
+        body
     }
 
     fn connection_catalog(&self, view: &ConnectionsView, cx: &mut Context<Self>) -> Div {
@@ -472,9 +591,14 @@ impl Servers {
         let Some(inventory) = &view.inventory else {
             return content;
         };
-        if !inventory.accounts.is_empty() {
+        let mut connected = inventory
+            .accounts
+            .iter()
+            .filter(|account| account.auth_type != "no_auth")
+            .peekable();
+        if connected.peek().is_some() {
             content = content.child(heading(colors, "Connected accounts", 17.));
-            for account in &inventory.accounts {
+            for account in connected {
                 let service = account.service.clone();
                 let name = inventory
                     .providers
@@ -608,22 +732,34 @@ impl Servers {
                 .iter()
                 .filter(|a| a.service == detail.service)
             {
-                let description = format!(
-                    "{} · {}",
-                    account_name(account),
-                    if account.status == "active" {
-                        "Connected"
-                    } else {
-                        "Needs attention"
-                    }
-                );
+                let no_auth = account.auth_type == "no_auth";
+                let description = if no_auth {
+                    "Available without sign-in".into()
+                } else {
+                    format!(
+                        "{} · {}",
+                        account_name(account),
+                        if account.status == "active" {
+                            "Connected"
+                        } else {
+                            "Needs attention"
+                        }
+                    )
+                };
                 let id = account.id.clone();
+                let action_account = id.clone();
                 let service = detail.service.clone();
                 let reconnect = id.clone();
                 let confirm = detail.confirm_disconnect.as_deref() == Some(&id);
                 let mut entry = row()
                     .gap_2()
-                    .child(label(description, text::BODY, colors.text).flex_1());
+                    .child(label(description, text::BODY, colors.text).flex_1())
+                    .child(
+                        connection_button(format!("account-actions-{id}"), "Agent access", cx)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.show_account_actions(action_account.clone(), cx)
+                            })),
+                    );
                 if account.auth_type == "oauth2" {
                     entry = entry.child(
                         connection_button(format!("reconnect-{id}"), "Reconnect", cx).on_click(
@@ -633,7 +769,7 @@ impl Servers {
                         ),
                     );
                 }
-                body = body.child(
+                body = body.child(entry.when(!no_auth, |entry| {
                     entry.child(
                         connection_button(
                             format!("disconnect-{id}"),
@@ -647,8 +783,8 @@ impl Servers {
                         .on_click(
                             cx.listener(move |s, _, _, cx| s.disconnect_account(id.clone(), cx)),
                         ),
-                    ),
-                );
+                    )
+                }));
             }
         }
         if detail.setup.auth.len() > 1 {
@@ -685,11 +821,7 @@ impl Servers {
             return body;
         };
         if auth.kind == "no_auth" {
-            return body.child(label(
-                "This service works without signing in.",
-                text::BODY,
-                colors.muted,
-            ));
+            return body;
         }
         let oauth = auth.kind == "oauth2";
         if oauth {

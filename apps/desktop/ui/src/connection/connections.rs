@@ -78,6 +78,18 @@ pub(crate) struct RequestStatus {
     pub status: String,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct AccountActions {
+    pub actions: Vec<AccountAction>,
+    pub allowed: Option<std::collections::BTreeSet<String>>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AccountAction {
+    pub id: String,
+    pub name: String,
+}
+
 impl Daemon {
     pub(crate) async fn connections<T: DeserializeOwned>(
         &self,
