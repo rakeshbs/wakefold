@@ -217,8 +217,11 @@ pub(super) async fn save_actions(
 
 pub(crate) fn skill(manager: Arc<Manager>) -> crate::config::RegisteredSkill {
     crate::config::RegisteredSkill {
-        description: "Use accounts and actions expressly granted in Paperwing Connections. List the available action schemas before calling an action.".into(),
-        tools: vec![Box::new(ListActions(manager.clone())), Box::new(Execute(manager))],
+        description: "Discover and use MCP services granted in Paperwing Connections.".into(),
+        tools: vec![
+            Box::new(ListActions(manager.clone())),
+            Box::new(Execute(manager)),
+        ],
     }
 }
 
@@ -230,6 +233,37 @@ struct ListActions(Arc<Manager>);
 
 #[async_trait]
 impl Tool for ListActions {
+    fn catalog_hint(&self) -> Option<String> {
+        let mut hint = String::from(
+            "For questions about MCP access or tasks involving a granted service, load openconnector and call list_actions to check available actions before answering or choosing web search.",
+        );
+        // A grant may be changing. Discovery can still use list_actions without holding up the run.
+        if let Ok(records) = self.0.grants.records.try_lock() {
+            let services: BTreeSet<_> = records
+                .values()
+                .flat_map(|grant| &grant.actions)
+                .filter_map(|action| action.split_once('.').map(|(service, _)| service))
+                .filter(|name| {
+                    !name.is_empty()
+                        && name.len() <= 80
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                })
+                .collect();
+            if !services.is_empty() {
+                hint.push_str(" Services with saved action grants: ");
+                let more = services.len() > 40;
+                hint.push_str(&services.into_iter().take(40).collect::<Vec<_>>().join(", "));
+                if more {
+                    hint.push_str(" and others");
+                }
+                hint.push('.');
+            }
+        }
+        Some(hint)
+    }
+
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             LIST,
@@ -260,7 +294,7 @@ impl Tool for ListActions {
             };
             if account.scope.is_some()
                 || account.status != "active"
-                || service.is_some_and(|s| s != account.service)
+                || service.is_some_and(|s| !s.eq_ignore_ascii_case(&account.service))
             {
                 continue;
             }
@@ -449,4 +483,67 @@ fn artifact_attachments(
             }))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wakefold::{
+        ModelRequest, ModelResponse, Provider, ProviderError, RunOptions, Skill, ToolGrant,
+    };
+
+    struct InspectCatalog;
+
+    #[async_trait]
+    impl Provider for InspectCatalog {
+        async fn complete_response(
+            &self,
+            request: ModelRequest<'_>,
+        ) -> Result<ModelResponse, ProviderError> {
+            let loader = request
+                .tools
+                .iter()
+                .find(|tool| tool.name == "load_skill")
+                .unwrap();
+            Ok(ModelResponse::Final(loader.description.clone()))
+        }
+    }
+
+    #[tokio::test]
+    async fn loader_shows_current_granted_services_before_any_tool_call() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path();
+        fs::create_dir(state.join("openconnector")).unwrap();
+        fs::write(
+            state.join("openconnector/paperwing-grants.json"),
+            json!({
+                "private-account-id": {"id":"private-id", "token":"private-token",
+                    "actions":["arxiv.search_papers", "arxiv.list_recent_papers"]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let manager = Arc::new(Manager::new(state, state, 3000, "admin".into()).unwrap());
+        let registered = skill(manager.clone());
+        let handlers: Vec<_> = registered.tools.iter().map(Box::as_ref).collect();
+        let skills = [Skill::new(SKILL, "Old saved skill description", &handlers)];
+        let catalog = |options| {
+            wakefold::run_with_options("Find papers on arXiv", &InspectCatalog, &skills, options)
+        };
+        let visible = catalog(RunOptions::new(1)).await.unwrap().answer;
+        assert!(visible.contains("arxiv"));
+        assert_eq!(visible.matches("arxiv").count(), 1);
+        assert!(!visible.contains("private-"));
+        let restricted = RunOptions::new(1)
+            .with_tool_grants([("openconnector.execute_action", ToolGrant::Allow)]);
+        assert!(!catalog(restricted).await.unwrap().answer.contains("arxiv"));
+        manager.grants.records.lock().await.clear();
+        assert!(
+            !catalog(RunOptions::new(1))
+                .await
+                .unwrap()
+                .answer
+                .contains("arxiv")
+        );
+    }
 }

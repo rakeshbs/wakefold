@@ -231,6 +231,12 @@ pub trait Tool: Send + Sync {
     /// Describe the tool to the model.
     fn spec(&self) -> ToolSpec;
 
+    /// Supply a short discovery hint for the skill loader at the start of each run.
+    /// The loader includes the hint only when this tool is granted.
+    fn catalog_hint(&self) -> Option<String> {
+        None
+    }
+
     /// Run the tool with arguments supplied by the model.
     ///
     /// Implementations should validate the arguments before using them.

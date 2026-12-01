@@ -120,6 +120,14 @@ impl<'a> RunSkills<'a> {
             {
                 write!(description, "\n{}: {}", skill.name, skill.description)
                     .expect("writing a skill description into a String succeeds");
+                for (spec, tool) in &tools {
+                    if options.tool_grant(&spec.name).is_some()
+                        && let Some(hint) = tool.catalog_hint()
+                    {
+                        description.push(' ');
+                        description.push_str(&hint);
+                    }
+                }
             }
             if available
                 .insert(
