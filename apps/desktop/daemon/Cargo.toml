@@ -11,8 +11,10 @@ sandbox = ["tokio/io-util", "tokio/sync"]
 wakefold-chat-ui = { path = "../chat-ui" }
 zip = { version = "9.8", default-features = false }
 async-trait = "0.1"
+base64 = "0.22"
 cap-fs-ext = "4"
 cap-std = "4"
+getrandom = "0.4"
 schemars = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 hyper = { version = "1", features = ["http1", "server"] }

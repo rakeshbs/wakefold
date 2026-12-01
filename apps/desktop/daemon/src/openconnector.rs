@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use serde::Deserialize;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::{Child, Command};
@@ -24,7 +25,8 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const LOCK_TIMEOUT: Duration = Duration::from_secs(8);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(150);
-const REQUIRED_ENV: &[&str] = &["OOMOL_CONNECT_ADMIN_TOKEN", "OOMOL_CONNECT_ENCRYPTION_KEY"];
+const ADMIN_TOKEN_ENV: &str = "OOMOL_CONNECT_ADMIN_TOKEN";
+const ENCRYPTION_KEY_ENV: &str = "OOMOL_CONNECT_ENCRYPTION_KEY";
 const HOST_ENV: &[&str] = &[
     "PATH",
     "HOME",
@@ -50,13 +52,57 @@ const HOST_ENV: &[&str] = &[
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
-    executable: PathBuf,
+    executable: Option<PathBuf>,
     #[serde(default = "default_port")]
     port: NonZeroU16,
 }
 
+pub(crate) fn installed_config() -> Option<Config> {
+    // A missing setting uses the locally installed binary. Explicit JSON null disables it.
+    Some(Config {
+        executable: None,
+        port: default_port(),
+    })
+}
+
 fn default_port() -> NonZeroU16 {
     NonZeroU16::new(3000).expect("the default port is nonzero")
+}
+
+impl Config {
+    pub(crate) async fn start(
+        self,
+        config_directory: &Path,
+        state_directory: &Path,
+    ) -> Result<Option<Companion>, DaemonError> {
+        if let Some(executable) = self.executable {
+            if executable.as_os_str().is_empty() {
+                return Err("Enter the OpenConnector executable path".into());
+            }
+            let executable = if executable.is_relative() && executable.components().count() > 1 {
+                config_directory.join(executable)
+            } else {
+                executable
+            };
+            return Companion::start(&executable, self.port, state_directory)
+                .await
+                .map(Some);
+        }
+
+        let executable = config_directory
+            .join("openconnector")
+            .join(format!("open-connector{}", std::env::consts::EXE_SUFFIX));
+        if !executable.is_file() {
+            return Ok(None);
+        }
+        match Companion::start(&executable, self.port, state_directory).await {
+            Ok(companion) => Ok(Some(companion)),
+            Err(error) => {
+                tracing::warn!(%error, "could not start the installed OpenConnector companion");
+                Ok(None)
+            }
+        }
+    }
 }
 
 pub(crate) struct Companion {
@@ -64,43 +110,31 @@ pub(crate) struct Companion {
 }
 
 impl Companion {
-    pub(crate) async fn start(
-        config: Config,
-        config_directory: &Path,
+    async fn start(
+        executable: &Path,
+        port: NonZeroU16,
         state_directory: &Path,
     ) -> Result<Self, DaemonError> {
-        if config.executable.as_os_str().is_empty() {
-            return Err("Enter the OpenConnector executable path".into());
-        }
-        let executable =
-            if config.executable.is_relative() && config.executable.components().count() > 1 {
-                config_directory.join(&config.executable)
-            } else {
-                config.executable
-            };
         let data_directory = state_directory.join("openconnector");
         let mut command = Command::new(std::env::current_exe()?);
         command
             .arg(SUPERVISE)
             .arg(executable)
             .arg(&data_directory)
-            .arg(config.port.to_string())
+            .arg(port.to_string())
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         // Keep daemon and MCP secrets out of the companion environment.
-        for key in HOST_ENV {
+        for key in HOST_ENV
+            .iter()
+            .copied()
+            .chain([ADMIN_TOKEN_ENV, ENCRYPTION_KEY_ENV])
+        {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
             }
-        }
-        for key in REQUIRED_ENV {
-            let value = std::env::var(key)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| format!("OpenConnector requires {key} in the daemon environment"))?;
-            command.env(key, value);
         }
         // The daemon handles terminal signals and closes the supervision pipe.
         #[cfg(unix)]
@@ -118,7 +152,7 @@ impl Companion {
         let mut reader = BufReader::new(output);
         let result = timeout(START_TIMEOUT, reader.read_line(&mut ready)).await;
         if matches!(result, Ok(Ok(_))) && ready.trim() == READY {
-            tracing::info!(port = config.port.get(), "OpenConnector ready");
+            tracing::info!(port = port.get(), "OpenConnector ready");
             return Ok(companion);
         }
         companion.stop().await;
@@ -141,6 +175,86 @@ impl Companion {
             Err(_) => tracing::warn!("OpenConnector is still shutting down"),
         }
     }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Credentials {
+    admin_token: String,
+    encryption_key: String,
+}
+
+impl Credentials {
+    fn load(directory: &Path) -> Result<Self, DaemonError> {
+        let path = directory.join("credentials.json");
+        let saved =
+            match File::open(&path) {
+                Ok(file) => Some(serde_json::from_reader::<_, Self>(file).map_err(|_| {
+                    format!("invalid OpenConnector credentials at {}", path.display())
+                })?),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+        match (
+            std::env::var(ADMIN_TOKEN_ENV),
+            std::env::var(ENCRYPTION_KEY_ENV),
+        ) {
+            (Ok(admin_token), Ok(encryption_key))
+                if !admin_token.trim().is_empty() && !encryption_key.trim().is_empty() =>
+            {
+                if saved
+                    .as_ref()
+                    .is_some_and(|saved| saved.encryption_key != encryption_key)
+                {
+                    return Err(
+                        "OpenConnector environment encryption key differs from the saved key"
+                            .into(),
+                    );
+                }
+                return Ok(Self {
+                    admin_token,
+                    encryption_key,
+                });
+            }
+            (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => {}
+            _ => {
+                return Err(format!(
+                    "Provide both {ADMIN_TOKEN_ENV} and {ENCRYPTION_KEY_ENV} or leave both unset"
+                )
+                .into());
+            }
+        }
+        if let Some(saved) = saved {
+            if saved.admin_token.trim().is_empty() || saved.encryption_key.trim().is_empty() {
+                return Err(
+                    "OpenConnector credentials contain an empty token or encryption key".into(),
+                );
+            }
+            return Ok(saved);
+        }
+        // An existing database may have been encrypted with an operator-supplied key.
+        if directory.join("connect.sqlite").try_exists()? {
+            return Err(format!("OpenConnector already has a database. Restore its credentials or provide {ADMIN_TOKEN_ENV} and {ENCRYPTION_KEY_ENV}").into());
+        }
+
+        let credentials = Self {
+            admin_token: random_secret()?,
+            encryption_key: random_secret()?,
+        };
+        let mut staging = tempfile::NamedTempFile::new_in(directory)?;
+        serde_json::to_writer(&mut staging, &credentials)?;
+        staging.as_file().sync_all()?;
+        staging
+            .persist_noclobber(path)
+            .map_err(|error| error.error)?;
+        Ok(credentials)
+    }
+}
+
+fn random_secret() -> Result<String, DaemonError> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| format!("could not generate OpenConnector credentials: {error}"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 pub(crate) async fn supervise(
@@ -167,11 +281,14 @@ pub(crate) async fn supervise(
         .map_err(|error| format!("OpenConnector cannot bind loopback port {port}: {error}"))?;
     drop(listener);
 
+    let credentials = Credentials::load(data_directory)?;
     let mut child = Command::new(executable)
         .env("HOST", "127.0.0.1")
         .env("PORT", port.to_string())
         .env("OOMOL_CONNECT_ORIGIN", format!("http://localhost:{port}"))
         .env("OOMOL_CONNECT_DATA_DIR", data_directory)
+        .env(ADMIN_TOKEN_ENV, credentials.admin_token)
+        .env(ENCRYPTION_KEY_ENV, credentials.encryption_key)
         .stdin(Stdio::null())
         .stdout(Stdio::from(io::stderr()))
         .stderr(Stdio::inherit())

@@ -1,29 +1,26 @@
 # Native OpenConnector companion
 
-Paperwing can supervise one native OpenConnector process per daemon state directory on macOS, Linux, and Windows. Download a pinned standalone binary for your OS and CPU, and check it against `SHA256SUMS` from the same release. [OpenConnector release binaries](https://github.com/oomol-lab/open-connector/blob/main/docs/single-binary.md#download)
+Paperwing starts the installed OpenConnector companion by default on macOS, Linux, and Windows. Download a pinned standalone binary for your OS and CPU, check it against `SHA256SUMS` from the same release, and install it beside `daemon.json` under `openconnector/open-connector` (`openconnector/open-connector.exe` on Windows). Set the executable bit on macOS and Linux. Paperwing starts the installed binary from disk on each daemon restart. [OpenConnector release binaries](https://github.com/oomol-lab/open-connector/blob/main/docs/single-binary.md#download)
 
-## Enable the companion
+## Open the console
 
-Add these fields to the daemon JSON:
+After starting the daemon, open the console at `http://localhost:3000`. Paperwing generates an admin token and encryption key on the first launch and saves them in `state_directory/openconnector/credentials.json`. Use the `admin_token` value to sign in to the console. Keep the credentials file with your data when backing up or moving the installation. Existing installations using `OOMOL_CONNECT_ADMIN_TOKEN` and `OOMOL_CONNECT_ENCRYPTION_KEY` in the daemon launch environment can keep using those values.
+
+Set `"openconnector": null` in `daemon.json` to disable the companion. To use a different loopback port, set `"openconnector": {"port": 3001}`. Keep the port stable for OAuth callbacks. To require a companion at a specific executable path, use an explicit configuration.
 
 ```json
 {
-  "allow_mcp_configuration": true,
   "openconnector": {
-    "executable": "./open-connector-darwin-arm64",
+    "executable": "./openconnector/open-connector",
     "port": 3000
   }
 }
 ```
 
-Use the filename for the host platform, such as `open-connector-linux-x64` or `open-connector-windows-x64.exe`. An absolute path works too. The `port` defaults to `3000`. Use a free loopback port and keep it stable for OAuth callbacks.
-
-Set `OOMOL_CONNECT_ADMIN_TOKEN` and `OOMOL_CONNECT_ENCRYPTION_KEY` to strong random values in the daemon launch environment. Start the daemon and open the console at `http://localhost:3000`. Credentials persist under `state_directory/openconnector`. Keep the same encryption key when restarting or backing up that directory.
-
-The daemon waits for `/health` before loading MCP tools. OpenConnector stops on daemon shutdown. The supervisor also stops it when the daemon exits unexpectedly. Windows uses process termination for shutdown, matching the upstream binary's behavior. [Upstream shutdown notes](https://github.com/oomol-lab/open-connector/blob/main/docs/single-binary.md#notes)
+The daemon waits for `/health` before loading MCP tools. If an automatically detected companion fails to start, Paperwing logs the error and continues starting the daemon. OpenConnector stops on daemon shutdown or unexpected exit. Windows uses process termination for shutdown, matching the upstream binary's behavior. [Upstream shutdown notes](https://github.com/oomol-lab/open-connector/blob/main/docs/single-binary.md#notes)
 
 ## Connect accounts and grant access
 
 1. Configure a Google OAuth client and authorize the accounts in OpenConnector’s console. Register `http://localhost:3000/oauth/callback` with Google, using the configured port if it differs. [Google OAuth setup](https://oomol.com/en/docs/openconnector-google-oauth-app/)
 2. Create a runtime token in the console’s **Access** tab. Scope it to the intended account connections and actions, put its value in `PAPERWING_OPENCONNECTOR_TOKEN` in the daemon launch environment, and restart the daemon. [Runtime token permissions](https://github.com/oomol-lab/open-connector/blob/main/docs/runtime-api.md#access-surfaces)
-3. In **MCP servers**, add a **Streamable HTTP** server at `http://127.0.0.1:3000/mcp` with `PAPERWING_OPENCONNECTOR_TOKEN` as the bearer token environment variable. Discover tools and grant them to a skill. Saved bindings take effect on daemon restart.
+3. Set `"allow_mcp_configuration": true` in `daemon.json` to edit MCP servers through the app. In **MCP servers**, add a **Streamable HTTP** server at `http://127.0.0.1:3000/mcp` with `PAPERWING_OPENCONNECTOR_TOKEN` as the bearer token environment variable. Discover tools and grant them to a skill. Saved bindings take effect on daemon restart.

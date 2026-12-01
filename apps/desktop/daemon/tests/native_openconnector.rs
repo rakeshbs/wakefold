@@ -1,6 +1,6 @@
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -16,7 +16,11 @@ use std::path::PathBuf;
 fn main() {
     assert!(std::env::var_os("OPENAI_API_KEY").is_none());
     assert!(std::env::var_os("PAPERWING_OPENCONNECTOR_TOKEN").is_none());
-    assert_eq!(std::env::var("OOMOL_CONNECT_ADMIN_TOKEN").unwrap(), "fixture-admin");
+    let admin = std::env::var("OOMOL_CONNECT_ADMIN_TOKEN").unwrap();
+    let key = std::env::var("OOMOL_CONNECT_ENCRYPTION_KEY").unwrap();
+    assert_eq!(admin.len(), 43);
+    assert_eq!(key.len(), 43);
+    assert_ne!(admin, key);
     let directory = PathBuf::from(std::env::var_os("OOMOL_CONNECT_DATA_DIR").unwrap());
     let host = std::env::var("HOST").unwrap();
     let port = std::env::var("PORT").unwrap();
@@ -33,9 +37,9 @@ fn main() {
 }
 "#;
 
-fn compile_fixture(directory: &Path) -> PathBuf {
+fn compile_fixture(directory: &Path) {
     let source = directory.join("fixture.rs");
-    let executable = directory.join(format!("openconnector{}", std::env::consts::EXE_SUFFIX));
+    let executable = directory.join(format!("open-connector{}", std::env::consts::EXE_SUFFIX));
     fs::write(&source, FIXTURE).unwrap();
     let output = std::process::Command::new("rustc")
         .arg(source)
@@ -48,7 +52,6 @@ fn compile_fixture(directory: &Path) -> PathBuf {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    executable
 }
 
 fn start_daemon(config: &Path) -> Child {
@@ -58,8 +61,8 @@ fn start_daemon(config: &Path) -> Child {
         .env_remove("WAKEFOLD_DESKTOP_SANDBOX")
         .env("OPENAI_API_KEY", "fixture-unused")
         .env("PAPERWING_OPENCONNECTOR_TOKEN", "fixture-mcp")
-        .env("OOMOL_CONNECT_ADMIN_TOKEN", "fixture-admin")
-        .env("OOMOL_CONNECT_ENCRYPTION_KEY", "fixture-key")
+        .env_remove("OOMOL_CONNECT_ADMIN_TOKEN")
+        .env_remove("OOMOL_CONNECT_ENCRYPTION_KEY")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .kill_on_drop(true)
@@ -103,7 +106,9 @@ async fn wait_for_companion_exit(address: SocketAddrV4) {
 #[tokio::test]
 async fn native_companion_follows_daemon_and_persists_its_data() {
     let directory = tempfile::tempdir().unwrap();
-    let executable = compile_fixture(directory.path());
+    let installation = directory.path().join("openconnector");
+    fs::create_dir(&installation).unwrap();
+    compile_fixture(&installation);
     let config = directory.path().join("daemon.json");
     let daemon_port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let companion_port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -120,7 +125,7 @@ async fn native_companion_follows_daemon_and_persists_its_data() {
         json!({
             "state_directory": "state", "bind": daemon.to_string(), "chat_titles": false,
             "defaults": {"model": "fixture", "max_model_turns": 3, "token_budget": 100},
-            "openconnector": {"executable": executable, "port": companion.port()},
+            "openconnector": {"port": companion.port()},
         })
         .to_string(),
     )
@@ -129,11 +134,28 @@ async fn native_companion_follows_daemon_and_persists_its_data() {
 
     let mut child = start_daemon(&config);
     wait_ready(daemon, &mut child).await;
+    let credentials_path = directory
+        .path()
+        .join("state/openconnector/credentials.json");
+    let credentials = fs::read(&credentials_path).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            fs::metadata(&credentials_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
     child.kill().await.unwrap();
     wait_for_companion_exit(companion).await;
 
     let mut child = start_daemon(&config);
     wait_ready(daemon, &mut child).await;
+    assert!(fs::read(&credentials_path).unwrap() == credentials);
     assert_eq!(
         fs::read_to_string(directory.path().join("state/openconnector/starts")).unwrap(),
         "started\nstarted\n"

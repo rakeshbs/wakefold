@@ -36,6 +36,7 @@ pub(crate) struct Config {
     skills: BTreeMap<String, SkillConfig>,
     #[serde(default)]
     mcp_servers: BTreeMap<String, ServerConfig>,
+    #[serde(default = "openconnector::installed_config")]
     openconnector: Option<openconnector::Config>,
     /// Ask the default model for a short title for each new chat.
     #[serde(default = "enabled")]
@@ -160,13 +161,9 @@ impl Runtime {
 
         let openconnector = match config.openconnector.take() {
             Some(settings) => {
-                let companion = openconnector::Companion::start(
-                    settings,
-                    &config.directory,
-                    &config.state_directory,
-                )
-                .await?;
-                Some(companion)
+                settings
+                    .start(&config.directory, &config.state_directory)
+                    .await?
             }
             None => None,
         };
