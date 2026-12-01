@@ -17,6 +17,16 @@ pub(crate) async fn serve(
     mut runtime: Runtime,
     stop: CancellationToken,
 ) -> Result<(), DaemonError> {
+    let result = serve_runtime(listener, &mut runtime, stop).await;
+    runtime.close_tools().await;
+    result
+}
+
+async fn serve_runtime(
+    listener: TcpListener,
+    runtime: &mut Runtime,
+    stop: CancellationToken,
+) -> Result<(), DaemonError> {
     if runtime.remote.is_none() && !listener.local_addr()?.ip().is_loopback() {
         return Err("daemon listener must be loopback".into());
     }
@@ -44,7 +54,7 @@ pub(crate) async fn serve(
         result
     };
     let scheduler = async {
-        let result = drive(&runtime, &stop).await;
+        let result = drive(runtime, &stop).await;
         stop.cancel();
         result
     };
@@ -63,9 +73,6 @@ pub(crate) async fn serve(
         }
     };
     let (http, scheduler, titles, ()) = tokio::join!(http, scheduler, titles, sandbox_maintenance);
-    for (name, server) in &mut runtime.mcp_servers {
-        server.close(name).await;
-    }
     // Titles are a convenience: a failure there leaves first requests as titles.
     if let Err(error) = titles {
         tracing::warn!(%error, "chat titles stopped");

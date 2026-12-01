@@ -57,5 +57,7 @@ jobs:
           sudo apt-get install -y libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
       - name: Test desktop
         run: cargo test --locked -p wakefold-desktop
+      - name: Test native OpenConnector lifecycle
+        run: cargo test --locked -p wakefold-daemon --test native_openconnector
       - name: Test reconnect, delegation, approvals and artifact revisions
         run: python apps/desktop/ui/tests/remote.py

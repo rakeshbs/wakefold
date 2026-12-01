@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub(crate) mod management;
 use serde::{Deserialize, Serialize};
@@ -12,10 +13,9 @@ use wakefold::{Provider, RunOptions, SendMessage, TimerWait, Tool, ToolGrant, Wa
 
 use crate::DaemonError;
 use crate::mcp::{McpServer, ServerConfig};
+use crate::openconnector;
 #[cfg(feature = "sandbox")]
 use crate::sandbox::{self, Sandbox, SandboxedCommand};
-#[cfg(feature = "sandbox")]
-use std::sync::Arc;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +36,7 @@ pub(crate) struct Config {
     skills: BTreeMap<String, SkillConfig>,
     #[serde(default)]
     mcp_servers: BTreeMap<String, ServerConfig>,
+    openconnector: Option<openconnector::Config>,
     /// Ask the default model for a short title for each new chat.
     #[serde(default = "enabled")]
     chat_titles: bool,
@@ -122,27 +123,27 @@ pub(crate) struct Runtime {
     pub(crate) guides: BTreeMap<&'static str, &'static str>,
     pub(crate) profiles: BTreeMap<wakefold::AgentSettings, SharedProfile>,
     pub(crate) mcp_servers: BTreeMap<String, McpServer>,
+    openconnector: Option<openconnector::Companion>,
     pub(crate) chat_titles: bool,
     #[cfg(feature = "sandbox")]
     pub(crate) sandbox: Option<Arc<Sandbox>>,
     pub(crate) management: std::sync::Arc<management::McpManagement>,
-    _state_lock: File,
+    _state_lock: Arc<File>,
 }
 
 impl Runtime {
     pub(crate) async fn build(
-        config: Config,
-        mut skills: BTreeMap<String, RegisteredSkill>,
-        mut provider: impl FnMut(&str) -> Result<Box<dyn Provider>, DaemonError>,
+        mut config: Config,
+        skills: BTreeMap<String, RegisteredSkill>,
+        provider: impl FnMut(&str) -> Result<Box<dyn Provider>, DaemonError>,
     ) -> Result<Self, DaemonError> {
         if config.remote.is_none() && !config.bind.ip().is_loopback() {
             return Err("daemon bind address must be loopback".into());
         }
-        let mut management =
-            management::McpManagement::new(&config, skills.keys().cloned().collect());
         let remote = config
             .remote
-            .map(|r| r.load(&config.directory))
+            .take()
+            .map(|settings| settings.load(&config.directory))
             .transpose()?;
         // Own the state directory before starting the configured server processes.
         fs::create_dir_all(&config.state_directory)?;
@@ -156,6 +157,44 @@ impl Runtime {
             .try_lock()
             .map_err(|error| format!("could not lock Wakefold state directory: {error}"))?;
         crate::private_workspace::migrate(&config.state_directory)?;
+
+        let openconnector = match config.openconnector.take() {
+            Some(settings) => {
+                let companion = openconnector::Companion::start(
+                    settings,
+                    &config.directory,
+                    &config.state_directory,
+                )
+                .await?;
+                Some(companion)
+            }
+            None => None,
+        };
+        // Keep the lock while stopping the companion if runtime construction fails.
+        let state_lock = Arc::new(state_lock);
+        match Self::build_locked(config, remote, skills, provider, state_lock.clone()).await {
+            Ok(mut runtime) => {
+                runtime.openconnector = openconnector;
+                Ok(runtime)
+            }
+            Err(error) => {
+                if let Some(companion) = openconnector {
+                    companion.stop().await;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn build_locked(
+        config: Config,
+        remote: Option<crate::remote::Remote>,
+        mut skills: BTreeMap<String, RegisteredSkill>,
+        mut provider: impl FnMut(&str) -> Result<Box<dyn Provider>, DaemonError>,
+        state_lock: Arc<File>,
+    ) -> Result<Self, DaemonError> {
+        let mut management =
+            management::McpManagement::new(&config, skills.keys().cloned().collect());
         let publish = crate::package::Publish {
             #[cfg(feature = "sandbox")]
             read_peers: config
@@ -355,7 +394,7 @@ impl Runtime {
         }
         management.capture_tools(&mcp_servers);
         Ok(Self {
-            management: std::sync::Arc::new(management),
+            management: Arc::new(management),
             remote,
             state_directory: config.state_directory,
             bind: config.bind,
@@ -365,10 +404,20 @@ impl Runtime {
             guides,
             profiles,
             mcp_servers,
+            openconnector: None,
             chat_titles: config.chat_titles,
             #[cfg(feature = "sandbox")]
             sandbox,
             _state_lock: state_lock,
         })
+    }
+
+    pub(crate) async fn close_tools(&mut self) {
+        for (name, server) in &mut self.mcp_servers {
+            server.close(name).await;
+        }
+        if let Some(companion) = self.openconnector.take() {
+            companion.stop().await;
+        }
     }
 }

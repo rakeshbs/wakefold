@@ -7,6 +7,7 @@ mod config;
 mod dashboard;
 mod files;
 mod mcp;
+mod openconnector;
 mod package;
 mod preview;
 mod private_workspace;
@@ -43,6 +44,24 @@ fn init_logging() -> Result<(), DaemonError> {
         .try_init()
 }
 
+fn shutdown_signal() -> Result<CancellationToken, DaemonError> {
+    let stop = CancellationToken::new();
+    let signal_stop = stop.clone();
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = terminate.recv() => {},
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+        signal_stop.cancel();
+    });
+    Ok(stop)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), DaemonError> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -66,6 +85,10 @@ async fn main() -> Result<(), DaemonError> {
                 std::io::stdout().lock(),
             )?;
         }
+        [command, executable, data_directory, port] if command == openconnector::SUPERVISE => {
+            let port = port.to_str().ok_or("invalid OpenConnector port")?.parse()?;
+            openconnector::supervise(executable, Path::new(data_directory), port).await?;
+        }
         [command, path] if command == "serve" => {
             init_logging()?;
             let config = Config::load(Path::new(path))?;
@@ -75,11 +98,18 @@ async fn main() -> Result<(), DaemonError> {
             if let Some(web) = web_search::skill_from_env()? {
                 skills.insert("web".into(), web);
             }
-            let runtime = Runtime::build(config, skills, |model| {
+            let stop = shutdown_signal()?;
+            let mut runtime = Runtime::build(config, skills, |model| {
                 Ok(Box::new(OpenAiProvider::new(model, &key)?))
             })
             .await?;
-            let listener = TcpListener::bind(runtime.bind).await?;
+            let listener = match TcpListener::bind(runtime.bind).await {
+                Ok(listener) => listener,
+                Err(error) => {
+                    runtime.close_tools().await;
+                    return Err(error.into());
+                }
+            };
             let scheme = if runtime.remote.is_some() {
                 "https"
             } else {
@@ -89,13 +119,6 @@ async fn main() -> Result<(), DaemonError> {
                 "Wakefold listening on {scheme}://{}",
                 listener.local_addr()?
             );
-            let stop = CancellationToken::new();
-            let signal_stop = stop.clone();
-            tokio::spawn(async move {
-                if tokio::signal::ctrl_c().await.is_ok() {
-                    signal_stop.cancel();
-                }
-            });
             server::serve(listener, runtime, stop).await?;
         }
         _ => return Err(USAGE.into()),
