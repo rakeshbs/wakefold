@@ -13,11 +13,13 @@ use super::*;
 pub(crate) const SKILL: &str = "openconnector";
 const LIST: &str = "list_actions";
 const EXECUTE: &str = "execute_action";
+// OpenConnector accepts at most 128 exact action rules per runtime token.
+const ACTIONS_PER_TOKEN: usize = 128;
 const ARTIFACT_LIMIT: u64 = 16 * 1024 * 1024;
 
 pub(super) struct Grants {
     path: PathBuf,
-    records: Mutex<BTreeMap<String, Grant>>,
+    records: Mutex<BTreeMap<String, AccountGrants>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -25,6 +27,32 @@ struct Grant {
     id: String,
     token: String,
     actions: BTreeSet<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct AccountGrants {
+    #[serde(flatten)]
+    first: Grant,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    additional: Vec<Grant>,
+}
+
+impl AccountGrants {
+    fn tokens(&self) -> impl Iterator<Item = &Grant> {
+        std::iter::once(&self.first).chain(&self.additional)
+    }
+
+    fn actions(&self) -> BTreeSet<&str> {
+        self.tokens()
+            .flat_map(|grant| grant.actions.iter().map(String::as_str))
+            .collect()
+    }
+
+    fn token_for(&self, action: &str) -> Option<&str> {
+        self.tokens()
+            .find(|grant| grant.actions.contains(action))
+            .map(|grant| grant.token.as_str())
+    }
 }
 
 impl Grants {
@@ -42,12 +70,30 @@ impl Grants {
         })
     }
 
-    fn save(&self, records: &BTreeMap<String, Grant>) -> Result<(), DaemonError> {
+    fn save_account(
+        &self,
+        records: &mut BTreeMap<String, AccountGrants>,
+        account: &str,
+        tokens: &[Grant],
+    ) -> Result<(), DaemonError> {
+        let mut next = records.clone();
+        if let Some((first, additional)) = tokens.split_first() {
+            next.insert(
+                account.to_owned(),
+                AccountGrants {
+                    first: first.clone(),
+                    additional: additional.to_vec(),
+                },
+            );
+        } else {
+            next.remove(account);
+        }
         let directory = self.path.parent().ok_or("missing grant directory")?;
         let mut temp = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(&mut temp, records)?;
+        serde_json::to_writer(&mut temp, &next)?;
         temp.as_file().sync_all()?;
         temp.persist(&self.path).map_err(|error| error.error)?;
+        *records = next;
         Ok(())
     }
 }
@@ -83,21 +129,17 @@ impl Manager {
         account: &Account,
         actions: BTreeSet<String>,
     ) -> Result<(), ApiError> {
-        if actions.len() > 128 {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "Grant at most 128 actions for one account.",
-            ));
-        }
         if !actions.is_empty() {
             if account.auth_type == "oauth2" {
                 self.verify_local_account(account).await?;
             }
-            let available = self.available_actions(&account.service).await?;
-            if actions
-                .iter()
-                .any(|id| !available.iter().any(|action| &action.id == id))
-            {
+            let available = self
+                .available_actions(&account.service)
+                .await?
+                .into_iter()
+                .map(|action| action.id)
+                .collect();
+            if !actions.is_subset(&available) {
                 return Err(ApiError(
                     StatusCode::BAD_REQUEST,
                     "Select actions from this provider’s catalog.",
@@ -105,61 +147,85 @@ impl Manager {
             }
         }
         let mut grants = self.grants.records.lock().await;
-        let mut next = grants.clone();
-        let current = grants.get(&account.id);
-        let mut created = None;
-        if actions.is_empty() {
-            if let Some(current) = current {
-                self.delete_token(&current.id).await?;
-            }
-            next.remove(&account.id);
-        } else {
-            let policy = json!({
-                "allowedActions": actions, "allowedConnections": [account.id],
-                "blockedActions": [], "allowedProxies": []
-            });
-            let mut updated = None;
-            if let Some(current) = current {
-                let path = format!("/api/runtime-tokens/{}", segment(&current.id)?);
-                match self
-                    .request::<Value>(Method::PUT, &path, Some(policy.clone()))
-                    .await
-                {
-                    Ok(_) => {
-                        updated = Some(Grant {
-                            actions: actions.clone(),
-                            ..current.clone()
-                        })
-                    }
-                    Err(ApiError(StatusCode::NOT_FOUND, _)) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            let grant = if let Some(updated) = updated {
-                updated
+        let mut tokens: Vec<_> = grants
+            .get(&account.id)
+            .into_iter()
+            .flat_map(AccountGrants::tokens)
+            .cloned()
+            .collect();
+        let selected: Vec<_> = actions.into_iter().collect();
+        // Persist each confirmed policy so a retry can resume after a partial save.
+        for (index, chunk) in selected.chunks(ACTIONS_PER_TOKEN).enumerate() {
+            let previous = tokens.get(index);
+            let grant = self.save_token(&account.id, chunk, previous).await?;
+            let created = previous.is_none_or(|old| old.id != grant.id);
+            if index == tokens.len() {
+                tokens.push(grant);
             } else {
-                let mut payload = policy;
-                payload["name"] = json!("Paperwing Connections");
-                let result: TokenCreated = self
-                    .request(Method::POST, "/api/runtime-tokens", Some(payload))
-                    .await?;
-                created = Some(result.record.id.clone());
-                Grant {
-                    id: result.record.id,
-                    token: result.token,
-                    actions,
-                }
-            };
-            next.insert(account.id.clone(), grant);
-        }
-        if let Err(error) = self.grants.save(&next) {
-            if let Some(id) = created {
-                let _ = self.delete_token(&id).await;
+                tokens[index] = grant;
             }
-            return Err(ApiError::internal(error));
+            if let Err(error) = self.grants.save_account(&mut grants, &account.id, &tokens) {
+                if created {
+                    let _ = self.delete_token(&tokens[index].id).await;
+                } else if let Some(old) =
+                    grants.get(&account.id).and_then(|g| g.tokens().nth(index))
+                {
+                    let _ = self.update_token(&old.id, &account.id, &old.actions).await;
+                }
+                return Err(ApiError::internal(error));
+            }
         }
-        *grants = next;
+        let required = selected.len().div_ceil(ACTIONS_PER_TOKEN);
+        for index in (required..tokens.len()).rev() {
+            self.delete_token(&tokens[index].id).await?;
+            tokens.pop();
+            self.grants
+                .save_account(&mut grants, &account.id, &tokens)
+                .map_err(ApiError::internal)?;
+        }
         Ok(())
+    }
+
+    async fn update_token(
+        &self,
+        id: &str,
+        account: &str,
+        actions: &BTreeSet<String>,
+    ) -> Result<Value, ApiError> {
+        let path = format!("/api/runtime-tokens/{}", segment(id)?);
+        self.request(Method::PUT, &path, Some(token_policy(account, actions)))
+            .await
+    }
+
+    async fn save_token(
+        &self,
+        account: &str,
+        chunk: &[String],
+        current: Option<&Grant>,
+    ) -> Result<Grant, ApiError> {
+        let actions = chunk.iter().cloned().collect();
+        if let Some(current) = current {
+            match self.update_token(&current.id, account, &actions).await {
+                Ok(_) => {
+                    return Ok(Grant {
+                        actions,
+                        ..current.clone()
+                    });
+                }
+                Err(ApiError(StatusCode::NOT_FOUND, _)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let mut policy = token_policy(account, &actions);
+        policy["name"] = json!("Paperwing Connections");
+        let result: TokenCreated = self
+            .request(Method::POST, "/api/runtime-tokens", Some(policy))
+            .await?;
+        Ok(Grant {
+            id: result.record.id,
+            token: result.token,
+            actions,
+        })
     }
 
     async fn delete_token(&self, id: &str) -> Result<(), ApiError> {
@@ -169,6 +235,13 @@ impl Manager {
             Err(error) => Err(error),
         }
     }
+}
+
+fn token_policy(account: &str, actions: &BTreeSet<String>) -> Value {
+    json!({
+        "allowedActions": actions, "allowedConnections": [account],
+        "blockedActions": [], "allowedProxies": []
+    })
 }
 
 #[derive(Deserialize)]
@@ -191,7 +264,7 @@ pub(super) async fn actions(
     let account = manager.account(&id).await?;
     let actions = manager.available_actions(&account.service).await?;
     let grants = manager.grants.records.lock().await;
-    let allowed = grants.get(&id).map(|grant| &grant.actions);
+    let allowed = grants.get(&id).map(AccountGrants::actions);
     Ok(Json(json!({
         "actions": actions.into_iter().map(|action| json!({"id": action.id, "name": action.name})).collect::<Vec<_>>(),
         "allowed": allowed
@@ -241,6 +314,7 @@ impl Tool for ListActions {
         if let Ok(records) = self.0.grants.records.try_lock() {
             let services: BTreeSet<_> = records
                 .values()
+                .flat_map(AccountGrants::tokens)
                 .flat_map(|grant| &grant.actions)
                 .filter_map(|action| action.split_once('.').map(|(service, _)| service))
                 .filter(|name| {
@@ -307,9 +381,10 @@ impl Tool for ListActions {
                         .map_err(tool_error)?,
                 );
             }
+            let allowed = record.actions();
             let actions = catalog[&account.service]
                 .iter()
-                .filter(|action| record.actions.contains(&action.id))
+                .filter(|action| allowed.contains(action.id.as_str()))
                 .map(|action| {
                     if service.is_some() {
                         json!(action)
@@ -385,14 +460,14 @@ impl Tool for Execute {
             .account(&execution.account)
             .await
             .map_err(tool_error)?;
-        let grant = manager
+        let token = manager
             .grants
             .records
             .lock()
             .await
             .get(&account.id)
-            .filter(|grant| grant.actions.contains(&execution.action))
-            .cloned()
+            .and_then(|record| record.token_for(&execution.action))
+            .map(str::to_owned)
             .ok_or_else(|| {
                 ToolError::new("This account action has not been granted in Paperwing Connections.")
             })?;
@@ -433,7 +508,7 @@ impl Tool for Execute {
                 .extend(attachments);
         }
         let params = json!({ "actionId": execution.action, "connectionName": account.alias, "input": execution.input });
-        crate::mcp::call_openconnector(&manager.origin, grant.token, params).await
+        crate::mcp::call_openconnector(&manager.origin, token, params).await
     }
 }
 
@@ -493,6 +568,86 @@ mod tests {
     };
 
     struct InspectCatalog;
+
+    #[tokio::test]
+    async fn bulk_grant_resumes_after_a_token_request_fails() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let selected = (0..=ACTIONS_PER_TOKEN)
+            .map(|index| format!("sample.tool_{index:03}"))
+            .collect::<BTreeSet<_>>();
+        let catalog = json!({"actions": selected.iter().map(|id| json!({
+            "id": id, "name": id, "description": "", "inputSchema": {}
+        })).collect::<Vec<_>>()});
+        async fn create_token(
+            State(creates): State<Arc<AtomicUsize>>,
+            Json(policy): Json<Value>,
+        ) -> (StatusCode, Json<Value>) {
+            assert_eq!(policy["allowedConnections"], json!(["work"]));
+            assert!(policy["allowedActions"].as_array().unwrap().len() <= ACTIONS_PER_TOKEN);
+            let attempt = creates.fetch_add(1, Ordering::SeqCst);
+            if attempt == 1 {
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+            }
+            let result = json!({
+                "record": {"id": format!("id{attempt}")},
+                "token": format!("token{attempt}")
+            });
+            (StatusCode::OK, Json(result))
+        }
+        let routes = Router::new()
+            .route("/api/providers/sample", get(async move || Json(catalog)))
+            .route("/api/runtime-tokens", post(create_token))
+            .route(
+                "/api/runtime-tokens/{id}",
+                put(async || Json(json!({}))).delete(async || StatusCode::NO_CONTENT),
+            )
+            .with_state(Arc::new(AtomicUsize::new(0)));
+        let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { axum::serve(socket, routes).await.unwrap() });
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir(root.join("openconnector")).unwrap();
+        let account: Account = serde_json::from_value(json!({
+            "id":"work","service":"sample","alias":"work","authType":"api_key","status":"active","displayName":""
+        })).unwrap();
+        let open = || Manager::new(root, root, port, "admin".into()).unwrap();
+        assert!(
+            open()
+                .set_actions(&account, selected.clone())
+                .await
+                .is_err()
+        );
+        let manager = open();
+        assert_eq!(
+            manager.grants.records.lock().await["work"].actions().len(),
+            ACTIONS_PER_TOKEN
+        );
+        manager
+            .set_actions(&account, selected.clone())
+            .await
+            .unwrap();
+        let reopened = open();
+        {
+            let records = reopened.grants.records.lock().await;
+            let saved = &records["work"];
+            assert_eq!(
+                saved.actions(),
+                selected.iter().map(String::as_str).collect()
+            );
+            assert_eq!(saved.token_for(selected.first().unwrap()), Some("token0"));
+            assert_eq!(saved.token_for(selected.last().unwrap()), Some("token2"));
+            assert_eq!(saved.token_for("other.tool"), None);
+        }
+        reopened
+            .set_actions(&account, BTreeSet::new())
+            .await
+            .unwrap();
+        assert!(open().grants.records.lock().await.is_empty());
+        server.abort();
+    }
 
     #[async_trait]
     impl Provider for InspectCatalog {

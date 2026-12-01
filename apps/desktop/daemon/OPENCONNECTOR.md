@@ -35,7 +35,7 @@ If a service shows **Set up sign-in**, the person setting up this device can cho
 
 For Google, **Open Google Cloud** takes you to **Clients**. Choose **Create client**, select **Web application**, then choose **Add URI** under **Authorized redirect URIs** and paste the copied address. After creating the client, enter its ID and secret in Paperwing and select **Save and open browser**. Each person signs in with their own Google account. Paperwing can reuse the saved client for Gmail, Drive, Docs, and Sheets on this device. **Open setup guide** includes the steps for enabling APIs and configuring consent in a new Google project. [Google OAuth setup for OpenConnector](https://oomol.com/en/docs/openconnector-google-oauth-app/)
 
-For each account or service, open **Agent access**, select the exact actions the agent can use, and save. For example, select `gmail.send_email` to let the agent email an artifact by its published ID and revision. Agent action grants and disconnects take effect while the daemon is running. OpenConnector keeps the provider credentials locally.
+For each account or service, open **Agent access** and choose the actions the agent can use. **Select all** and **Deselect all** apply to every action for that account, including actions hidden by search. Choose **Save access** to apply the selection. For example, select `gmail.send_email` to let the agent email an artifact by its published ID and revision. Agent action grants and disconnects take effect while the daemon is running. OpenConnector keeps the provider credentials locally.
 
 Use **MCP servers** for manual bindings, including remote profiles and separately managed MCP servers.
 

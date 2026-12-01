@@ -552,7 +552,8 @@ impl Servers {
                 let path = format!("connections/accounts/{}/actions", segment(&id));
                 client
                     .connections::<()>(&directory, Method::PUT, &path, Some(body))
-                    .await?;
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{error} Reopen Agent access to check the saved selection, or retry Save access."))?;
                 Ok(Reply::ActionsSaved)
             },
             cx,
@@ -659,11 +660,35 @@ impl Servers {
             .when_some(context, |h, name| {
                 h.child(label(name, text::UI, colors.muted))
             })
-            .child(catalog::search_field(&access.search, colors, cx))
             .child(
                 row()
                     .flex_wrap()
                     .gap_2()
+                    .child(
+                        connection_button("select-all-actions", "Select all", cx).on_click(
+                            cx.listener(|s, _, _, cx| {
+                                if let Some(editor) =
+                                    s.connections.as_mut().and_then(|v| v.access.as_mut())
+                                {
+                                    editor.allowed =
+                                        editor.actions.iter().map(|a| a.id.clone()).collect();
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        connection_button("deselect-all-actions", "Deselect all", cx).on_click(
+                            cx.listener(|s, _, _, cx| {
+                                if let Some(editor) =
+                                    s.connections.as_mut().and_then(|v| v.access.as_mut())
+                                {
+                                    editor.allowed.clear();
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    )
                     .child(
                         label(
                             format!("{} selected", access.allowed.len()),
@@ -687,7 +712,8 @@ impl Servers {
                         action(colors, "save-account-actions", "Save access", true)
                             .on_click(cx.listener(|s, _, _, cx| s.save_account_actions(cx))),
                     ),
-            );
+            )
+            .child(catalog::search_field(&access.search, colors, cx));
         let query = access.search.read(cx).text().trim().to_lowercase();
         let mut rows = column().px_6().pb_6().w_full().max_w(px(PAGE_WIDTH));
         let mut visible = access
@@ -1353,7 +1379,8 @@ mod tests {
         assert!(cx.debug_bounds("connection-field-0").is_some());
         cx.update(|_, app| view.update(app, |s, cx| {
             let actions = serde_json::from_value(json!({
-                "actions":[{"id":"mail.send","name":"Send mail"},{"id":"mail.read","name":"Read mail"}],
+                "actions":[{"id":"mail.send","name":"Send mail"},{"id":"mail.read","name":"Read mail"},
+                    {"id":"mail.archive","name":"Archive mail"}],
                 "allowed":["mail.read"]
             })).unwrap();
             s.connections_reply(Ok(Reply::Actions("work".into(), actions)), cx);
@@ -1365,18 +1392,38 @@ mod tests {
         let send = cx.debug_bounds("grant-mail.send").unwrap().center();
         cx.simulate_click(send, Default::default());
         cx.run_until_parked();
-        cx.update(|_, app| {
-            let editor = view
-                .read(app)
+        let selection = |app: &gpui::App| {
+            view.read(app)
                 .connections
                 .as_ref()
                 .unwrap()
                 .access
                 .as_ref()
-                .unwrap();
-            assert!(editor.allowed.contains("mail.read"));
-            assert!(editor.allowed.contains("mail.send"));
-        });
+                .unwrap()
+                .allowed
+                .clone()
+        };
+        assert_eq!(
+            cx.update(|_, app| selection(app)),
+            BTreeSet::from(["mail.read".into(), "mail.send".into()])
+        );
+        let select_all = cx.debug_bounds("select-all-actions").unwrap().center();
+        cx.simulate_click(select_all, Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, app| selection(app)),
+            BTreeSet::from([
+                "mail.archive".into(),
+                "mail.read".into(),
+                "mail.send".into()
+            ])
+        );
+        assert!(cx.debug_bounds("grant-mail.archive").is_none());
+        let deselect_all = cx.debug_bounds("deselect-all-actions").unwrap().center();
+        cx.simulate_click(deselect_all, Default::default());
+        cx.run_until_parked();
+        assert!(cx.update(|_, app| selection(app)).is_empty());
+        assert!(cx.debug_bounds("save-account-actions").is_some());
     }
 
     #[gpui::test]
