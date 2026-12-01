@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 
 const GOOGLE_SERVICES: &[&str] = &["gmail", "googledrive", "googledocs", "googlesheets"];
+const GOOGLE_CLIENTS_URL: &str = "https://console.cloud.google.com/apis/credentials";
 const PAGE: usize = 50;
 
 pub(super) struct ConnectionsView {
@@ -20,6 +21,7 @@ pub(super) struct ConnectionsView {
     detail: Option<Detail>,
     access: Option<AccessEditor>,
     request: Option<Task<()>>,
+    sign_in_url: Option<String>,
     notice: Option<String>,
     error: Option<String>,
 }
@@ -100,7 +102,7 @@ enum Reply {
     },
     Authorization(Authorization),
     Status(RequestStatus),
-    ClientSaved(String, String),
+    ClientSaved(String),
     AccountChanged,
     Actions(String, AccountActions),
     ActionsSaved,
@@ -144,6 +146,7 @@ impl Servers {
             detail: None,
             access: None,
             request: None,
+            sign_in_url: None,
             notice: None,
             error: None,
         });
@@ -215,10 +218,12 @@ impl Servers {
                     return;
                 }
                 cx.open_url(&authorization.authorization_url);
+                view.sign_in_url = Some(authorization.authorization_url);
                 view.notice = Some("Finish sign-in in your browser, then return here.".into());
                 self.poll_connection(authorization.connection_request_id, cx);
             }
             Ok(Reply::Status(status)) => {
+                view.sign_in_url = None;
                 if status.status == "connected" {
                     view.notice = Some("Account connected.".into());
                     self.refresh_connections(cx);
@@ -226,7 +231,7 @@ impl Servers {
                     view.notice = None;
                     view.error = Some(
                         match status.status.as_str() {
-                            "expired" => "Sign-in expired. Select Connect to try again.",
+                            "expired" => "Sign-in expired. Start a new sign-in to try again.",
                             "failed" => {
                                 "Sign-in was canceled or the provider could not complete it."
                             }
@@ -236,10 +241,16 @@ impl Servers {
                     );
                 }
             }
-            Ok(Reply::ClientSaved(service, name)) => {
-                view.notice = Some("OAuth client saved. Select Connect to sign in.".into());
-                view.detail = None;
-                self.open_connection_provider(service, name, cx);
+            Ok(Reply::ClientSaved(service)) => {
+                if let Some(detail) = &mut view.detail {
+                    if let Some(client) = &mut detail.setup.oauth_client {
+                        client.configured = true;
+                    }
+                    detail.edit_client = false;
+                    detail.select(detail.selected, cx);
+                }
+                view.notice = Some("OAuth client saved.".into());
+                self.begin_sign_in(service, None, cx);
             }
             Ok(Reply::AccountChanged) => {
                 view.notice = Some("Connections updated.".into());
@@ -262,6 +273,7 @@ impl Servers {
                 view.notice = Some("Agent access updated.".into());
             }
             Err(error) => {
+                view.sign_in_url = None;
                 view.notice = None;
                 view.error = Some(error.to_string());
             }
@@ -382,7 +394,6 @@ impl Servers {
             }
         }
         let service = detail.service.clone();
-        let name = detail.name.clone();
         let kind = auth.kind.clone();
         self.connections_request(move |client, directory| async move {
             let provider = format!("connections/providers/{}", segment(&service));
@@ -394,7 +405,7 @@ impl Servers {
                     "secretExtra": secret_extra, "shareGoogle": GOOGLE_SERVICES.contains(&service.as_str())
                 });
                 client.connections::<()>(&directory, Method::PUT, &format!("{provider}/oauth-client"), Some(body)).await?;
-                Ok(Reply::ClientSaved(service, name))
+                Ok(Reply::ClientSaved(service))
             } else {
                 let body = json!({"kind": kind, "values": values});
                 client.connections::<()>(&directory, Method::POST, &format!("{provider}/credentials"), Some(body)).await?;
@@ -478,23 +489,29 @@ impl Servers {
                 row()
                     .gap_3()
                     .child(label("Waiting for OpenConnector…", text::UI, colors.muted))
-                    .when(
-                        view.notice
-                            .as_deref()
-                            .is_some_and(|notice| notice.starts_with("Finish sign-in")),
-                        |bar| {
-                            bar.child(
-                                connection_button("stop-sign-in-wait", "Stop waiting", cx)
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        if let Some(view) = &mut s.connections {
-                                            view.request = None;
-                                            view.notice = None;
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
-                        },
-                    ),
+                    .when_some(view.sign_in_url.as_deref(), |bar, url| {
+                        let url = url.to_owned();
+                        bar.child(
+                            connection_button("copy-sign-in-link", "Copy sign-in link", cx)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        url.clone(),
+                                    ));
+                                })),
+                        )
+                        .child(
+                            connection_button("stop-sign-in-wait", "Stop waiting", cx).on_click(
+                                cx.listener(|s, _, _, cx| {
+                                    if let Some(view) = &mut s.connections {
+                                        view.request = None;
+                                        view.sign_in_url = None;
+                                        view.notice = None;
+                                        cx.notify();
+                                    }
+                                }),
+                            ),
+                        )
+                    }),
             );
         } else if let Some(access) = &view.access {
             body = body.child(self.connection_access(access, cx));
@@ -796,7 +813,7 @@ impl Servers {
                         format!("auth-{index}"),
                         auth.label.clone().unwrap_or_else(|| {
                             match auth.kind.as_str() {
-                                "oauth2" => "Browser sign-in",
+                                "oauth2" => "OAuth",
                                 "api_key" => "API key",
                                 "custom_credential" => "Credentials",
                                 _ => "No sign-in",
@@ -825,6 +842,7 @@ impl Servers {
         }
         let oauth = auth.kind == "oauth2";
         if oauth {
+            let google = GOOGLE_SERVICES.contains(&detail.service.as_str());
             let configured = detail
                 .setup
                 .oauth_client
@@ -836,11 +854,21 @@ impl Servers {
                     row()
                         .gap_2()
                         .child(
-                            action(colors, "connections-sign-in", "Connect", true).on_click(
-                                cx.listener(move |s, _, _, cx| {
+                            action(
+                                colors,
+                                "connections-sign-in",
+                                if google {
+                                    "Sign in with Google"
+                                } else {
+                                    "Open browser to sign in"
+                                },
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, _, cx| {
                                     s.begin_sign_in(service.clone(), None, cx);
-                                }),
-                            ),
+                                },
+                            )),
                         )
                         .child(
                             connection_button("edit-local-oauth-client", "Edit OAuth client", cx)
@@ -856,15 +884,41 @@ impl Servers {
                 );
             } else {
                 body = body.child(heading(colors, "Set up OAuth client", 17.));
-                if let Some(client) = &detail.setup.oauth_client {
+                if google {
                     body = body.child(label(
-                        format!("Callback URI  {}", client.expected_redirect_uri),
+                        "Add a Google Web application OAuth client once to enable browser sign-in.",
                         text::UI,
                         colors.muted,
                     ));
+                    body = body.child(
+                        row().child(
+                            connection_button("open-google-oauth-clients", "Open Google Cloud", cx)
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| cx.open_url(GOOGLE_CLIENTS_URL)),
+                                ),
+                        ),
+                    );
                 }
-                if GOOGLE_SERVICES.contains(&detail.service.as_str()) {
-                    body = body.child(label("Use a Google Web application client. Paperwing reuses it for Google services that still need setup.", text::UI, colors.muted));
+                if let Some(client) = &detail.setup.oauth_client {
+                    let callback = client.expected_redirect_uri.clone();
+                    body = body.child(
+                        row()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(label(
+                                format!("Callback URI  {callback}"),
+                                text::UI,
+                                colors.muted,
+                            ))
+                            .child(
+                                connection_button("copy-oauth-callback", "Copy callback URI", cx)
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            callback.clone(),
+                                        ));
+                                    })),
+                            ),
+                    );
                 }
             }
         }
@@ -928,7 +982,7 @@ impl Servers {
                     colors,
                     "connection-save-form",
                     if oauth {
-                        "Save OAuth client"
+                        "Save and open browser"
                     } else {
                         "Connect"
                     },
@@ -953,5 +1007,56 @@ fn account_name(account: &Account) -> &str {
         &account.alias
     } else {
         &account.display_name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, size};
+
+    #[gpui::test]
+    fn google_setup_exposes_the_correct_browser_action(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut server = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("servers.json")),
+                cx,
+            );
+            server.load = None;
+            server.status = Status::Connected;
+            server.show_connections(cx);
+            server.connections_reply(
+                Ok(Reply::Setup {
+                    service: "gmail".into(),
+                    name: "Gmail".into(),
+                    setup: serde_json::from_value(json!({
+                        "auth": [{"type": "oauth2"}, {"type": "custom_credential"}],
+                        "oauthClient": {
+                            "configured": false,
+                            "expectedRedirectUri": "http://localhost:3000/oauth/callback"
+                        }
+                    }))
+                    .unwrap(),
+                }),
+                cx,
+            );
+            server
+        });
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("open-google-oauth-clients").is_some());
+        assert!(cx.debug_bounds("copy-oauth-callback").is_some());
+        assert!(cx.debug_bounds("connections-sign-in").is_none());
+
+        cx.update(|_, app| {
+            view.update(app, |server, cx| {
+                server.connections_reply(Ok(Reply::ClientSaved("gmail".into())), cx);
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("open-google-oauth-clients").is_none());
+        assert!(cx.debug_bounds("connections-sign-in").is_some());
     }
 }
