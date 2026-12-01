@@ -1,5 +1,7 @@
 //! Local HTTP endpoints and resumable journal streams.
 
+pub(crate) mod connections;
+
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -32,6 +34,7 @@ struct AppState {
     ui: Arc<Mutex<crate::chat_ui::Cache>>,
     stop: CancellationToken,
     management: Arc<crate::config::management::McpManagement>,
+    connections: Option<Arc<connections::Manager>>,
 }
 
 impl AppState {
@@ -73,10 +76,12 @@ pub(crate) fn router(
     workspace_root: std::path::PathBuf,
     defaults: wakefold::AgentSettings,
     management: Arc<crate::config::management::McpManagement>,
+    connections: Option<Arc<connections::Manager>>,
     stop: CancellationToken,
     bearer: Option<Arc<str>>,
 ) -> Router {
     Router::new()
+        .merge(connections::routes())
         .route("/mcp", get(mcp_inventory))
         .route("/mcp/discover", post(discover_mcp))
         .route("/mcp/servers/{name}", post(save_mcp))
@@ -126,6 +131,7 @@ pub(crate) fn router(
             defaults: Arc::new(defaults),
             ui: Default::default(),
             management,
+            connections,
             stop,
         })
 }

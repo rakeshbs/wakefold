@@ -1,0 +1,492 @@
+//! Local OpenConnector account management for the desktop Connections screen.
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Json;
+use axum::Router;
+use axum::extract::{Path as RoutePath, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::map_response;
+use axum::response::Response;
+use axum::routing::{delete, get, post, put};
+use reqwest::{Client, Method, Url};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use subtle::ConstantTimeEq;
+
+use super::{ApiError, AppState};
+use crate::DaemonError;
+
+const GOOGLE_SERVICES: &[&str] = &["gmail", "googledrive", "googledocs", "googlesheets"];
+const GMAIL_SEND: &str = "https://www.googleapis.com/auth/gmail.send";
+
+pub(crate) struct Manager {
+    origin: String,
+    admin_token: String,
+    desktop_token: String,
+    http: Client,
+}
+
+impl Manager {
+    pub(crate) fn new(config: &Path, port: u16, admin_token: String) -> Result<Self, DaemonError> {
+        Ok(Self {
+            origin: format!("http://127.0.0.1:{port}"),
+            admin_token,
+            desktop_token: desktop_token(config)?,
+            http: Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(12))
+                .build()?,
+        })
+    }
+
+    async fn request<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<T, ApiError> {
+        let mut request = self
+            .http
+            .request(method, format!("{}{path}", self.origin))
+            .bearer_auth(&self.admin_token);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.map_err(|_| unavailable())?;
+        let status = response.status();
+        let payload: Value = response.json().await.map_err(|_| unavailable())?;
+        if !status.is_success() {
+            let message = match payload["errorCode"].as_str() {
+                Some("oauth_client_config_required") => {
+                    "Configure the provider’s OAuth client first."
+                }
+                Some("connection_request_not_found") => {
+                    "This sign-in request is no longer available."
+                }
+                _ if status == StatusCode::NOT_FOUND => {
+                    "OpenConnector could not find this provider or account."
+                }
+                _ if status.is_client_error() => {
+                    "OpenConnector rejected the request. Check the provider settings and credentials."
+                }
+                _ => return Err(unavailable()),
+            };
+            return Err(ApiError(status, message));
+        }
+        let value = if path.starts_with("/v1/") {
+            payload.get("data").cloned().ok_or_else(unavailable)?
+        } else {
+            payload
+        };
+        serde_json::from_value(value).map_err(|_| unavailable())
+    }
+
+    async fn account(&self, id: &str) -> Result<Account, ApiError> {
+        let account: Account = self
+            .request(
+                Method::GET,
+                &format!("/v1/connections/by-id/{}", segment(id)?),
+                None,
+            )
+            .await?;
+        if account.scope.is_some() {
+            return Err(ApiError(
+                StatusCode::NOT_FOUND,
+                "This connection is outside the local profile.",
+            ));
+        }
+        Ok(account)
+    }
+
+    async fn require_local_oauth(&self, service: &str) -> Result<(), ApiError> {
+        let source: Value = self
+            .request(
+                Method::GET,
+                &format!("/api/oauth/sources/{}", segment(service)?),
+                None,
+            )
+            .await?;
+        if source["mode"] != "local" {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Set the provider’s OAuth source to Local in OpenConnector.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn desktop_token(config: &Path) -> Result<String, DaemonError> {
+    let path = config.join("connections.key");
+    match fs::read_to_string(&path) {
+        Ok(token) => return validate_token(token),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let token = crate::openconnector::random_secret()?;
+    let mut staging = tempfile::NamedTempFile::new_in(config)?;
+    staging.write_all(token.as_bytes())?;
+    staging.as_file().sync_all()?;
+    match staging.persist_noclobber(&path) {
+        Ok(_) => Ok(token),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            validate_token(fs::read_to_string(path)?)
+        }
+        Err(error) => Err(error.error.into()),
+    }
+}
+
+fn validate_token(token: String) -> Result<String, DaemonError> {
+    if token.len() == 43
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Ok(token);
+    }
+    Err("invalid local Connections access key".into())
+}
+
+fn segment(id: &str) -> Result<String, ApiError> {
+    if id.is_empty() || id.len() > 256 || id == "." || id == ".." || id.contains(['/', '\\']) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Invalid connection identifier.",
+        ));
+    }
+    Ok(percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC).to_string())
+}
+
+fn unavailable() -> ApiError {
+    ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "The local OpenConnector is unavailable.",
+    )
+}
+
+fn manager(state: &AppState, headers: &HeaderMap) -> Result<Arc<Manager>, ApiError> {
+    let manager = state.connections.as_ref().ok_or_else(unavailable)?;
+    let supplied = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    if !supplied
+        .is_some_and(|token| bool::from(manager.desktop_token.as_bytes().ct_eq(token.as_bytes())))
+    {
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "A desktop Connections access key is required.",
+        ));
+    }
+    Ok(manager.clone())
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/connections", get(inventory))
+        .route("/connections/providers/{service}", get(setup))
+        .route(
+            "/connections/providers/{service}/oauth-client",
+            put(save_client),
+        )
+        .route(
+            "/connections/providers/{service}/credentials",
+            post(save_credentials),
+        )
+        .route("/connections/requests", post(start_oauth))
+        .route("/connections/requests/{id}", get(request_status))
+        .route("/connections/accounts/{id}", delete(disconnect))
+        .layer(map_response(|mut response: Response| async move {
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                "no-store".parse().expect("static header"),
+            );
+            response
+        }))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Provider {
+    service: String,
+    display_name: String,
+    auth_types: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Account {
+    id: String,
+    service: String,
+    alias: String,
+    auth_type: String,
+    status: String,
+    display_name: String,
+    #[serde(default, skip_serializing)]
+    scope: Option<String>,
+}
+
+async fn inventory(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let manager = manager(&state, &headers)?;
+    let (mut providers, mut accounts): (Vec<Provider>, Vec<Account>) = tokio::try_join!(
+        manager.request(Method::GET, "/api/providers", None),
+        manager.request(Method::GET, "/v1/connections", None),
+    )?;
+    providers.sort_unstable_by(|a, b| {
+        a.display_name
+            .to_lowercase()
+            .cmp(&b.display_name.to_lowercase())
+    });
+    accounts.retain(|account| account.scope.is_none());
+    Ok(Json(
+        json!({ "providers": providers, "accounts": accounts }),
+    ))
+}
+
+async fn setup(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RoutePath(service): RoutePath<String>,
+) -> Result<Json<Value>, ApiError> {
+    let manager = manager(&state, &headers)?;
+    let details: Value = manager
+        .request(
+            Method::GET,
+            &format!("/v1/providers/{}/setup", segment(&service)?),
+            None,
+        )
+        .await?;
+    Ok(Json(
+        json!({ "auth": details["auth"], "oauthClient": details["oauthClient"] }),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ClientSetup {
+    client_id: String,
+    client_secret: String,
+    #[serde(default)]
+    extra: BTreeMap<String, String>,
+    #[serde(default)]
+    secret_extra: BTreeMap<String, String>,
+    #[serde(default)]
+    share_google: bool,
+}
+
+async fn save_client(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RoutePath(service): RoutePath<String>,
+    Json(client): Json<ClientSetup>,
+) -> Result<StatusCode, ApiError> {
+    let manager = manager(&state, &headers)?;
+    if client.client_id.trim().is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Enter an OAuth client ID.",
+        ));
+    }
+    let mut services = vec![service.as_str()];
+    if client.share_google && GOOGLE_SERVICES.contains(&service.as_str()) {
+        for &other in GOOGLE_SERVICES.iter().filter(|&&other| other != service) {
+            let current: Value = manager
+                .request(Method::GET, &format!("/v1/providers/{other}/setup"), None)
+                .await?;
+            if current["oauthClient"]["configured"] == false {
+                services.push(other);
+            }
+        }
+    }
+    for &service in &services {
+        manager.require_local_oauth(service).await?;
+    }
+    for service in services {
+        let mut body = json!({
+            "clientId": client.client_id,
+            "clientSecret": client.client_secret,
+            "extra": client.extra,
+            "secretExtra": client.secret_extra
+        });
+        if service == "gmail" {
+            body["requestedScopes"] = json!([GMAIL_SEND]);
+        }
+        let _: Value = manager
+            .request(
+                Method::PUT,
+                &format!("/api/oauth/configs/{}", segment(service)?),
+                Some(body),
+            )
+            .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CredentialKind {
+    ApiKey,
+    CustomCredential,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CredentialSetup {
+    kind: CredentialKind,
+    values: BTreeMap<String, String>,
+}
+
+async fn save_credentials(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RoutePath(service): RoutePath<String>,
+    Json(mut form): Json<CredentialSetup>,
+) -> Result<StatusCode, ApiError> {
+    let manager = manager(&state, &headers)?;
+    let service = segment(&service)?;
+    let (kind, body) = match form.kind {
+        CredentialKind::ApiKey => {
+            let key = form
+                .values
+                .remove("apiKey")
+                .filter(|value| !value.trim().is_empty())
+                .ok_or(ApiError(StatusCode::BAD_REQUEST, "Enter an API key."))?;
+            ("api-key", json!({ "apiKey": key, "extra": form.values }))
+        }
+        CredentialKind::CustomCredential => ("custom-credential", json!({ "values": form.values })),
+    };
+    let _: Value = manager
+        .request(
+            Method::POST,
+            &format!("/v1/connections/{service}/connect/{kind}"),
+            Some(body),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OAuthRequest {
+    service: String,
+    account: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Authorization {
+    authorization_url: String,
+    connection_request_id: String,
+}
+
+async fn start_oauth(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<OAuthRequest>,
+) -> Result<Json<Authorization>, ApiError> {
+    let manager = manager(&state, &headers)?;
+    manager.require_local_oauth(&request.service).await?;
+    let path = if let Some(id) = request.account {
+        let account = manager.account(&id).await?;
+        if account.service != request.service || account.auth_type != "oauth2" {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "The account does not match this OAuth provider.",
+            ));
+        }
+        // A connection keeps its original source when it reconnects. Only let local
+        // OpenConnector serve the authentication UI for already connected accounts.
+        manager.verify_local_account(&account).await?;
+        format!("/v1/connections/by-id/{}/connect", segment(&id)?)
+    } else {
+        format!("/v1/connections/{}/connect", segment(&request.service)?)
+    };
+    let authorization: Authorization = manager
+        .request(Method::POST, &path, Some(json!({})))
+        .await?;
+    let url = Url::parse(&authorization.authorization_url)
+        .ok()
+        .filter(|url| {
+            url.scheme() == "https"
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+        });
+    if url.is_none() {
+        return Err(ApiError(
+            StatusCode::BAD_GATEWAY,
+            "OpenConnector returned an invalid sign-in URL.",
+        ));
+    }
+    Ok(Json(authorization))
+}
+
+impl Manager {
+    async fn verify_local_account(&self, account: &Account) -> Result<(), ApiError> {
+        let summaries: Vec<Value> = self.request(Method::GET, "/api/connections", None).await?;
+        let summary = summaries
+            .iter()
+            .find(|value| value["id"] == account.id)
+            .ok_or(ApiError(
+                StatusCode::NOT_FOUND,
+                "This connection is no longer available.",
+            ))?;
+        let source = &summary["oauthSource"];
+        if !source.is_null() && source != "local" && source["mode"] != "local" {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "This account uses a hosted OAuth source.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct RequestStatus {
+    status: String,
+}
+
+async fn request_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RoutePath(id): RoutePath<String>,
+) -> Result<Json<RequestStatus>, ApiError> {
+    let manager = manager(&state, &headers)?;
+    Ok(Json(
+        manager
+            .request(
+                Method::GET,
+                &format!("/v1/connection-requests/{}", segment(&id)?),
+                None,
+            )
+            .await?,
+    ))
+}
+
+async fn disconnect(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    RoutePath(id): RoutePath<String>,
+) -> Result<StatusCode, ApiError> {
+    let manager = manager(&state, &headers)?;
+    let account = manager.account(&id).await?;
+    let _: Value = manager
+        .request(
+            Method::DELETE,
+            &format!("/api/connections/{}", segment(&account.service)?),
+            Some(json!({"connectionName": account.alias})),
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}

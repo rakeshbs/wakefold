@@ -107,6 +107,7 @@ impl Config {
 
 pub(crate) struct Companion {
     supervisor: Child,
+    port: NonZeroU16,
 }
 
 impl Companion {
@@ -142,6 +143,7 @@ impl Companion {
 
         let mut companion = Self {
             supervisor: command.spawn()?,
+            port,
         };
         let mut ready = String::new();
         let output = companion
@@ -163,6 +165,15 @@ impl Companion {
                 Err("OpenConnector exited before it became healthy. See the daemon log".into())
             }
         }
+    }
+
+    pub(crate) fn manager(
+        &self,
+        config: &Path,
+        state: &Path,
+    ) -> Result<crate::api::connections::Manager, DaemonError> {
+        let admin = Credentials::load(&state.join("openconnector"))?.admin_token;
+        crate::api::connections::Manager::new(config, self.port.get(), admin)
     }
 
     pub(crate) async fn stop(mut self) {
@@ -250,7 +261,7 @@ impl Credentials {
     }
 }
 
-fn random_secret() -> Result<String, DaemonError> {
+pub(crate) fn random_secret() -> Result<String, DaemonError> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes)
         .map_err(|error| format!("could not generate OpenConnector credentials: {error}"))?;

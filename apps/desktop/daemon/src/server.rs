@@ -38,6 +38,7 @@ async fn serve_runtime(
         runtime.state_directory.join("workspaces"),
         runtime.defaults.clone(),
         runtime.management.clone(),
+        runtime.connections.clone(),
         stop.clone(),
         remote.as_ref().map(|r| r.bearer.clone()),
     );

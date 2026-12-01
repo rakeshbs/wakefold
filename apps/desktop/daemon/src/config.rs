@@ -125,6 +125,7 @@ pub(crate) struct Runtime {
     pub(crate) profiles: BTreeMap<wakefold::AgentSettings, SharedProfile>,
     pub(crate) mcp_servers: BTreeMap<String, McpServer>,
     openconnector: Option<openconnector::Companion>,
+    pub(crate) connections: Option<Arc<crate::api::connections::Manager>>,
     pub(crate) chat_titles: bool,
     #[cfg(feature = "sandbox")]
     pub(crate) sandbox: Option<Arc<Sandbox>>,
@@ -167,11 +168,24 @@ impl Runtime {
             }
             None => None,
         };
+        let connections = openconnector
+            .as_ref()
+            .filter(|_| remote.is_none())
+            .and_then(|companion| {
+                match companion.manager(&config.directory, &config.state_directory) {
+                    Ok(manager) => Some(Arc::new(manager)),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not enable local Connections management");
+                        None
+                    }
+                }
+            });
         // Keep the lock while stopping the companion if runtime construction fails.
         let state_lock = Arc::new(state_lock);
         match Self::build_locked(config, remote, skills, provider, state_lock.clone()).await {
             Ok(mut runtime) => {
                 runtime.openconnector = openconnector;
+                runtime.connections = connections;
                 Ok(runtime)
             }
             Err(error) => {
@@ -402,6 +416,7 @@ impl Runtime {
             profiles,
             mcp_servers,
             openconnector: None,
+            connections: None,
             chat_titles: config.chat_titles,
             #[cfg(feature = "sandbox")]
             sandbox,
