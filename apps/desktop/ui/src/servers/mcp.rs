@@ -571,6 +571,14 @@ impl Servers {
     pub(super) fn mcp_view(&self, m: &McpView, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
         let mut content = page(colors, "MCP servers");
+        if self.active.url == LOCAL && m.editor.is_none() {
+            content = content.child(
+                row().child(
+                    action_for(colors, "back-to-connections".into(), "Back to Connections")
+                        .on_click(cx.listener(|s, _, _, cx| s.show_connections(cx))),
+                ),
+            );
+        }
         if let Status::Reconnecting(reason) | Status::Attention(reason) = &self.status {
             content = content.child(label(reason.clone(), text::UI, colors.warning));
         }

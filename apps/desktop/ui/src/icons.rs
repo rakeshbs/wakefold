@@ -13,6 +13,7 @@ pub enum Icon {
     Attach,
     Sidebar,
     Search,
+    Refresh,
     New,
     Home,
     Pin,
@@ -54,6 +55,9 @@ impl Icon {
             Self::Sidebar => "M3 4 L21 4 L21 20 L3 20 Z M9 4 L9 20",
             Self::Search => {
                 "M16 16 L21 21 M18 10.5 C18 14.65 14.65 18 10.5 18 C6.35 18 3 14.65 3 10.5 C3 6.35 6.35 3 10.5 3 C14.65 3 18 6.35 18 10.5 Z"
+            }
+            Self::Refresh => {
+                "M20 5 L20 10 L15 10 M20 10 C19 5 14 3 10 4 C4 5 2 11 5 16 C8 22 17 21 20 15"
             }
             Self::New => {
                 "M4 12 L4 19 Q4 21 6 21 L18 21 Q20 21 20 19 L20 13 M4 10 L4 6 Q4 4 6 4 L13 4 M10 15 L11 11 L18.5 3.5 Q19.5 2.5 20.5 3.5 L21 4 Q22 5 21 6 L13.5 13.5 Z"

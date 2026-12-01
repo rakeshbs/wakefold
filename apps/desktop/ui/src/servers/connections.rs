@@ -1,8 +1,9 @@
 //! The local OpenConnector catalog and browser sign-in flow.
+mod catalog;
 use super::*;
 use crate::connection::connections::{
-    Account, AccountAction, AccountActions, Authorization, Field, Inventory, RequestStatus, Setup,
-    segment,
+    Account, AccountAction, AccountActions, Authorization, ConnectionMode, Field, Inventory,
+    OAuthClient, RequestStatus, Setup, segment,
 };
 use reqwest::Method;
 use serde_json::{Map, Value, json};
@@ -10,14 +11,12 @@ use std::collections::BTreeSet;
 use std::future::Future;
 
 const GOOGLE_SERVICES: &[&str] = &["gmail", "googledrive", "googledocs", "googlesheets"];
-const GOOGLE_CLIENTS_URL: &str = "https://console.cloud.google.com/apis/credentials";
 const PAGE: usize = 50;
 
 pub(super) struct ConnectionsView {
     inventory: Option<Inventory>,
     search: Entity<TextInput>,
     limit: usize,
-    google: bool,
     detail: Option<Detail>,
     access: Option<AccessEditor>,
     request: Option<Task<()>>,
@@ -30,6 +29,7 @@ struct AccessEditor {
     account: String,
     actions: Vec<AccountAction>,
     allowed: BTreeSet<String>,
+    search: Entity<TextInput>,
 }
 
 struct Detail {
@@ -39,48 +39,82 @@ struct Detail {
     selected: usize,
     fields: Vec<FormField>,
     confirm_disconnect: Option<String>,
-    edit_client: bool,
+    registration: RegistrationView,
+    show_setup_guide: bool,
+    credential_account: Option<String>,
+    adding_account: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RegistrationView {
+    Closed,
+    Open,
+    AddressCopied,
 }
 
 struct FormField {
     definition: Field,
-    input: Option<Entity<TextInput>>,
-    secret: Option<String>,
+    input: Entity<TextInput>,
 }
 
 impl FormField {
     fn new(definition: &Field, cx: &mut Context<Servers>) -> Self {
-        let input = (!definition.secret).then(|| {
-            cx.new(|cx| {
-                if definition.input_type == "textarea" {
-                    TextInput::multiline("Enter value", cx)
-                } else {
-                    TextInput::with_placeholder("Enter value", cx)
-                }
-            })
+        let input = cx.new(|cx| {
+            TextInput::credential(
+                definition.placeholder.clone().unwrap_or_default(),
+                definition.default_value.clone().unwrap_or_default(),
+                matches!(definition.input_type.as_str(), "textarea" | "json"),
+                definition.masked(),
+                cx,
+            )
         });
         Self {
             definition: definition.clone(),
             input,
-            secret: None,
         }
     }
 
     fn value(&self, cx: &Context<Servers>) -> Option<String> {
-        let value = match &self.input {
-            Some(input) => input.read(cx).text(),
-            None => self.secret.as_deref()?,
-        };
+        let value = self.input.read(cx).text();
         (!value.trim().is_empty()).then(|| value.to_owned())
     }
 }
 
 impl Detail {
+    fn preferred_auth(&self) -> usize {
+        let oauth_first = self
+            .setup
+            .oauth_client
+            .as_ref()
+            .is_some_and(OAuthClient::ready)
+            || GOOGLE_SERVICES.contains(&self.service.as_str());
+        if !self.adding_account
+            && let Some(index) = self
+                .setup
+                .auth
+                .iter()
+                .position(|auth| auth.kind == "no_auth")
+        {
+            return index;
+        }
+        let methods = if oauth_first {
+            ["oauth2", "api_key", "custom_credential", "no_auth"]
+        } else {
+            ["api_key", "custom_credential", "oauth2", "no_auth"]
+        };
+        methods
+            .iter()
+            .find_map(|kind| self.setup.auth.iter().position(|auth| auth.kind == *kind))
+            .unwrap_or(0)
+    }
+
     fn select(&mut self, index: usize, cx: &mut Context<Servers>) {
         let Some(auth) = self.setup.auth.get(index) else {
             return;
         };
         self.selected = index;
+        self.registration = RegistrationView::Closed;
+        self.show_setup_guide = false;
         let fields = if auth.kind == "oauth2" {
             &auth.client_fields
         } else {
@@ -109,6 +143,12 @@ enum Reply {
 }
 
 impl Servers {
+    pub(super) fn browsing_connections(&self) -> bool {
+        self.connections
+            .as_ref()
+            .is_some_and(|v| v.detail.is_none() && v.access.is_none() && v.request.is_none())
+    }
+
     pub(super) fn connection_nav_label(&self) -> &'static str {
         if self.active.url == LOCAL {
             "Connections"
@@ -129,10 +169,9 @@ impl Servers {
         self.home.leave();
         self.form = None;
         self.mcp = None;
-        let search = cx.new(|cx| TextInput::with_placeholder("Search services", cx));
+        let search = cx.new(|cx| TextInput::with_placeholder("Search connections", cx));
         cx.observe(&search, |s, _, cx| {
             if let Some(view) = &mut s.connections {
-                view.google = false;
                 view.limit = PAGE;
                 cx.notify();
             }
@@ -142,7 +181,6 @@ impl Servers {
             inventory: None,
             search,
             limit: PAGE,
-            google: false,
             detail: None,
             access: None,
             request: None,
@@ -205,9 +243,12 @@ impl Servers {
                     selected: 0,
                     fields: Vec::new(),
                     confirm_disconnect: None,
-                    edit_client: false,
+                    registration: RegistrationView::Closed,
+                    show_setup_guide: false,
+                    credential_account: None,
+                    adding_account: false,
                 };
-                detail.select(0, cx);
+                detail.select(detail.preferred_auth(), cx);
                 view.detail = Some(detail);
             }
             Ok(Reply::Authorization(authorization)) => {
@@ -225,6 +266,9 @@ impl Servers {
             Ok(Reply::Status(status)) => {
                 view.sign_in_url = None;
                 if status.status == "connected" {
+                    if let Some(detail) = &mut view.detail {
+                        detail.adding_account = false;
+                    }
                     view.notice = Some("Account connected.".into());
                     self.refresh_connections(cx);
                 } else {
@@ -246,25 +290,29 @@ impl Servers {
                     if let Some(client) = &mut detail.setup.oauth_client {
                         client.configured = true;
                     }
-                    detail.edit_client = false;
                     detail.select(detail.selected, cx);
                 }
-                view.notice = Some("OAuth client saved.".into());
+                view.notice = Some("Sign-in setup saved for this device.".into());
                 self.begin_sign_in(service, None, cx);
             }
             Ok(Reply::AccountChanged) => {
+                if let Some(detail) = &mut view.detail {
+                    detail.credential_account = None;
+                    detail.adding_account = false;
+                    detail.select(detail.selected, cx);
+                }
                 view.notice = Some("Connections updated.".into());
                 self.refresh_connections(cx);
             }
             Ok(Reply::Actions(account, mut result)) => {
-                result.actions.sort_by(|a, b| {
-                    (a.id != "gmail.send_email", &a.name)
-                        .cmp(&(b.id != "gmail.send_email", &b.name))
-                });
+                result.actions.sort_by(|a, b| a.name.cmp(&b.name));
+                let search = cx.new(|cx| TextInput::with_placeholder("Find an action", cx));
+                cx.observe(&search, |_, _, cx| cx.notify()).detach();
                 view.access = Some(AccessEditor {
                     account,
                     actions: result.actions,
                     allowed: result.allowed.unwrap_or_default(),
+                    search,
                 });
                 view.notice = None;
             }
@@ -377,15 +425,33 @@ impl Servers {
             match field.value(cx) {
                 Some(value) => {
                     let key = &field.definition.key;
-                    let extra =
-                        auth.kind == "oauth2" && key != "clientSecret" && field.definition.secret;
+                    if field.definition.input_type == "json"
+                        && serde_json::from_str::<Value>(&value).is_err()
+                    {
+                        view.error =
+                            Some(format!("Enter valid JSON for {}.", field.definition.label));
+                        cx.notify();
+                        return;
+                    }
+                    let extra = auth.kind == "oauth2"
+                        && key != "clientSecret"
+                        && (field.definition.location.as_deref() == Some("secretExtra")
+                            || field.definition.masked());
                     if extra {
                         secret_extra.insert(key.clone(), Value::String(value));
                     } else {
                         values.insert(key.clone(), Value::String(value));
                     }
                 }
-                None if field.definition.required => {
+                None if field.definition.required
+                    && !(auth.kind == "oauth2"
+                        && field.definition.key == "clientSecret"
+                        && detail
+                            .setup
+                            .oauth_client
+                            .as_ref()
+                            .is_some_and(|client| client.configured)) =>
+                {
                     view.error = Some(format!("Enter {}.", field.definition.label));
                     cx.notify();
                     return;
@@ -394,6 +460,7 @@ impl Servers {
             }
         }
         let service = detail.service.clone();
+        let account = detail.credential_account.clone();
         let kind = auth.kind.clone();
         self.connections_request(move |client, directory| async move {
             let provider = format!("connections/providers/{}", segment(&service));
@@ -407,7 +474,7 @@ impl Servers {
                 client.connections::<()>(&directory, Method::PUT, &format!("{provider}/oauth-client"), Some(body)).await?;
                 Ok(Reply::ClientSaved(service))
             } else {
-                let body = json!({"kind": kind, "values": values});
+                let body = json!({"kind": kind, "values": values, "account": account});
                 client.connections::<()>(&directory, Method::POST, &format!("{provider}/credentials"), Some(body)).await?;
                 Ok(Reply::AccountChanged)
             }
@@ -438,6 +505,23 @@ impl Servers {
             },
             cx,
         );
+    }
+
+    fn edit_account_credentials(&mut self, account: String, kind: &str, cx: &mut Context<Self>) {
+        let Some(view) = &mut self.connections else {
+            return;
+        };
+        let Some(detail) = &mut view.detail else {
+            return;
+        };
+        let Some(index) = detail.setup.auth.iter().position(|auth| auth.kind == kind) else {
+            return;
+        };
+        detail.credential_account = Some(account);
+        detail.select(index, cx);
+        view.error = None;
+        view.notice = None;
+        cx.notify();
     }
 
     fn show_account_actions(&mut self, id: String, cx: &mut Context<Self>) {
@@ -477,247 +561,197 @@ impl Servers {
 
     pub(super) fn connections_view(&self, view: &ConnectionsView, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
-        let mut body = page(colors, "Connections");
-        if let Some(notice) = &view.notice {
-            body = body.child(label(notice.clone(), text::BODY, colors.muted));
-        }
-        if let Some(error) = &view.error {
-            body = body.child(label(error.clone(), text::BODY, colors.warning));
-        }
-        if view.request.is_some() {
-            body = body.child(
-                row()
-                    .gap_3()
-                    .child(label("Waiting for OpenConnector…", text::UI, colors.muted))
-                    .when_some(view.sign_in_url.as_deref(), |bar, url| {
-                        let url = url.to_owned();
-                        bar.child(
-                            connection_button("copy-sign-in-link", "Copy sign-in link", cx)
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                        url.clone(),
-                                    ));
-                                })),
-                        )
-                        .child(
-                            connection_button("stop-sign-in-wait", "Stop waiting", cx).on_click(
-                                cx.listener(|s, _, _, cx| {
-                                    if let Some(view) = &mut s.connections {
-                                        view.request = None;
-                                        view.sign_in_url = None;
-                                        view.notice = None;
-                                        cx.notify();
-                                    }
-                                }),
-                            ),
-                        )
-                    }),
-            );
-        } else if let Some(access) = &view.access {
-            body = body.child(self.connection_access(access, cx));
-        } else if let Some(detail) = &view.detail {
-            body = body.child(self.connection_detail(view, detail, cx));
-        } else {
-            body = body.child(self.connection_catalog(view, cx));
-        }
-        column()
-            .flex_1()
-            .min_h_0()
-            .child(page_scroll("connections-content", body))
-    }
-
-    fn connection_access(&self, access: &AccessEditor, cx: &mut Context<Self>) -> Div {
-        let colors = crate::theme::palette(cx);
-        let mut body = column().gap_2().child(
-            row()
-                .gap_2()
-                .child(heading(colors, "Agent access", 19.).flex_1())
-                .child(
-                    connection_button("cancel-account-actions", "Cancel", cx).on_click(
-                        cx.listener(|s, _, _, cx| {
-                            if let Some(view) = &mut s.connections {
-                                view.access = None;
-                                view.error = None;
-                                cx.notify();
-                            }
-                        }),
-                    ),
-                )
-                .child(
-                    action(colors, "save-account-actions", "Save access", true)
-                        .on_click(cx.listener(|s, _, _, cx| s.save_account_actions(cx))),
-                ),
-        );
-        for entry in &access.actions {
-            let id = entry.id.clone();
-            let checked = access.allowed.contains(&id);
-            body = body.child(
-                row()
-                    .gap_2()
-                    .justify_between()
-                    .py_1()
-                    .child(label(entry.name.clone(), text::BODY, colors.text))
-                    .child(
-                        action(
-                            colors,
-                            format!("grant-{id}"),
-                            if checked { "Allowed" } else { "Allow" },
-                            checked,
-                        )
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            if let Some(editor) =
-                                s.connections.as_mut().and_then(|view| view.access.as_mut())
-                            {
-                                if !editor.allowed.remove(&id) {
-                                    editor.allowed.insert(id.clone());
-                                }
-                                cx.notify();
-                            }
-                        })),
-                    ),
-            );
-        }
-        body
-    }
-
-    fn connection_catalog(&self, view: &ConnectionsView, cx: &mut Context<Self>) -> Div {
-        let colors = crate::theme::palette(cx);
-        let mut content = column().gap_3().child(
-            row()
-                .gap_2()
-                .child(
-                    action(colors, "connect-google", "Connect Google", true).on_click(cx.listener(
-                        |s, _, _, cx| {
-                            if let Some(view) = &mut s.connections {
-                                view.google = true;
-                                view.error = None;
-                                cx.notify();
-                            }
-                        },
-                    )),
-                )
-                .child(
-                    connection_button("connections-refresh", "Refresh", cx)
-                        .on_click(cx.listener(|s, _, _, cx| s.refresh_connections(cx))),
-                )
-                .child(
-                    connection_button("connections-mcp", "MCP servers", cx)
-                        .on_click(cx.listener(|s, _, _, cx| s.show_mcp(cx))),
-                ),
-        );
-        let Some(inventory) = &view.inventory else {
-            return content;
-        };
-        let mut connected = inventory
-            .accounts
-            .iter()
-            .filter(|account| account.auth_type != "no_auth")
-            .peekable();
-        if connected.peek().is_some() {
-            content = content.child(heading(colors, "Connected accounts", 17.));
-            for account in connected {
-                let service = account.service.clone();
-                let name = inventory
-                    .providers
-                    .iter()
-                    .find(|p| p.service == service)
-                    .map(|p| p.display_name.clone())
-                    .unwrap_or(service.clone());
-                content = content.child(
-                    row()
-                        .gap_2()
-                        .justify_between()
-                        .child(label(
-                            format!("{name} · {}", account_name(account)),
-                            text::BODY,
-                            colors.text,
-                        ))
-                        .child(
-                            connection_button(format!("manage-{}", account.id), "Manage", cx)
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.open_connection_provider(service.clone(), name.clone(), cx);
-                                })),
-                        ),
+        let mut body = column().flex_1().min_h_0().min_w_0();
+        for (message, ink, background) in [
+            (&view.error, colors.warning, colors.warning_surface),
+            (&view.notice, colors.accent, colors.tint),
+        ] {
+            if let Some(message) = message {
+                body = body.child(
+                    label(message.clone(), text::UI, ink)
+                        .mx_6()
+                        .mt_3()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(background)),
                 );
             }
         }
-        if view.google {
-            content = content.child(
-                row()
-                    .gap_2()
-                    .child(heading(colors, "Google services", 17.).flex_1())
+        if view.request.is_some() {
+            let mut pending = row().m_6().flex_wrap().gap_2();
+            if let Some(url) = &view.sign_in_url {
+                let open = url.clone();
+                let copy = url.clone();
+                pending = pending
                     .child(
-                        connection_button("connections-all", "All services", cx).on_click(
+                        action(colors, "reopen-sign-in", "Open browser", true)
+                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&open))),
+                    )
+                    .child(
+                        connection_button("copy-sign-in-link", "Copy sign-in link", cx).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()))
+                            }),
+                        ),
+                    )
+                    .child(
+                        connection_button("stop-sign-in-wait", "Stop waiting", cx).on_click(
                             cx.listener(|s, _, _, cx| {
                                 if let Some(view) = &mut s.connections {
-                                    view.google = false;
+                                    view.request = None;
+                                    view.sign_in_url = None;
+                                    view.notice = None;
                                     cx.notify();
                                 }
                             }),
                         ),
-                    ),
-            );
-        } else {
-            content = content.child(heading(colors, "All services", 17.)).child(
-                div()
-                    .border_1()
-                    .border_color(rgb(colors.border))
-                    .rounded_md()
-                    .px_2()
-                    .child(view.search.clone()),
-            );
-        }
-        let query = view.search.read(cx).text().trim().to_lowercase();
-        let mut providers = inventory
-            .providers
-            .iter()
-            .filter(|p| {
-                if view.google {
-                    GOOGLE_SERVICES.contains(&p.service.as_str())
-                } else {
-                    p.display_name.to_lowercase().contains(&query) || p.service.contains(&query)
-                }
-            })
-            .peekable();
-        if providers.peek().is_none() {
-            content = content.child(label("No matching services.", text::BODY, colors.muted));
-        }
-        for provider in providers.by_ref().take(view.limit) {
-            let service = provider.service.clone();
-            let name = provider.display_name.clone();
-            let button = if provider.auth_types.iter().all(|kind| kind == "no_auth") {
-                "Details"
+                    );
             } else {
-                "Connect"
-            };
-            content = content.child(
+                pending = pending.child(label("Loading connections…", text::UI, colors.muted));
+            }
+            body.child(pending)
+        } else if let Some(access) = &view.access {
+            body.child(self.connection_access(view, access, cx))
+        } else if let Some(detail) = &view.detail {
+            body.child(page_scroll(
+                "connection-detail",
+                self.connection_detail(view, detail, cx)
+                    .w_full()
+                    .max_w(px(PAGE_WIDTH))
+                    .p_6(),
+            ))
+        } else {
+            body.child(self.connection_catalog(view, cx))
+        }
+    }
+
+    fn connection_access(
+        &self,
+        view: &ConnectionsView,
+        access: &AccessEditor,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let colors = crate::theme::palette(cx);
+        let mut header = column()
+            .gap_2()
+            .px_6()
+            .pt_5()
+            .pb_3()
+            .w_full()
+            .max_w(px(PAGE_WIDTH));
+        let context = view
+            .inventory
+            .as_ref()
+            .and_then(|inventory| inventory.accounts.iter().find(|a| a.id == access.account))
+            .map(|account| {
+                let name = view
+                    .detail
+                    .as_ref()
+                    .map_or(account.service.as_str(), |d| d.name.as_str());
+                if account.auth_type == "no_auth" {
+                    name.to_owned()
+                } else {
+                    format!("{name} · {}", account_name(account))
+                }
+            });
+        header = header
+            .child(heading(colors, "Agent access", text::DISPLAY))
+            .when_some(context, |h, name| {
+                h.child(label(name, text::UI, colors.muted))
+            })
+            .child(catalog::search_field(&access.search, colors, cx))
+            .child(
                 row()
+                    .flex_wrap()
                     .gap_2()
-                    .justify_between()
-                    .py_1()
-                    .child(label(name.clone(), text::BODY, colors.text))
                     .child(
-                        connection_button(format!("provider-{service}"), button, cx).on_click(
-                            cx.listener(move |s, _, _, cx| {
-                                s.open_connection_provider(service.clone(), name.clone(), cx);
+                        label(
+                            format!("{} selected", access.allowed.len()),
+                            text::UI,
+                            colors.secondary,
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        connection_button("cancel-account-actions", "Cancel", cx).on_click(
+                            cx.listener(|s, _, _, cx| {
+                                if let Some(view) = &mut s.connections {
+                                    view.access = None;
+                                    view.error = None;
+                                    cx.notify();
+                                }
                             }),
                         ),
+                    )
+                    .child(
+                        action(colors, "save-account-actions", "Save access", true)
+                            .on_click(cx.listener(|s, _, _, cx| s.save_account_actions(cx))),
                     ),
             );
+        let query = access.search.read(cx).text().trim().to_lowercase();
+        let mut rows = column().px_6().pb_6().w_full().max_w(px(PAGE_WIDTH));
+        let mut visible = access
+            .actions
+            .iter()
+            .filter(|a| {
+                a.name.to_lowercase().contains(&query) || a.id.to_lowercase().contains(&query)
+            })
+            .peekable();
+        if visible.peek().is_none() {
+            rows = rows.child(label(
+                if query.is_empty() {
+                    "No actions available."
+                } else {
+                    "No matching actions."
+                },
+                text::UI,
+                colors.muted,
+            ));
         }
-        if providers.peek().is_some() {
-            content = content.child(
-                connection_button("connections-more", "Show more", cx).on_click(cx.listener(
-                    |s, _, _, cx| {
-                        if let Some(view) = &mut s.connections {
-                            view.limit += PAGE;
+        for entry in visible {
+            let id = entry.id.clone();
+            let checked = access.allowed.contains(&id);
+            let checkbox = row()
+                .flex_none()
+                .size(px(18.))
+                .rounded_sm()
+                .border_1()
+                .justify_center()
+                .border_color(rgb(if checked {
+                    colors.accent
+                } else {
+                    colors.secondary
+                }))
+                .when(checked, |b| {
+                    b.bg(rgb(colors.accent))
+                        .child(Icon::Check.draw(13., colors.on_accent))
+                });
+            rows = rows.child(
+                hit(format!("grant-{id}"))
+                    .w_full()
+                    .gap_3()
+                    .p_2()
+                    .border_b_1()
+                    .border_color(rgb(colors.border))
+                    .hover(move |b| b.bg(rgb(colors.tint)))
+                    .child(checkbox)
+                    .child(label(entry.name.clone(), text::UI, colors.text))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if let Some(editor) = s.connections.as_mut().and_then(|v| v.access.as_mut())
+                        {
+                            if !editor.allowed.remove(&id) {
+                                editor.allowed.insert(id.clone());
+                            }
                             cx.notify();
                         }
-                    },
-                )),
+                    })),
             );
         }
-        content
+        column()
+            .flex_1()
+            .min_h_0()
+            .child(header)
+            .child(page_scroll("connection-actions", rows))
     }
 
     fn connection_detail(
@@ -727,22 +761,28 @@ impl Servers {
         cx: &mut Context<Self>,
     ) -> Div {
         let colors = crate::theme::palette(cx);
-        let mut body =
-            column().gap_3().child(
-                row()
-                    .gap_2()
-                    .child(heading(colors, detail.name.clone(), 19.).flex_1())
-                    .child(connection_button("connections-back", "Back", cx).on_click(
-                        cx.listener(|s, _, _, cx| {
+        let mut body = column()
+            .gap_3()
+            .child(
+                row().child(
+                    hit("connections-back")
+                        .gap_1()
+                        .py_1()
+                        .child(Icon::Right.draw_turned(12., colors.secondary, 2.))
+                        .child(label("Connections", text::UI, colors.muted))
+                        .on_click(cx.listener(|s, _, _, cx| {
                             if let Some(view) = &mut s.connections {
                                 view.detail = None;
                                 view.notice = None;
                                 view.error = None;
+                                s.refresh_connections(cx);
                                 cx.notify();
                             }
-                        }),
-                    )),
-            );
+                        })),
+                ),
+            )
+            .child(heading(colors, detail.name.clone(), text::DISPLAY));
+        let mut has_account = false;
         if let Some(inventory) = &view.inventory {
             for account in inventory
                 .accounts
@@ -750,6 +790,7 @@ impl Servers {
                 .filter(|a| a.service == detail.service)
             {
                 let no_auth = account.auth_type == "no_auth";
+                has_account |= !no_auth;
                 let description = if no_auth {
                     "Available without sign-in".into()
                 } else {
@@ -768,15 +809,12 @@ impl Servers {
                 let service = detail.service.clone();
                 let reconnect = id.clone();
                 let confirm = detail.confirm_disconnect.as_deref() == Some(&id);
-                let mut entry = row()
-                    .gap_2()
-                    .child(label(description, text::BODY, colors.text).flex_1())
-                    .child(
-                        connection_button(format!("account-actions-{id}"), "Agent access", cx)
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.show_account_actions(action_account.clone(), cx)
-                            })),
-                    );
+                let mut entry = row().flex_wrap().gap_2().child(
+                    connection_button(format!("account-actions-{id}"), "Agent access", cx)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.show_account_actions(action_account.clone(), cx)
+                        })),
+                );
                 if account.auth_type == "oauth2" {
                     entry = entry.child(
                         connection_button(format!("reconnect-{id}"), "Reconnect", cx).on_click(
@@ -785,8 +823,33 @@ impl Servers {
                             }),
                         ),
                     );
+                } else if matches!(account.auth_type.as_str(), "api_key" | "custom_credential") {
+                    let kind = account.auth_type.clone();
+                    let edit = id.clone();
+                    entry = entry.child(
+                        connection_button(format!("replace-{id}"), "Edit credentials", cx)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.edit_account_credentials(edit.clone(), &kind, cx)
+                            })),
+                    );
                 }
-                body = body.child(entry.when(!no_auth, |entry| {
+                let card = column()
+                    .gap_2()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(colors.border))
+                    .bg(rgb(colors.surface))
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(sidebar_icon(
+                                if no_auth { Icon::Plug } else { Icon::Person },
+                                colors.accent,
+                            ))
+                            .child(label(description, text::UI, colors.text).min_w_0()),
+                    );
+                body = body.child(card.child(entry.when(!no_auth, |entry| {
                     entry.child(
                         connection_button(
                             format!("disconnect-{id}"),
@@ -801,10 +864,39 @@ impl Servers {
                             cx.listener(move |s, _, _, cx| s.disconnect_account(id.clone(), cx)),
                         ),
                     )
-                }));
+                })));
             }
         }
-        if detail.setup.auth.len() > 1 {
+        if has_account && detail.credential_account.is_none() {
+            body = body.child(
+                row().child(
+                    connection_button(
+                        "toggle-add-account",
+                        if detail.adding_account {
+                            "Cancel adding account"
+                        } else {
+                            "Add another account"
+                        },
+                        cx,
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if let Some(view) = &mut s.connections
+                            && let Some(detail) = &mut view.detail
+                        {
+                            detail.adding_account = !detail.adding_account;
+                            detail.select(detail.preferred_auth(), cx);
+                            view.error = None;
+                            cx.notify();
+                        }
+                    })),
+                ),
+            );
+            if !detail.adding_account {
+                return body;
+            }
+        }
+        if detail.setup.auth.len() > 1 && detail.credential_account.is_none() {
+            body = body.child(label("Connection method", text::SMALL, colors.muted));
             let mut choices = row().gap_2().flex_wrap();
             for (index, auth) in detail.setup.auth.iter().enumerate() {
                 choices = choices.child(
@@ -842,156 +934,342 @@ impl Servers {
         }
         let oauth = auth.kind == "oauth2";
         if oauth {
-            let google = GOOGLE_SERVICES.contains(&detail.service.as_str());
-            let configured = detail
-                .setup
-                .oauth_client
-                .as_ref()
-                .is_some_and(|client| client.configured);
-            if configured && !detail.edit_client {
-                let service = detail.service.clone();
-                return body.child(
-                    row()
-                        .gap_2()
-                        .child(
-                            action(
-                                colors,
-                                "connections-sign-in",
-                                if google {
-                                    "Sign in with Google"
-                                } else {
-                                    "Open browser to sign in"
-                                },
-                                true,
-                            )
-                            .on_click(cx.listener(
-                                move |s, _, _, cx| {
-                                    s.begin_sign_in(service.clone(), None, cx);
-                                },
-                            )),
+            let client = detail.setup.oauth_client.as_ref();
+            if client.is_some_and(|client| client.local == Some(false)) {
+                return body.child(label(
+                    "Set this provider’s OAuth source to Local in OpenConnector.",
+                    text::BODY,
+                    colors.warning,
+                ));
+            }
+            let ready = client.is_some_and(OAuthClient::ready);
+            let closed = detail.registration == RegistrationView::Closed;
+            if !ready && closed {
+                body = body.child(label(
+                    format!("{} needs a one-time setup on this device before you can sign in. You can do it yourself or ask the person who manages Paperwing for help.", detail.name),
+                    text::BODY, colors.text,
+                ));
+            }
+            let service = detail.service.clone();
+            let caption = match (ready, closed) {
+                (_, false) => "Close setup",
+                (true, true) => "Advanced setup",
+                (false, true) => "Set up on this device",
+            };
+            body = body.child(
+                row()
+                    .gap_2()
+                    .flex_wrap()
+                    .when(ready && closed, |row| {
+                        row.child(
+                            action(colors, "connections-sign-in", "Connect", true).on_click(
+                                cx.listener(move |s, _, _, cx| {
+                                    s.begin_sign_in(service.clone(), None, cx)
+                                }),
+                            ),
                         )
-                        .child(
-                            connection_button("edit-local-oauth-client", "Edit OAuth client", cx)
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    if let Some(detail) =
-                                        s.connections.as_mut().and_then(|view| view.detail.as_mut())
-                                    {
-                                        detail.edit_client = true;
-                                        cx.notify();
+                    })
+                    .child(
+                        action(colors, "edit-local-oauth-client", caption, !ready && closed)
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                if let Some(view) = &mut s.connections
+                                    && let Some(detail) = &mut view.detail
+                                {
+                                    if detail.registration == RegistrationView::Closed {
+                                        detail.registration = RegistrationView::Open;
+                                    } else {
+                                        detail.select(detail.selected, cx);
+                                        view.error = None;
                                     }
-                                })),
-                        ),
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+            if closed {
+                return body;
+            }
+        }
+        let guide_url = auth
+            .client_setup
+            .as_ref()
+            .and_then(|guide| guide.docs_url.as_deref())
+            .or_else(|| {
+                (oauth && GOOGLE_SERVICES.contains(&detail.service.as_str()))
+                    .then_some("https://oomol.com/docs/openconnector-google-oauth-app/")
+            })
+            .or(detail.setup.homepage_url.as_deref())
+            .and_then(safe_link);
+        let steps = auth
+            .client_setup
+            .as_ref()
+            .map(|guide| guide.steps.as_slice())
+            .unwrap_or_default();
+        if oauth {
+            body = body.child(self.oauth_registration(detail, guide_url.as_deref(), cx));
+        }
+        if (!oauth && guide_url.is_some()) || !steps.is_empty() || auth.description.is_some() {
+            body = body.child(
+                row().child(
+                    connection_button(
+                        "toggle-setup-guide",
+                        if detail.show_setup_guide {
+                            "Hide instructions"
+                        } else if oauth {
+                            "More provider instructions"
+                        } else {
+                            "Setup instructions"
+                        },
+                        cx,
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if let Some(detail) = s.connections.as_mut().and_then(|v| v.detail.as_mut())
+                        {
+                            detail.show_setup_guide = !detail.show_setup_guide;
+                            cx.notify();
+                        }
+                    })),
+                ),
+            );
+        }
+        if detail.show_setup_guide {
+            if let Some(description) = &auth.description {
+                body = body.child(label(description.clone(), text::UI, colors.muted));
+            }
+            if !oauth && let Some(url) = guide_url {
+                body = body.child(
+                    row().child(
+                        connection_button("connection-provider-help", "Provider instructions", cx)
+                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+                    ),
                 );
+            }
+            for step in steps {
+                body = body.child(label(step.clone(), text::UI, colors.muted));
+            }
+        }
+        body.child(self.connection_credential_form(detail, oauth, cx))
+    }
+
+    fn oauth_registration(
+        &self,
+        detail: &Detail,
+        guide_url: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let colors = crate::theme::palette(cx);
+        let google = GOOGLE_SERVICES.contains(&detail.service.as_str());
+        let mut guide = column().gap_2().child(heading(
+            colors,
+            if google {
+                "Register Paperwing with Google"
             } else {
-                body = body.child(heading(colors, "Set up OAuth client", 17.));
-                if google {
-                    body = body.child(label(
-                        "Add a Google Web application OAuth client once to enable browser sign-in.",
-                        text::UI,
-                        colors.muted,
-                    ));
-                    body = body.child(
-                        row().child(
-                            connection_button("open-google-oauth-clients", "Open Google Cloud", cx)
-                                .on_click(
-                                    cx.listener(|_, _, _, cx| cx.open_url(GOOGLE_CLIENTS_URL)),
-                                ),
-                        ),
-                    );
-                }
-                if let Some(client) = &detail.setup.oauth_client {
-                    let callback = client.expected_redirect_uri.clone();
-                    body = body.child(
+                "Register Paperwing with the service"
+            },
+            17.,
+        ));
+        if google {
+            guide = guide.child(label(
+                "In your Google Cloud project, open Clients, choose Create client, then choose Web application. If this is your first project, follow the setup guide to enable the API and configure consent.",
+                text::UI, colors.text,
+            ));
+        } else {
+            guide = guide.child(label(
+                format!("Open the developer settings for {} and create or edit the app you’ll use with Paperwing.", detail.name),
+                text::UI, colors.text,
+            ));
+        }
+        let mut links = row().gap_2().flex_wrap();
+        if google {
+            links = links.child(
+                connection_button("open-google-clients", "Open Google Cloud", cx).on_click(
+                    |_, _, cx| cx.open_url("https://console.cloud.google.com/auth/clients"),
+                ),
+            );
+        }
+        if let Some(url) = guide_url {
+            let url = url.to_owned();
+            let caption = if detail.setup.homepage_url.as_ref() == Some(&url) {
+                "Open provider website"
+            } else {
+                "Open setup guide"
+            };
+            links = links.child(
+                connection_button("connection-provider-help", caption, cx)
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+            );
+        }
+        if google || guide_url.is_some() {
+            guide = guide.child(links);
+        }
+        if let Some(client) = &detail.setup.oauth_client
+            && !client.expected_redirect_uri.is_empty()
+        {
+            let address = client.expected_redirect_uri.clone();
+            let destination = if google {
+                "Under Authorized redirect URIs, choose Add URI, paste this address, then save the client."
+            } else {
+                "In the app’s sign-in settings, paste this address into the field called Redirect URI or Callback URL, then save."
+            };
+            let caption = if detail.registration == RegistrationView::AddressCopied {
+                "Address copied"
+            } else {
+                "Copy address"
+            };
+            guide = guide.child(
+                column()
+                    .gap_2()
+                    .p_3()
+                    .rounded_md()
+                    .bg(rgb(colors.surface))
+                    .child(heading(colors, "Where to return after sign-in", text::BODY))
+                    .child(label(destination, text::UI, colors.text))
+                    .child(
                         row()
                             .gap_2()
                             .flex_wrap()
-                            .child(label(
-                                format!("Callback URI  {callback}"),
-                                text::UI,
-                                colors.muted,
-                            ))
+                            .child(label(address.clone(), text::UI, colors.muted))
                             .child(
-                                connection_button("copy-oauth-callback", "Copy callback URI", cx)
-                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                connection_button("copy-oauth-callback", caption, cx).on_click(
+                                    cx.listener(move |s, _, _, cx| {
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            callback.clone(),
+                                            address.clone(),
                                         ));
-                                    })),
+                                        if let Some(detail) =
+                                            s.connections.as_mut().and_then(|v| v.detail.as_mut())
+                                        {
+                                            detail.registration = RegistrationView::AddressCopied;
+                                            cx.notify();
+                                        }
+                                    }),
+                                ),
                             ),
+                    ),
+            );
+        }
+        guide
+    }
+
+    fn connection_credential_form(
+        &self,
+        detail: &Detail,
+        oauth: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let colors = crate::theme::palette(cx);
+        let replacing = detail.credential_account.is_some();
+        let existing_oauth_client = detail
+            .setup
+            .oauth_client
+            .as_ref()
+            .is_some_and(|client| client.configured);
+        let mut body = column().gap_3();
+        if oauth {
+            let instruction = if GOOGLE_SERVICES.contains(&detail.service.as_str()) {
+                "Enter the client ID and client secret from Google below. Paperwing can reuse these for Gmail, Drive, Docs, and Sheets on this device."
+            } else {
+                "Enter the app details from the provider below."
+            };
+            body = body
+                .child(heading(colors, "Finish in Paperwing", 17.))
+                .child(label(instruction, text::UI, colors.muted));
+        } else if replacing {
+            body = body.child(heading(colors, "Replace credentials", 17.));
+        }
+        for (index, field) in detail.fields.iter().enumerate() {
+            let definition = &field.definition;
+            let keep_secret = oauth && existing_oauth_client && definition.key == "clientSecret";
+            let caption = if definition.required && !keep_secret {
+                definition.label.clone()
+            } else {
+                format!("{} (optional)", definition.label)
+            };
+            let id = format!("connection-field-{index}");
+            let mut item = column()
+                .gap_1()
+                .child(label(caption, text::SMALL, colors.muted))
+                .child(
+                    div()
+                        .id(gpui::SharedString::from(id.clone()))
+                        .debug_selector(move || id.clone())
+                        .border_1()
+                        .border_color(rgb(colors.border))
+                        .rounded_md()
+                        .bg(rgb(colors.surface))
+                        .px_2()
+                        .when(
+                            matches!(definition.input_type.as_str(), "textarea" | "json")
+                                && !definition.masked(),
+                            |field| field.min_h(px(76.)),
+                        )
+                        .child(field.input.clone()),
+                );
+            if keep_secret {
+                item = item.child(label(
+                    "Leave blank to keep the saved secret when the client ID is unchanged.",
+                    text::UI,
+                    colors.muted,
+                ));
+            } else if let Some(description) = &definition.description {
+                item = item.child(label(description.clone(), text::UI, colors.muted));
+                if let Some(url) = description
+                    .split_whitespace()
+                    .find_map(|part| safe_link(part.trim_matches(|c: char| "()[]<>.,".contains(c))))
+                {
+                    item = item.child(
+                        row().child(
+                            connection_button(
+                                format!("help-field-{index}"),
+                                "Open provider page",
+                                cx,
+                            )
+                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+                        ),
                     );
                 }
             }
+            body = body.child(item);
         }
-        for (index, field) in detail.fields.iter().enumerate() {
-            let id = format!("connection-field-{index}");
-            let title = field.definition.label.clone();
-            body = body.child(
-                column()
-                    .gap_1()
-                    .child(label(title, text::SMALL, colors.muted))
-                    .when_some(field.input.as_ref(), |field_row, input| {
-                        field_row.child(
-                            div()
-                                .border_1()
-                                .border_color(rgb(colors.border))
-                                .rounded_md()
-                                .px_2()
-                                .child(input.clone()),
-                        )
-                    })
-                    .when(field.input.is_none(), |field_row| {
-                        field_row.child(
-                            row().child(
-                                connection_button(
-                                    id,
-                                    if field.secret.is_some() {
-                                        "Replace from clipboard"
-                                    } else {
-                                        "Paste from clipboard"
-                                    },
-                                    cx,
-                                )
-                                .on_click(cx.listener(
-                                    move |s, _, _, cx| {
-                                        let value =
-                                            cx.read_from_clipboard().and_then(|item| item.text());
-                                        if let Some(view) = &mut s.connections
-                                            && let Some(field) = view
-                                                .detail
-                                                .as_mut()
-                                                .and_then(|detail| detail.fields.get_mut(index))
-                                        {
-                                            field.secret =
-                                                value.filter(|value| !value.trim().is_empty());
-                                            view.error = field
-                                                .secret
-                                                .is_none()
-                                                .then(|| "The clipboard is empty.".into());
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            ),
-                        )
-                    }),
-            );
-        }
+        let title = if oauth {
+            "Save and open browser"
+        } else if replacing {
+            "Save replacement"
+        } else {
+            "Save and connect"
+        };
         body.child(
-            row().child(
-                action(
-                    colors,
-                    "connection-save-form",
-                    if oauth {
-                        "Save and open browser"
-                    } else {
-                        "Connect"
-                    },
-                    true,
+            row()
+                .gap_2()
+                .child(
+                    action(colors, "connection-save-form", title, true)
+                        .on_click(cx.listener(|s, _, _, cx| s.save_connection_form(cx))),
                 )
-                .on_click(cx.listener(|s, _, _, cx| s.save_connection_form(cx))),
-            ),
+                .when(replacing, |row| {
+                    row.child(
+                        connection_button("cancel-credential-replacement", "Cancel", cx).on_click(
+                            cx.listener(|s, _, _, cx| {
+                                if let Some(detail) =
+                                    s.connections.as_mut().and_then(|view| view.detail.as_mut())
+                                {
+                                    detail.credential_account = None;
+                                    detail.select(detail.selected, cx);
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    )
+                }),
         )
     }
+}
+
+fn safe_link(value: &str) -> Option<String> {
+    let url = reqwest::Url::parse(value).ok()?;
+    (url.scheme() == "https"
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.into())
 }
 
 fn connection_button(
@@ -1016,7 +1294,136 @@ mod tests {
     use gpui::{TestAppContext, size};
 
     #[gpui::test]
-    fn google_setup_exposes_the_correct_browser_action(cx: &mut TestAppContext) {
+    fn manage_accounts_then_edit_filtered_permissions(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut s = Servers::with_settings(Runtime::new().unwrap(), Some(directory.path().join("servers.json")), cx);
+            s.load = None;
+            s.status = Status::Connected;
+            s.chat = Some(Uuid::new_v4());
+            s.show_connections(cx);
+            let inventory = serde_json::from_value(json!({
+                "providers":[
+                    {"service":"mail","displayName":"Mail","connectionMode":"connect","authTypes":["api_key","oauth2"]},
+                    {"service":"news","displayName":"News","connectionMode":"enable","authTypes":["no_auth"]},
+                    {"service":"custom","displayName":"Custom","connectionMode":"add_credentials","authTypes":["custom_credential"]}
+                ],
+                "accounts":[{"id":"work","service":"mail","authType":"api_key","alias":"work","displayName":"Work mail","status":"active"},
+                    {"id":"public","service":"news","authType":"no_auth","alias":"default","displayName":"","status":"active"}]
+            })).unwrap();
+            s.connections_reply(Ok(Reply::Inventory(inventory)), cx);
+            s
+        });
+        cx.simulate_resize(size(px(650.), px(660.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("chat-workspace").is_none());
+        assert!(cx.debug_bounds("provider-mail").is_some());
+        assert!(cx.debug_bounds("provider-news").is_some());
+        assert!(cx.debug_bounds("provider-custom").is_some());
+        let search = cx.debug_bounds("connections-search").unwrap().center();
+        cx.simulate_click(search, Default::default());
+        cx.simulate_input("Work");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("provider-mail").is_some());
+        assert!(cx.debug_bounds("provider-news").is_none());
+        assert!(cx.debug_bounds("provider-custom").is_none());
+
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                let setup = serde_json::from_value(json!({"auth":[{"type":"api_key","fields":[
+                    {"key":"key","label":"Key","required":true}
+                ]}]}))
+                .unwrap();
+                s.connections_reply(
+                    Ok(Reply::Setup {
+                        service: "mail".into(),
+                        name: "Mail".into(),
+                        setup,
+                    }),
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("account-actions-work").is_some());
+        assert!(cx.debug_bounds("connection-field-0").is_none());
+        let add = cx.debug_bounds("toggle-add-account").unwrap().center();
+        cx.simulate_click(add, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("connection-field-0").is_some());
+        cx.update(|_, app| view.update(app, |s, cx| {
+            let actions = serde_json::from_value(json!({
+                "actions":[{"id":"mail.send","name":"Send mail"},{"id":"mail.read","name":"Read mail"}],
+                "allowed":["mail.read"]
+            })).unwrap();
+            s.connections_reply(Ok(Reply::Actions("work".into(), actions)), cx);
+            let editor = s.connections.as_mut().unwrap().access.as_mut().unwrap();
+            editor.search = cx.new(|cx| TextInput::prefilled("Find an action", "send".into(), cx));
+        }));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("grant-mail.read").is_none());
+        let send = cx.debug_bounds("grant-mail.send").unwrap().center();
+        cx.simulate_click(send, Default::default());
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            let editor = view
+                .read(app)
+                .connections
+                .as_ref()
+                .unwrap()
+                .access
+                .as_ref()
+                .unwrap();
+            assert!(editor.allowed.contains("mail.read"));
+            assert!(editor.allowed.contains("mail.send"));
+        });
+    }
+
+    #[gpui::test]
+    fn search_finds_google_services_across_connection_methods(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut server = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("servers.json")),
+                cx,
+            );
+            server.load = None;
+            server.status = Status::Connected;
+            server.show_connections(cx);
+            server.connections_reply(Ok(Reply::Inventory(serde_json::from_value(json!({
+                "providers": [
+                    {"service":"gmail","displayName":"Gmail","connectionMode":"setup_oauth"},
+                    {"service":"googledrive","displayName":"Google Drive","connectionMode":"connect"},
+                    {"service":"notion_mcp","displayName":"Notion MCP","connectionMode":"connect"}
+                ],
+                "accounts":[]
+            })).unwrap())), cx);
+            server
+        });
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        cx.run_until_parked();
+        let search = cx.debug_bounds("connections-search").unwrap().center();
+        cx.simulate_click(search, Default::default());
+        cx.simulate_input("Google");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("connect-google").is_none());
+        assert!(cx.debug_bounds("provider-gmail").is_some());
+        assert!(cx.debug_bounds("provider-googledrive").is_some());
+        assert!(cx.debug_bounds("provider-notion_mcp").is_none());
+        assert!(
+            cx.debug_bounds("provider-googledrive").unwrap().top()
+                < cx.debug_bounds("provider-gmail").unwrap().top()
+        );
+        let clear = cx.debug_bounds("clear-connection-search").unwrap().center();
+        cx.simulate_click(clear, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("provider-notion_mcp").is_some());
+        assert!(cx.debug_bounds("provider-gmail").is_some());
+    }
+
+    #[gpui::test]
+    fn google_setup_keeps_registration_help_separate_from_consent(cx: &mut TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         let (view, cx) = cx.add_window_view(|_, cx| {
             let mut server = Servers::with_settings(
@@ -1032,10 +1439,13 @@ mod tests {
                     service: "gmail".into(),
                     name: "Gmail".into(),
                     setup: serde_json::from_value(json!({
-                        "auth": [{"type": "oauth2"}, {"type": "custom_credential"}],
+                        "auth": [{"type": "oauth2", "clientFields": [
+                            {"key": "clientId", "label": "Client ID", "required": true},
+                            {"key": "clientSecret", "label": "Client secret", "required": true, "secret": true}
+                        ]}, {"type": "custom_credential"}],
                         "oauthClient": {
                             "configured": false,
-                            "expectedRedirectUri": "http://localhost:3000/oauth/callback"
+                            "expectedRedirectUri": "http://localhost:4321/oauth/callback"
                         }
                     }))
                     .unwrap(),
@@ -1046,9 +1456,27 @@ mod tests {
         });
         cx.simulate_resize(size(px(1180.), px(745.)));
         cx.run_until_parked();
-        assert!(cx.debug_bounds("open-google-oauth-clients").is_some());
-        assert!(cx.debug_bounds("copy-oauth-callback").is_some());
+        assert!(cx.debug_bounds("connection-provider-help").is_none());
+        assert!(cx.debug_bounds("copy-oauth-callback").is_none());
         assert!(cx.debug_bounds("connections-sign-in").is_none());
+        assert!(cx.debug_bounds("connection-field-1").is_none());
+        let setup = cx.debug_bounds("edit-local-oauth-client").unwrap().center();
+        cx.simulate_click(setup, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("open-google-clients").is_some());
+        assert!(cx.debug_bounds("connection-provider-help").is_some());
+        assert!(cx.debug_bounds("connection-field-1").is_some());
+        let copy = cx.debug_bounds("copy-oauth-callback").unwrap().center();
+        cx.simulate_click(copy, Default::default());
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            assert_eq!(
+                app.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .as_deref(),
+                Some("http://localhost:4321/oauth/callback")
+            );
+        });
 
         cx.update(|_, app| {
             view.update(app, |server, cx| {
@@ -1056,7 +1484,56 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("open-google-oauth-clients").is_none());
+        assert!(cx.debug_bounds("connection-provider-help").is_none());
         assert!(cx.debug_bounds("connections-sign-in").is_some());
+        assert!(cx.debug_bounds("copy-oauth-callback").is_none());
+        assert!(cx.debug_bounds("connection-field-1").is_none());
+    }
+
+    #[gpui::test]
+    fn automatic_oauth_hides_credentials_until_advanced_setup(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut server = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("servers.json")),
+                cx,
+            );
+            server.load = None;
+            server.status = Status::Connected;
+            server.show_connections(cx);
+            server.connections_reply(
+                Ok(Reply::Setup {
+                    service: "notion_mcp".into(),
+                    name: "Notion MCP".into(),
+                    setup: serde_json::from_value(json!({
+                        "auth": [{"type": "oauth2", "clientFields": [
+                            {"key": "clientId", "label": "Client ID", "required": true},
+                        ]}],
+                        "oauthClient": { "configured": false, "automatic": true, "local": true,
+                            "expectedRedirectUri": "http://localhost:3000/oauth/callback" }
+                    }))
+                    .unwrap(),
+                }),
+                cx,
+            );
+            server
+        });
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("connections-sign-in").is_some());
+        assert!(cx.debug_bounds("copy-oauth-callback").is_none());
+        assert!(cx.debug_bounds("connection-field-0").is_none());
+        let advanced = cx.debug_bounds("edit-local-oauth-client").unwrap().center();
+        cx.simulate_click(advanced, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("connection-field-0").is_some());
+        assert!(cx.debug_bounds("copy-oauth-callback").is_some());
+        assert!(cx.debug_bounds("open-google-clients").is_none());
+        let cancel = cx.debug_bounds("edit-local-oauth-client").unwrap().center();
+        cx.simulate_click(cancel, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("connections-sign-in").is_some());
+        assert!(cx.debug_bounds("connection-field-0").is_none());
     }
 }

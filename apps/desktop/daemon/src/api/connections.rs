@@ -443,7 +443,13 @@ async fn save_client(
     }
     let _edit = manager.oauth_edit.lock().await;
     let mut services = vec![service.as_str()];
-    if client.share_google && GOOGLE_SERVICES.contains(&service.as_str()) {
+    if client.share_google
+        && GOOGLE_SERVICES.contains(&service.as_str())
+        && client
+            .client_secret
+            .as_deref()
+            .is_some_and(|secret| !secret.is_empty())
+    {
         for &other in GOOGLE_SERVICES.iter().filter(|&&other| other != service) {
             let current: Value = manager
                 .request(Method::GET, &format!("/v1/providers/{other}/setup"), None)
@@ -495,6 +501,7 @@ enum CredentialKind {
 struct CredentialSetup {
     kind: CredentialKind,
     values: BTreeMap<String, String>,
+    account: Option<String>,
 }
 
 async fn save_credentials(
@@ -504,26 +511,109 @@ async fn save_credentials(
     Json(mut form): Json<CredentialSetup>,
 ) -> Result<StatusCode, ApiError> {
     let manager = manager(&state, &headers)?;
-    let service = segment(&service)?;
-    let (kind, body) = match form.kind {
+    let (kind, auth_type) = match form.kind {
+        CredentialKind::ApiKey => ("api-key", "api_key"),
+        CredentialKind::CustomCredential => ("custom-credential", "custom_credential"),
+    };
+    let parent = if let Some(id) = form.account.as_deref() {
+        let account = manager.account(id).await?;
+        if account.service != service || account.auth_type != auth_type {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "The account does not match this credential type.",
+            ));
+        }
+        format!("/v1/connections/by-id/{}", segment(id)?)
+    } else {
+        format!("/v1/connections/{}", segment(&service)?)
+    };
+    let setup = manager.provider_setup(&service).await?;
+    validate_credential_values(&setup, auth_type, &form.values)?;
+    let body = match form.kind {
         CredentialKind::ApiKey => {
             let key = form
                 .values
                 .remove("apiKey")
                 .filter(|value| !value.trim().is_empty())
                 .ok_or(ApiError(StatusCode::BAD_REQUEST, "Enter an API key."))?;
-            ("api-key", json!({ "apiKey": key, "extra": form.values }))
+            json!({ "apiKey": key, "extra": form.values })
         }
-        CredentialKind::CustomCredential => ("custom-credential", json!({ "values": form.values })),
+        CredentialKind::CustomCredential => json!({ "values": form.values }),
     };
     let _: Value = manager
         .request(
             Method::POST,
-            &format!("/v1/connections/{service}/connect/{kind}"),
+            &format!("{parent}/connect/{kind}"),
             Some(body),
         )
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn validate_credential_values(
+    setup: &Value,
+    auth_type: &str,
+    values: &BTreeMap<String, String>,
+) -> Result<(), ApiError> {
+    let matches = setup["auth"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|option| option["type"] == auth_type);
+    for option in matches {
+        let Some(fields) = option["fields"].as_array() else {
+            continue;
+        };
+        let declared = values
+            .keys()
+            .all(|key| fields.iter().any(|field| field["key"] == key.as_str()));
+        let valid = fields.iter().all(|field| {
+            let value = field["key"]
+                .as_str()
+                .and_then(|key| values.get(key))
+                .filter(|value| !value.trim().is_empty());
+            match value {
+                Some(value) => {
+                    field["inputType"] != "json" || serde_json::from_str::<Value>(value).is_ok()
+                }
+                None => {
+                    field["required"] != true
+                        || field["defaultValue"]
+                            .as_str()
+                            .is_some_and(|value| !value.trim().is_empty())
+                }
+            }
+        });
+        if declared && valid {
+            return Ok(());
+        }
+    }
+    Err(ApiError(
+        StatusCode::BAD_REQUEST,
+        "Enter the required credential fields and check the format of JSON values.",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credential_validation_uses_provider_requirements_and_types() {
+        let setup = json!({"auth":[{"type":"custom_credential", "fields":[
+            {"key":"key", "inputType":"password", "required":true},
+            {"key":"tenant", "inputType":"text", "required":true, "defaultValue":"common"},
+            {"key":"scope", "inputType":"json", "required":false}
+        ]}]});
+        let mut values = BTreeMap::from([("key".into(), "fixture".into())]);
+        assert!(validate_credential_values(&setup, "custom_credential", &values).is_ok());
+        values.insert("scope".into(), "[{}]".into());
+        assert!(validate_credential_values(&setup, "custom_credential", &values).is_ok());
+        values.insert("scope".into(), "invalid JSON".into());
+        assert!(validate_credential_values(&setup, "custom_credential", &values).is_err());
+        assert!(validate_credential_values(&setup, "custom_credential", &BTreeMap::new()).is_err());
+        assert!(validate_credential_values(&setup, "api_key", &values).is_err());
+    }
 }
 
 #[derive(Deserialize)]

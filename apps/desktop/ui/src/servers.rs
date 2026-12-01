@@ -721,6 +721,7 @@ impl Servers {
         self.chat.is_some()
             && self.form.is_none()
             && self.mcp.is_none()
+            && self.connections.is_none()
             && !matches!(self.status, Status::NeedsLocalKey(_))
     }
 
@@ -1023,7 +1024,7 @@ impl Servers {
                 continue;
             }
             matches = true;
-            let selected = self.chat == Some(id);
+            let selected = self.chat_visible() && self.chat == Some(id);
             let mut entry = row().flex_none().child(crate::motion::glowing_fill(
                 hit(format!("chat-{id}"))
                     .flex_1()
@@ -1329,7 +1330,9 @@ impl Render for Servers {
             cx,
         );
         self.html.set_picker_session(review_session, cx);
-        let title = if self.home.visible {
+        let title = if self.connections.is_some() {
+            "Connections".into()
+        } else if self.home.visible {
             "Home".into()
         } else if chat_visible {
             self.chats
@@ -1341,6 +1344,15 @@ impl Render for Servers {
             self.active.name.clone()
         };
         let mut buttons = row().gap_3().flex_none();
+        if self.browsing_connections() {
+            buttons = buttons.child(
+                action(colors, "connections-mcp", "MCP servers", false)
+                    .flex_row_reverse()
+                    .gap_2()
+                    .child(Icon::Plug.draw(14., colors.icon_coral))
+                    .on_click(cx.listener(|s, _, _, cx| s.show_mcp(cx))),
+            );
+        }
         if !matches!(self.status, Status::Connected) {
             buttons = buttons.child(dot(colors.warning)).child(label(
                 self.status.label().to_owned(),
@@ -1402,7 +1414,9 @@ impl Render for Servers {
                     .when(!self.home.visible, |title| {
                         title.child(
                             label(
-                                if chat_visible {
+                                if self.connections.is_some() {
+                                    self.active.name.clone()
+                                } else if chat_visible {
                                     "Root agent".into()
                                 } else {
                                     self.active.url.clone()

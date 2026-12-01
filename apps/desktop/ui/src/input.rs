@@ -35,6 +35,7 @@ actions!(
 
 pub struct TextInput {
     multiline: Option<multiline::Multiline>,
+    masked: bool,
     focus_handle: FocusHandle,
     content: SharedString,
     scroll_x: Pixels,
@@ -137,7 +138,7 @@ impl TextInput {
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            let text = if self.multiline.is_some() {
+            let text = if self.multiline.is_some() || self.masked {
                 text
             } else {
                 text.replace('\n', " ")
@@ -147,7 +148,7 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.masked && !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -155,9 +156,7 @@ impl TextInput {
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+            self.copy(&Copy, window, cx);
             self.replace_text_in_range(None, "", window, cx)
         }
     }
@@ -199,7 +198,34 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
+        self.content_index(line.closest_index_for_x(position.x - bounds.left() + self.scroll_x))
+    }
+
+    fn display_content(&self) -> SharedString {
+        if self.masked {
+            "•".repeat(self.content.chars().count()).into()
+        } else {
+            self.content.clone()
+        }
+    }
+
+    fn display_index(&self, content_index: usize) -> usize {
+        if self.masked {
+            self.content[..content_index].chars().count() * '•'.len_utf8()
+        } else {
+            content_index
+        }
+    }
+
+    fn content_index(&self, display_index: usize) -> usize {
+        if self.masked {
+            self.content
+                .char_indices()
+                .nth(display_index / '•'.len_utf8())
+                .map_or(self.content.len(), |(index, _)| index)
+        } else {
+            display_index
+        }
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -290,7 +316,12 @@ impl EntityInputHandler for TextInput {
     ) -> Option<String> {
         let range = self.range_from_utf16(&range_utf16);
         actual_range.replace(self.range_to_utf16(&range));
-        Some(self.content[range].to_string())
+        let value = &self.content[range];
+        Some(if self.masked {
+            "•".repeat(value.encode_utf16().count())
+        } else {
+            value.to_owned()
+        })
     }
 
     fn selected_text_range(
@@ -400,11 +431,13 @@ impl EntityInputHandler for TextInput {
         let last_layout = self.last_layout.as_ref()?;
         Some(Bounds::from_corners(
             point(
-                bounds.left() - self.scroll_x + last_layout.x_for_index(range.start),
+                bounds.left() - self.scroll_x
+                    + last_layout.x_for_index(self.display_index(range.start)),
                 bounds.top(),
             ),
             point(
-                bounds.left() - self.scroll_x + last_layout.x_for_index(range.end),
+                bounds.left() - self.scroll_x
+                    + last_layout.x_for_index(self.display_index(range.end)),
                 bounds.bottom(),
             ),
         ))
@@ -425,11 +458,11 @@ impl EntityInputHandler for TextInput {
         if self.content.is_empty() {
             return Some(0);
         }
-        if last_layout.text != self.content {
+        if last_layout.text != self.display_content() {
             return None;
         }
         let utf8_index = last_layout.index_for_x(line_point.x + self.scroll_x)?;
-        Some(self.offset_to_utf16(utf8_index))
+        Some(self.offset_to_utf16(self.content_index(utf8_index)))
     }
 }
 
@@ -480,9 +513,10 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let colors = crate::theme::palette(cx);
         let input = self.input.read(cx);
-        let content = input.content.clone();
-        let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
+        let content = input.display_content();
+        let selected_range = input.display_index(input.selected_range.start)
+            ..input.display_index(input.selected_range.end);
+        let cursor = input.display_index(input.cursor_offset());
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
@@ -500,13 +534,15 @@ impl Element for TextElement {
             strikethrough: None,
         };
         let runs = if let Some(marked_range) = input.marked_range.as_ref() {
+            let start = input.display_index(marked_range.start);
+            let end = input.display_index(marked_range.end);
             vec![
                 TextRun {
-                    len: marked_range.start,
+                    len: start,
                     ..run.clone()
                 },
                 TextRun {
-                    len: marked_range.end - marked_range.start,
+                    len: end - start,
                     underline: Some(UnderlineStyle {
                         color: Some(run.color),
                         thickness: px(1.0),
@@ -515,7 +551,7 @@ impl Element for TextElement {
                     ..run.clone()
                 },
                 TextRun {
-                    len: display_text.len() - marked_range.end,
+                    len: display_text.len() - end,
                     ..run
                 },
             ]
@@ -688,9 +724,10 @@ impl TextInput {
         field.multiline = Some(Default::default());
         field
     }
-    pub fn with_placeholder(placeholder: &'static str, cx: &mut Context<Self>) -> Self {
+    pub fn with_placeholder(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
             multiline: None,
+            masked: false,
             focus_handle: cx.focus_handle(),
             content: "".into(),
             scroll_x: px(0.),
@@ -703,10 +740,31 @@ impl TextInput {
             is_selecting: false,
         }
     }
-    pub fn prefilled(placeholder: &'static str, value: String, cx: &mut Context<Self>) -> Self {
+    pub fn prefilled(
+        placeholder: impl Into<SharedString>,
+        value: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut input = Self::with_placeholder(placeholder, cx);
         input.selected_range = value.len()..value.len();
         input.content = value.into();
+        input
+    }
+
+    pub(crate) fn credential(
+        placeholder: String,
+        default: String,
+        multiline: bool,
+        masked: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = Self::prefilled(
+            placeholder,
+            if masked { String::new() } else { default },
+            cx,
+        );
+        input.masked = masked;
+        input.multiline = (multiline && !masked).then(Default::default);
         input
     }
     pub fn append_reference(
@@ -796,4 +854,35 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("end", End, Some("TextInput")),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some("TextInput")),
     ]);
+}
+
+#[cfg(test)]
+mod password_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn credential_mask_preserves_multibyte_selection_offsets(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            let value = "aé🗝\nb";
+            let field =
+                app.new(|cx| TextInput::credential(String::new(), value.into(), true, true, cx));
+            field.update(app, |field, _| {
+                assert!(
+                    field.text().is_empty(),
+                    "provider metadata never prefills a secret"
+                );
+                field.content = value.into();
+                assert_eq!(field.display_content().as_ref(), "•••••");
+                for index in value
+                    .char_indices()
+                    .map(|(index, _)| index)
+                    .chain([value.len()])
+                {
+                    assert_eq!(field.content_index(field.display_index(index)), index);
+                }
+                assert_eq!(field.text(), value);
+            });
+        });
+    }
 }

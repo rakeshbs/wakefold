@@ -21,11 +21,39 @@ The daemon waits for `/health` before loading MCP tools. If an automatically det
 
 ## Connect accounts in Paperwing
 
-Open **Connections** on the local Paperwing profile. **Connect Google** shows Gmail, Drive, Docs, and Sheets. Use **Open Google Cloud** to create a Google Web application OAuth client for your local OpenConnector callback. Enter its client ID and paste its secret, then select **Save and open browser** to give consent. Paperwing reuses that configuration for Google services that still need setup. On later connections, select **Sign in with Google**. [Google OAuth setup](https://oomol.com/en/docs/openconnector-google-oauth-app/)
+Open **Connections** on the local Paperwing profile. Search the full list by service name or saved account name. Each service appears once, with an action for connecting or managing its accounts.
+
+**Connect** uses an existing local OAuth client, a public preset, or registers a public client directly with the provider. Automatic registration supports ClickUp MCP, ClosedLoop, Granola, Linear MCP, Longbridge, Notion MCP, OpenAlex MCP, PostHog, Search1API, and Sunsama MCP. Longbridge’s automatic connection requests read-only account and trade scopes. Your browser opens for consent, and OpenConnector saves the connection locally.
+
+Choose **Manage** on a service to see its saved accounts, check their status, edit agent access, reconnect, or add another account. For a service that works without sign-in, **View access** opens its permissions.
+
+**Add API key** and **Add credentials** show the provider’s required and optional input fields. Expand **Setup instructions** for help. Saved keys and secrets stay in OpenConnector’s encrypted local storage. Use **Edit credentials** to replace them on the same account. OpenConnector validates the replacement before saving it.
+
+Search for Gmail, Google Drive, Google Docs, or Google Sheets in **Connections**. A service with a ready OAuth client shows **Connect**. Select the service name to see account settings or use a different sign-in method.
+
+If a service shows **Set up sign-in**, the person setting up this device can choose **Set up on this device**. The provider needs a return address so your browser can send the sign-in result back to Paperwing. Choose **Copy address** in Paperwing and paste it into the provider’s **Redirect URI** or **Callback URL** field. Paperwing shows the address for the port this installation uses.
+
+For Google, **Open Google Cloud** takes you to **Clients**. Choose **Create client**, select **Web application**, then choose **Add URI** under **Authorized redirect URIs** and paste the copied address. After creating the client, enter its ID and secret in Paperwing and select **Save and open browser**. Each person signs in with their own Google account. Paperwing can reuse the saved client for Gmail, Drive, Docs, and Sheets on this device. **Open setup guide** includes the steps for enabling APIs and configuring consent in a new Google project. [Google OAuth setup for OpenConnector](https://oomol.com/en/docs/openconnector-google-oauth-app/)
 
 For each account or service, open **Agent access**, select the exact actions the agent can use, and save. For example, select `gmail.send_email` to let the agent email an artifact by its published ID and revision. Agent action grants and disconnects take effect while the daemon is running. OpenConnector keeps the provider credentials locally.
 
 Use **MCP servers** for manual bindings, including remote profiles and separately managed MCP servers.
+
+## Public OAuth presets
+
+For a provider that accepts pre-registered public desktop clients, a Paperwing build can include a JSON manifest through the build-time `PAPERWING_PUBLIC_OAUTH_PRESETS` variable. An administrator can also place `openconnector-oauth-presets.json` beside `daemon.json`. Paperwing reads these settings when the daemon starts and preserves existing OAuth clients in OpenConnector. A provider must advertise PKCE S256 and public token exchange in the installed release to use a preset. Client secrets and private fields belong in local OpenConnector setup.
+
+```json
+{
+  "version": 1,
+  "providers": {
+    "your-provider-id": {
+      "clientId": "your-public-desktop-client-id",
+      "requestedScopes": ["your-provider-scope"]
+    }
+  }
+}
+```
 
 ## Manual OpenConnector bindings
 

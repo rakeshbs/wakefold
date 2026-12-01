@@ -13,7 +13,35 @@ pub(crate) struct Inventory {
 pub(crate) struct Provider {
     pub service: String,
     pub display_name: String,
+    #[serde(default)]
     pub auth_types: Vec<String>,
+    #[serde(default)]
+    pub connection_mode: ConnectionMode,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConnectionMode {
+    Enable,
+    Connect,
+    AddCredentials,
+    #[serde(rename = "setup_oauth")]
+    SetupOAuth,
+    #[default]
+    #[serde(other)]
+    Details,
+}
+
+impl ConnectionMode {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Enable => "View access",
+            Self::Connect => "Connect",
+            Self::AddCredentials => "Add credentials",
+            Self::SetupOAuth => "Set up sign-in",
+            Self::Details => "Details",
+        }
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -32,6 +60,7 @@ pub(crate) struct Account {
 pub(crate) struct Setup {
     pub auth: Vec<Auth>,
     pub oauth_client: Option<OAuthClient>,
+    pub homepage_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +68,15 @@ pub(crate) struct Setup {
 pub(crate) struct OAuthClient {
     pub configured: bool,
     pub expected_redirect_uri: String,
+    #[serde(default)]
+    pub automatic: bool,
+    pub local: Option<bool>,
+}
+
+impl OAuthClient {
+    pub(crate) fn ready(&self) -> bool {
+        self.local.unwrap_or(true) && (self.configured || self.automatic)
+    }
 }
 
 #[derive(Deserialize)]
@@ -47,10 +85,20 @@ pub(crate) struct Auth {
     #[serde(rename = "type")]
     pub kind: String,
     pub label: Option<String>,
+    pub description: Option<String>,
+    pub client_setup: Option<ClientGuide>,
     #[serde(default)]
     pub fields: Vec<Field>,
     #[serde(default)]
     pub client_fields: Vec<Field>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ClientGuide {
+    pub docs_url: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -64,6 +112,19 @@ pub(crate) struct Field {
     pub secret: bool,
     #[serde(default)]
     pub input_type: String,
+    pub placeholder: Option<String>,
+    pub description: Option<String>,
+    pub default_value: Option<String>,
+    pub location: Option<String>,
+}
+
+impl Field {
+    pub(crate) fn masked(&self) -> bool {
+        self.secret
+            || self.input_type == "password"
+            || self.location.as_deref() == Some("secretExtra")
+            || self.key == "clientSecret"
+    }
 }
 
 #[derive(Deserialize)]
@@ -109,6 +170,9 @@ impl Daemon {
             .http
             .request(method, self.url.join(path)?)
             .bearer_auth(token);
+        if path == "connections/requests" {
+            request = request.timeout(Duration::from_secs(40));
+        }
         if let Some(body) = body {
             request = request.json(&body);
         }
