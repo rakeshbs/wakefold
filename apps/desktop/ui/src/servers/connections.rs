@@ -1225,14 +1225,14 @@ impl Servers {
         {
             let address = client.expected_redirect_uri.clone();
             let destination = if google {
-                "Copy this address. In Google Cloud, paste it under Authorized redirect URIs and save. Google uses it to return you to Paperwing."
+                "In Google Cloud, paste this URL under Authorized redirect URIs and save. Google sends you back to Paperwing here after sign-in."
             } else {
-                "Copy this address into the service’s Redirect URI or Callback URL field. It tells the service where to return you after sign-in."
+                "Paste this URL into the service’s Callback URL or Redirect URI field. It tells the service where to send you after sign-in."
             };
             let caption = if detail.registration == RegistrationView::AddressCopied {
-                "Address copied"
+                "URL copied"
             } else {
-                "Copy address"
+                "Copy URL"
             };
             guide = guide.child(
                 column()
@@ -1240,7 +1240,7 @@ impl Servers {
                     .p_3()
                     .rounded_md()
                     .bg(rgb(colors.tint))
-                    .child(heading(colors, "Return address for Paperwing", text::BODY))
+                    .child(heading(colors, "Callback URL (redirect URI)", text::BODY))
                     .child(label(destination, text::UI, colors.text))
                     .child(
                         row()

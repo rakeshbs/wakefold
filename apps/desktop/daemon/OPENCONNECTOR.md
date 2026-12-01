@@ -31,7 +31,7 @@ Choose **Manage** on a service to see its saved accounts, check their status, ed
 
 Search for Gmail, Google Drive, Google Docs, or Google Sheets in **Connections**. A service with a ready OAuth client shows **Connect**. Select the service name to see account settings or use a different sign-in method.
 
-If a service shows **Set up sign-in**, the person setting up this device can choose **Set up on this device**. The provider needs a return address so your browser can send the sign-in result back to Paperwing. Choose **Copy address** in Paperwing and paste it into the provider’s **Redirect URI** or **Callback URL** field. Paperwing shows the address for the port this installation uses.
+If a service shows **Set up sign-in**, the person setting up this device can choose **Set up on this device**. Under **Callback URL (redirect URI)**, choose **Copy URL**. Paste it into the provider’s **Callback URL** or **Redirect URI** field so the provider can send you back to Paperwing after sign-in. Paperwing shows the address for the port this installation uses.
 
 For Google, **Open Google Cloud** takes you to **Clients**. Choose **Create client**, select **Web application**, then choose **Add URI** under **Authorized redirect URIs** and paste the copied address. After creating the client, enter its ID and secret in Paperwing and select **Save and open browser**. Each person signs in with their own Google account. Paperwing can reuse the saved client for Gmail, Drive, Docs, and Sheets on this device. **Open setup guide** includes the steps for enabling APIs and configuring consent in a new Google project. [Google OAuth setup for OpenConnector](https://oomol.com/en/docs/openconnector-google-oauth-app/)
 
