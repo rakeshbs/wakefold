@@ -1,4 +1,4 @@
-//! MCP tools backed by a local stdio server.
+//! MCP tools backed by stdio or Streamable HTTP servers.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -7,11 +7,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, ClientCapabilities, ClientConfig, Implementation,
-    Tool as RemoteTool,
+    ProtocolVersion, Tool as RemoteTool,
 };
 use rmcp::service::RunningService;
-use rmcp::transport::TokioChildProcess;
-use rmcp::{Peer, RoleClient, ServiceExt};
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
+use rmcp::{ClientLifecycleMode, ClientServiceExt, Peer, RoleClient, ServiceExt};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tokio::time::timeout;
@@ -24,13 +25,120 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_TIMEOUT: Duration = Duration::from_secs(7);
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub(crate) enum ServerConfig {
+    Stdio(StdioConfig),
+    Http(HttpConfig),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ServerConfig {
-    pub(crate) command: PathBuf,
+pub(crate) struct StdioConfig {
+    command: PathBuf,
     #[serde(default)]
-    pub(crate) args: Vec<String>,
+    args: Vec<String>,
     #[serde(default)]
-    pub(crate) inherit_env: Vec<String>,
+    inherit_env: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HttpConfig {
+    url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bearer_token_env: Option<String>,
+}
+
+impl StdioConfig {
+    fn command(&self, name: &str, directory: &Path) -> Result<Command, DaemonError> {
+        if self.command.as_os_str().is_empty()
+            || self.inherit_env.iter().any(|key| !valid_env_name(key))
+        {
+            return Err("Enter a server executable and valid environment variable names".into());
+        }
+        let command = if self.command.is_relative() && self.command.components().count() > 1 {
+            directory.join(&self.command)
+        } else {
+            self.command.clone()
+        };
+        let mut command = Command::new(command);
+        command
+            .args(&self.args)
+            .current_dir(directory)
+            .env_clear()
+            .kill_on_drop(true);
+        if let Some(path) = std::env::var_os("PATH") {
+            command.env("PATH", path);
+        }
+        for variable in &self.inherit_env {
+            let value = std::env::var_os(variable).ok_or_else(|| {
+                format!("MCP server {name} requires environment variable {variable}")
+            })?;
+            command.env(variable, value);
+        }
+        Ok(command)
+    }
+}
+
+fn valid_env_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['=', '\0'])
+}
+
+impl HttpConfig {
+    async fn connect(
+        &self,
+        client: ClientConfig,
+    ) -> Result<RunningService<RoleClient, ClientConfig>, DaemonError> {
+        let url = reqwest::Url::parse(&self.url)?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.has_host()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("Enter an HTTP or HTTPS MCP URL without credentials or a fragment".into());
+        }
+        let loopback = url.host_str() == Some("localhost")
+            || url
+                .host_str()
+                .and_then(|host| {
+                    host.trim_matches(['[', ']'])
+                        .parse::<std::net::IpAddr>()
+                        .ok()
+                })
+                .is_some_and(|address| address.is_loopback());
+        let mut config = StreamableHttpClientTransportConfig::with_uri(url.as_str());
+        if let Some(variable) = &self.bearer_token_env {
+            if !valid_env_name(variable) {
+                return Err("Enter a valid bearer token environment variable name".into());
+            }
+            if url.scheme() != "https" && !loopback {
+                return Err("Bearer authentication requires HTTPS or a loopback MCP URL".into());
+            }
+            let token = std::env::var(variable)
+                .ok()
+                .filter(|token| {
+                    !token.trim().is_empty()
+                        && reqwest::header::HeaderValue::from_str(token).is_ok()
+                })
+                .ok_or_else(|| format!("MCP bearer token is missing or invalid in {variable}"))?;
+            config = config.auth_header(token);
+        }
+        let mut http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        if loopback {
+            http = http.no_proxy();
+        }
+        let transport = StreamableHttpClientTransport::with_client(http.build()?, config);
+        Ok(client
+            .serve_with_lifecycle(
+                transport,
+                ClientLifecycleMode::Auto {
+                    preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                    legacy_version: Some(ProtocolVersion::V_2025_11_25),
+                },
+            )
+            .await?)
+    }
 }
 
 pub(crate) struct McpServer {
@@ -44,42 +152,18 @@ impl McpServer {
         config: &ServerConfig,
         directory: &Path,
     ) -> Result<Self, DaemonError> {
-        if config.command.as_os_str().is_empty()
-            || config
-                .inherit_env
-                .iter()
-                .any(|key| key.is_empty() || key.contains(['=', '\0']))
-        {
-            return Err("Enter a server executable and valid environment variable names".into());
-        }
-        let command = if config.command.is_relative() && config.command.components().count() > 1 {
-            directory.join(&config.command)
-        } else {
-            config.command.clone()
-        };
-        let mut command = Command::new(command);
-        command
-            .args(&config.args)
-            .current_dir(directory)
-            .env_clear()
-            .kill_on_drop(true);
-        if let Some(path) = std::env::var_os("PATH") {
-            command.env("PATH", path);
-        }
-        for variable in &config.inherit_env {
-            let value = std::env::var_os(variable).ok_or_else(|| {
-                format!("MCP server {name} requires environment variable {variable}")
-            })?;
-            command.env(variable, value);
-        }
-
         let client = ClientConfig::new(
             ClientCapabilities::default(),
             Implementation::new("wakefold", env!("CARGO_PKG_VERSION")),
         );
         let connect = async {
-            let transport = TokioChildProcess::new(command)?;
-            let service = client.serve(transport).await?;
+            let service = match config {
+                ServerConfig::Stdio(config) => {
+                    let transport = TokioChildProcess::new(config.command(name, directory)?)?;
+                    client.serve(transport).await?
+                }
+                ServerConfig::Http(config) => config.connect(client).await?,
+            };
             let discovered = service.list_all_tools().await?;
             let mut tools = BTreeMap::new();
             for tool in discovered {
@@ -149,6 +233,9 @@ struct McpTool {
     remote_name: String,
     spec: ToolSpec,
 }
+
+#[cfg(test)]
+mod tests;
 
 #[async_trait]
 impl Tool for McpTool {

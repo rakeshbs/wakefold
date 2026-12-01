@@ -23,13 +23,21 @@ pub(crate) struct RemoteTool {
     pub description: Option<String>,
     pub parameters: Value,
 }
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub(crate) struct Launch {
-    pub command: String,
-    pub args: Vec<String>,
-    pub inherit_env: Vec<String>,
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Launch {
+    Stdio {
+        command: String,
+        args: Vec<String>,
+        inherit_env: Vec<String>,
+    },
+    Http {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bearer_token_env: Option<String>,
+    },
 }
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Definition {
     pub launch: Launch,
     pub bindings: Vec<Binding>,

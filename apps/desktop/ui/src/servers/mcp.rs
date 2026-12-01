@@ -15,6 +15,9 @@ pub(super) struct McpView {
 pub(super) struct Editor {
     expected: Option<Definition>,
     name: Entity<TextInput>,
+    http: bool,
+    url: Entity<TextInput>,
+    bearer_env: Entity<TextInput>,
     command: Entity<TextInput>,
     args: Vec<Entity<TextInput>>,
     env: Entity<TextInput>,
@@ -80,24 +83,36 @@ impl Editor {
         discovered: Vec<RemoteTool>,
         cx: &mut Context<Servers>,
     ) -> Self {
-        let definition = expected.clone().unwrap_or_default();
+        let launch = expected.as_ref().map(|definition| &definition.launch);
+        let (command, args, env) = match launch {
+            Some(Launch::Stdio {
+                command,
+                args,
+                inherit_env,
+            }) => (command.clone(), args.as_slice(), inherit_env.join(" ")),
+            _ => (String::new(), &[][..], String::new()),
+        };
+        let (url, bearer_env) = match launch {
+            Some(Launch::Http {
+                url,
+                bearer_token_env,
+            }) => (url.clone(), bearer_token_env.clone().unwrap_or_default()),
+            _ => (String::new(), String::new()),
+        };
         Self {
             name: input("Server name", name, cx),
-            command: input("Executable on the daemon", definition.launch.command, cx),
-            args: definition
-                .launch
-                .args
-                .into_iter()
-                .map(|v| input("Argument", v, cx))
+            http: matches!(launch, Some(Launch::Http { .. })),
+            url: input("https://example.com/mcp", url, cx),
+            bearer_env: input("Optional variable on the daemon", bearer_env, cx),
+            command: input("Executable on the daemon", command, cx),
+            args: args
+                .iter()
+                .map(|arg| input("Argument", arg.clone(), cx))
                 .collect(),
-            env: input(
-                "Variable names separated by spaces",
-                definition.launch.inherit_env.join(" "),
-                cx,
-            ),
-            bindings: definition
-                .bindings
-                .into_iter()
+            env: input("Variable names separated by spaces", env, cx),
+            bindings: expected
+                .iter()
+                .flat_map(|definition| definition.bindings.iter().cloned())
                 .map(|b| ToolAccess::new(b, cx))
                 .collect(),
             discovered,
@@ -106,7 +121,14 @@ impl Editor {
         }
     }
     fn launch(&self, cx: &Context<Servers>) -> Launch {
-        Launch {
+        if self.http {
+            let bearer_env = self.bearer_env.read(cx).text().trim();
+            return Launch::Http {
+                url: self.url.read(cx).text().trim().into(),
+                bearer_token_env: (!bearer_env.is_empty()).then(|| bearer_env.to_owned()),
+            };
+        }
+        Launch::Stdio {
             command: self.command.read(cx).text().trim().into(),
             args: self
                 .args
@@ -329,6 +351,52 @@ impl Servers {
         } else {
             form.child(field(colors, "mcp-name".into(), "Server name", &e.name))
         };
+        let mut transports = row().gap_2();
+        for (http, id, label) in [
+            (false, "mcp-stdio", "Local command"),
+            (true, "mcp-http", "Streamable HTTP"),
+        ] {
+            transports = transports.child(action(colors, id, label, e.http == http).on_click(
+                cx.listener(move |s, _, _, cx| {
+                    if let Some(e) = s.editor()
+                        && e.http != http
+                    {
+                        e.http = http;
+                        e.discovered.clear();
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+        form = form.child(transports);
+        if e.http {
+            form = form
+                .child(field(colors, "mcp-url".into(), "MCP endpoint URL", &e.url))
+                .child(field(
+                    colors,
+                    "mcp-bearer-env".into(),
+                    "Bearer token environment variable",
+                    &e.bearer_env,
+                ));
+        } else {
+            form = self.stdio_fields(form, e, colors, cx);
+        }
+        form = form.child(
+            row().child(
+                action(colors, "discover-mcp", "Discover tools", false)
+                    .on_click(cx.listener(|s, _, _, cx| s.discover_mcp(cx))),
+            ),
+        );
+        self.mcp_bindings(form, e, colors, cx)
+    }
+
+    fn stdio_fields(
+        &self,
+        mut form: Div,
+        e: &Editor,
+        colors: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         form = form.child(field(
             colors,
             "mcp-command".into(),
@@ -357,29 +425,33 @@ impl Servers {
                     ),
             );
         }
-        form = form
-            .child(
-                row().child(action(colors, "add-arg", "Add argument", false).on_click(
-                    cx.listener(|s, _, _, cx| {
+        form.child(
+            row().child(
+                action(colors, "add-arg", "Add argument", false).on_click(cx.listener(
+                    |s, _, _, cx| {
                         if let Some(e) = s.editor() {
                             e.args.push(input("Argument", String::new(), cx));
                         }
                         cx.notify();
-                    }),
+                    },
                 )),
-            )
-            .child(field(
-                colors,
-                "mcp-env".into(),
-                "Inherit environment variables",
-                &e.env,
-            ))
-            .child(
-                row().child(
-                    action(colors, "discover-mcp", "Discover tools", false)
-                        .on_click(cx.listener(|s, _, _, cx| s.discover_mcp(cx))),
-                ),
-            );
+            ),
+        )
+        .child(field(
+            colors,
+            "mcp-env".into(),
+            "Inherit environment variables",
+            &e.env,
+        ))
+    }
+
+    fn mcp_bindings(
+        &self,
+        mut form: Div,
+        e: &Editor,
+        colors: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         for tool in &e.discovered {
             form = form.child(self.tool_row(tool.name.clone(), tool, true, cx));
         }
