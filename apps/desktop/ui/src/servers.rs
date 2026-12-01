@@ -2,6 +2,7 @@
 mod activity;
 mod artifacts;
 mod chat_ui;
+mod connections;
 mod conversation;
 mod dashboard;
 mod dock;
@@ -113,6 +114,7 @@ pub(crate) struct Servers {
     opened_files: Vec<tempfile::TempDir>,
     opened_apps: Vec<std::sync::Arc<web_app::WebApp>>,
     mcp: Option<mcp::McpView>,
+    connections: Option<connections::ConnectionsView>,
     /// Whether the open chat was running at the last snapshot, so the avatar
     /// reacts to a run starting or ending rather than to opening a chat.
     busy_seen: Option<bool>,
@@ -187,6 +189,7 @@ impl Servers {
             opened_files: Vec::new(),
             opened_apps: Vec::new(),
             mcp: None,
+            connections: None,
             busy_seen: None,
             welcomed: None,
         };
@@ -234,6 +237,7 @@ impl Servers {
         self.form = None;
         self.artifacts = Default::default();
         self.mcp = None;
+        self.connections = None;
         self.chats.clear();
         self.runs.clear();
         self.events.clear();
@@ -595,6 +599,7 @@ impl Servers {
     fn select_chat(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.home.leave();
         self.mcp = None;
+        self.connections = None;
 
         if self.chat != Some(id) {
             self.artifacts = Default::default();
@@ -619,6 +624,7 @@ impl Servers {
     fn show_form(&mut self, cx: &mut Context<Self>) {
         self.home.leave();
         self.mcp = None;
+        self.connections = None;
         self.save = None;
         self.form = Some(AddServer {
             name: cx.new(|c| TextInput::with_placeholder("Home Pi", c)),
@@ -802,11 +808,14 @@ impl Servers {
                     Glow::clear(colors.tint),
                 ))
                 .child(crate::motion::glowing(
-                    hit("mcp-servers")
-                        .size(px(height::ROW))
-                        .justify_center()
-                        .child(sidebar_icon(Icon::Plug, colors.icon_coral))
-                        .on_click(cx.listener(|s, _, _, cx| s.show_mcp(cx))),
+                    icon_button(
+                        "mcp-servers",
+                        Icon::Plug,
+                        self.connection_nav_label(),
+                        colors,
+                    )
+                    .size(px(height::ROW))
+                    .on_click(cx.listener(|s, _, _, cx| s.open_connection_nav(cx))),
                     "rail-mcp-servers",
                     2.,
                     Glow::clear(colors.tint),
@@ -1087,14 +1096,14 @@ impl Servers {
                         "mcp-servers",
                         Icon::Plug,
                         colors.icon_coral,
-                        "MCP servers",
-                        self.mcp.is_some(),
+                        self.connection_nav_label(),
+                        self.mcp.is_some() || self.connections.is_some(),
                     )
                     .flex_1()
-                    .on_click(cx.listener(|s, _, _, cx| s.show_mcp(cx))),
+                    .on_click(cx.listener(|s, _, _, cx| s.open_connection_nav(cx))),
                     "mcp-servers",
                     1.,
-                    nav_glow(colors, self.mcp.is_some()),
+                    nav_glow(colors, self.mcp.is_some() || self.connections.is_some()),
                 ))
                 .child(crate::motion::glowing(
                     crate::theme::toggle_button(true, cx),
@@ -1246,6 +1255,9 @@ impl Servers {
         }
         if let Some(mcp) = &self.mcp {
             return self.mcp_view(mcp, cx);
+        }
+        if let Some(connections) = &self.connections {
+            return self.connections_view(connections, cx);
         }
         if self.chat.is_some() {
             return self.chat_view(cx);

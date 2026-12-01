@@ -1,4 +1,5 @@
 //! HTTP snapshots and cursor-based WebSocket replay for one daemon.
+pub(crate) mod connections;
 pub(crate) mod mcp;
 use crate::profiles::{LOCAL, Profile};
 use anyhow::{Context, Result, bail, ensure};

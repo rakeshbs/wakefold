@@ -96,6 +96,7 @@ impl Servers {
         self.home.reload();
         self.home.visible = true;
         self.mcp = None;
+        self.connections = None;
         self.form = None;
         self.save = None;
         let mut next = preferred;

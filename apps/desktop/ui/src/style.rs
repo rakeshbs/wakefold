@@ -252,7 +252,7 @@ fn tinted_icon(icon: Icon, size: f32, glyph: f32, ink: u32) -> Div {
 pub(crate) fn action(
     colors: crate::theme::Palette,
     id: impl Into<SharedString>,
-    text: &'static str,
+    text: impl Into<SharedString>,
     primary: bool,
 ) -> Stateful<Div> {
     hit(id)
@@ -284,7 +284,7 @@ pub(crate) fn action(
                 colors.tint
             }))
         })
-        .child(text)
+        .child(text.into())
 }
 /// A sidebar row. Wrap it in [`crate::motion::glowing`] with [`nav_glow`]
 /// so it lights up under the pointer.
