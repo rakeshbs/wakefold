@@ -6,6 +6,11 @@ function installWakefoldPicker(send) {
   let resizeObserver, pageObserver;
   const clamp = (n, lo, hi) => Math.max(lo, Math.min(n, hi));
   const transform = (x, y, angle = 0) => `translate3d(${x}px,${y}px,0) rotate(${angle}deg)`;
+  const easeOutBack = t => {
+    const back = 1.70158;
+    const remaining = t - 1;
+    return 1 + remaining ** 2 * ((back + 1) * remaining + back);
+  };
   function faceNori(direction) {
     facing = direction;
     const portrait = portraits?.[direction];
@@ -13,24 +18,42 @@ function installWakefoldPicker(send) {
   }
   function placeNori(x, y, travel, size) {
     if (!nori) return;
-    const from = !destination
-      ? {left: -size, top: clamp(y + 40, 0, innerHeight - size)}
-      : nori.getBoundingClientRect();
     nori.style.visibility = 'visible';
     nori.style.width = nori.style.height = size + 'px';
     if (destination?.x === x && destination?.y === y) return;
+    const animate = travel && !reduced && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // Retarget from the rendered transform, including any bank from the previous flight.
+    const current = animate && destination ? new DOMMatrixReadOnly(getComputedStyle(nori).transform) : null;
     destination = {x, y};
     flight?.cancel();
+    flight = undefined;
     nori.style.transform = transform(x, y);
-    if (!travel || reduced || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const dx = x - from.left, dy = y - from.top;
+    if (!animate) return;
+    const fromX = current?.m41 ?? -size;
+    const fromY = current?.m42 ?? clamp(y + 40, 0, innerHeight - size);
+    const fromAngle = current ? Math.atan2(current.m12, current.m11) * 180 / Math.PI : 0;
+    const dx = x - fromX, dy = y - fromY;
     const distance = Math.hypot(dx, dy);
-    // Start at the on-screen position even if the previous flight is still running.
-    flight = nori.animate([
-      {transform: transform(from.left, from.top)},
-      {transform: transform(from.left + dx * .52, Math.max(0, from.top + dy * .52 - Math.min(48, distance * .2)), Math.sign(dx) * 9), offset: .5},
-      {transform: transform(x, y)}
-    ], {duration: clamp(220 + distance * .32, 250, 510), easing: 'cubic-bezier(.25,.65,.25,1)'});
+    // The standard curve overshoots by 10%; keep long flights to about 18 px of overshoot.
+    const overshootScale = Math.min(1, 18 / (.1 * distance));
+    const lift = Math.min(42, distance * .18);
+    const bank = Math.sign(dx) * 9;
+    const minX = Math.min(0, fromX, x), maxX = Math.max(innerWidth - size, fromX, x);
+    const minY = Math.min(0, fromY, y), maxY = Math.max(innerHeight - size, fromY, y);
+    // Bake the arc into the keyframes so the back easing follows the direction of travel.
+    const steps = 24;
+    const frames = [{transform: transform(fromX, fromY, fromAngle)}];
+    for (let step = 1; step < steps; step++) {
+      const progress = easeOutBack(step / steps);
+      const approach = Math.min(1, progress);
+      const along = approach + Math.max(0, progress - 1) * overshootScale;
+      const arc = Math.sin(Math.PI * approach) ** 2;
+      const left = clamp(fromX + dx * along, minX, maxX);
+      const top = clamp(fromY + dy * along - lift * arc, minY, maxY);
+      frames.push({transform: transform(left, top, fromAngle * (1 - approach) + bank * arc)});
+    }
+    frames.push({transform: transform(x, y)});
+    flight = nori.animate(frames, {duration: clamp(220 + distance * .32, 250, 510)});
   }
   function dockNori(travel) {
     faceNori('right');
@@ -65,7 +88,11 @@ function installWakefoldPicker(send) {
     paint();
     if (!selected) { dockNori(false); return; }
     const bounds = position(flight?.playState === 'running');
-    if (!bounds) { nori.style.visibility = 'hidden'; destination = undefined; }
+    if (!bounds) {
+      nori.style.visibility = 'hidden';
+      flight?.cancel();
+      flight = destination = undefined;
+    }
     const key = JSON.stringify(bounds);
     if (key !== lastBounds) {
       lastBounds = key;
@@ -184,6 +211,7 @@ function installWakefoldPicker(send) {
   for (const name of ['resize', 'scroll']) addEventListener(name, scheduleLayout, true);
   return (next, nextPortraits, reduce, clear) => {
     portraits = nextPortraits;
+    if (reduce && !reduced) flight?.cancel();
     reduced = reduce;
     if (session === next) {
       if (selected && clear === selection) {
@@ -203,7 +231,7 @@ function installWakefoldPicker(send) {
     layoutFrame = 0;
     flight?.cancel();
     nori?.remove();
-    nori = destination = hovered = selected = undefined;
+    flight = nori = destination = hovered = selected = undefined;
     paint();
     if (!session) return;
     nori = document.createElement('img');
