@@ -1,4 +1,5 @@
 //! Local OpenConnector account management for the desktop Connections screen.
+mod oauth;
 pub(crate) mod tools;
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,6 +31,9 @@ pub(crate) struct Manager {
     admin_token: String,
     desktop_token: String,
     http: Client,
+    registration_http: Client,
+    public_clients: oauth::PublicClients,
+    oauth_edit: tokio::sync::Mutex<()>,
     state: std::path::PathBuf,
     grants: tools::Grants,
 }
@@ -47,10 +51,21 @@ impl Manager {
             desktop_token: desktop_token(config)?,
             state: state.to_owned(),
             grants: tools::Grants::open(state.join("openconnector").join("paperwing-grants.json"))?,
+            public_clients: oauth::PublicClients::load(config).unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not load public OAuth presets");
+                Default::default()
+            }),
+            oauth_edit: Default::default(),
             http: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(12))
+                .build()?,
+            registration_http: Client::builder()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
                 .timeout(Duration::from_secs(12))
                 .build()?,
         })
@@ -271,6 +286,60 @@ struct Provider {
     service: String,
     display_name: String,
     auth_types: Vec<String>,
+    #[serde(default, skip_serializing)]
+    homepage_url: Option<String>,
+    #[serde(default, skip_serializing)]
+    auth: Vec<Value>,
+    #[serde(default, skip_serializing)]
+    setup: Vec<Value>,
+    #[serde(skip_deserializing)]
+    connection_mode: ConnectionMode,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ConnectionMode {
+    Enable,
+    Connect,
+    AddCredentials,
+    #[serde(rename = "setup_oauth")]
+    SetupOAuth,
+    #[default]
+    Details,
+}
+
+impl Provider {
+    fn with_setup(mut self, details: &Value) -> Self {
+        self.setup = details["auth"].as_array().cloned().unwrap_or_default();
+        self
+    }
+
+    fn mode(&self, config: Option<&Value>, presets: &oauth::PublicClients) -> ConnectionMode {
+        if self.auth_types.iter().any(|kind| kind == "no_auth") {
+            return ConnectionMode::Enable;
+        }
+        let oauth = self.auth_types.iter().any(|kind| kind == "oauth2");
+        if oauth
+            && config.is_some_and(oauth::local_source)
+            && (config.is_some_and(|value| value["configured"] == true) || presets.available(self))
+        {
+            return ConnectionMode::Connect;
+        }
+        if GOOGLE_SERVICES.contains(&self.service.as_str()) {
+            return ConnectionMode::SetupOAuth;
+        }
+        if self
+            .auth_types
+            .iter()
+            .any(|kind| matches!(kind.as_str(), "api_key" | "custom_credential"))
+        {
+            ConnectionMode::AddCredentials
+        } else if oauth {
+            ConnectionMode::SetupOAuth
+        } else {
+            ConnectionMode::Details
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -291,10 +360,21 @@ async fn inventory(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let manager = manager(&state, &headers)?;
-    let (mut providers, accounts): (Vec<Provider>, Vec<Account>) = tokio::try_join!(
+    let (mut providers, accounts, configs): (Vec<Provider>, Vec<Account>, Vec<Value>) = tokio::try_join!(
         manager.request(Method::GET, "/api/providers", None),
         manager.accounts(),
+        manager.request(Method::GET, "/api/oauth/configs", None),
     )?;
+    let configs: BTreeMap<_, _> = configs
+        .iter()
+        .filter_map(|row| Some((row["service"].as_str()?, row)))
+        .collect();
+    for provider in &mut providers {
+        provider.connection_mode = provider.mode(
+            configs.get(provider.service.as_str()).copied(),
+            &manager.public_clients,
+        );
+    }
     providers.sort_unstable_by(|a, b| {
         a.display_name
             .to_lowercase()
@@ -311,15 +391,27 @@ async fn setup(
     RoutePath(service): RoutePath<String>,
 ) -> Result<Json<Value>, ApiError> {
     let manager = manager(&state, &headers)?;
-    let details: Value = manager
-        .request(
-            Method::GET,
-            &format!("/v1/providers/{}/setup", segment(&service)?),
-            None,
-        )
-        .await?;
+    let (details, provider) =
+        tokio::try_join!(manager.provider_setup(&service), manager.provider(&service))?;
+    let provider = provider.with_setup(&details);
+    let mut client = details["oauthClient"].clone();
+    if let Some(client) = client.as_object_mut() {
+        let source: Value = manager
+            .request(
+                Method::GET,
+                &format!("/api/oauth/sources/{}", segment(&service)?),
+                None,
+            )
+            .await?;
+        let local = source["mode"] == "local";
+        client.insert("local".into(), json!(local));
+        client.insert(
+            "automatic".into(),
+            json!(local && manager.public_clients.available(&provider)),
+        );
+    }
     Ok(Json(
-        json!({ "auth": details["auth"], "oauthClient": details["oauthClient"] }),
+        json!({ "auth": details["auth"], "oauthClient": client, "homepageUrl": provider.homepage_url }),
     ))
 }
 
@@ -327,7 +419,7 @@ async fn setup(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClientSetup {
     client_id: String,
-    client_secret: String,
+    client_secret: Option<String>,
     #[serde(default)]
     extra: BTreeMap<String, String>,
     #[serde(default)]
@@ -349,6 +441,7 @@ async fn save_client(
             "Enter an OAuth client ID.",
         ));
     }
+    let _edit = manager.oauth_edit.lock().await;
     let mut services = vec![service.as_str()];
     if client.share_google && GOOGLE_SERVICES.contains(&service.as_str()) {
         for &other in GOOGLE_SERVICES.iter().filter(|&&other| other != service) {
@@ -366,10 +459,16 @@ async fn save_client(
     for service in services {
         let mut body = json!({
             "clientId": client.client_id,
-            "clientSecret": client.client_secret,
             "extra": client.extra,
             "secretExtra": client.secret_extra
         });
+        if let Some(secret) = client
+            .client_secret
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            body["clientSecret"] = json!(secret);
+        }
         if service == "gmail" {
             body["requestedScopes"] = json!([GMAIL_SEND]);
         }
@@ -447,7 +546,9 @@ async fn start_oauth(
     Json(request): Json<OAuthRequest>,
 ) -> Result<Json<Authorization>, ApiError> {
     let manager = manager(&state, &headers)?;
+    let _edit = manager.oauth_edit.lock().await;
     manager.require_local_oauth(&request.service).await?;
+    let mut callback = None;
     let path = if let Some(id) = request.account {
         let account = manager.account(&id).await?;
         if account.service != request.service || account.auth_type != "oauth2" {
@@ -461,6 +562,7 @@ async fn start_oauth(
         manager.verify_local_account(&account).await?;
         format!("/v1/connections/by-id/{}/connect", segment(&id)?)
     } else {
+        callback = manager.provision_public_client(&request.service).await?;
         format!("/v1/connections/{}/connect", segment(&request.service)?)
     };
     let authorization: Authorization = manager
@@ -474,11 +576,12 @@ async fn start_oauth(
                 && url.username().is_empty()
                 && url.password().is_none()
         });
-    if url.is_none() {
-        return Err(ApiError(
-            StatusCode::BAD_GATEWAY,
-            "OpenConnector returned an invalid sign-in URL.",
-        ));
+    let url = url.ok_or(ApiError(
+        StatusCode::BAD_GATEWAY,
+        "OpenConnector returned an invalid sign-in URL.",
+    ))?;
+    if let Some(callback) = callback {
+        oauth::verify_authorization(&url, &callback)?;
     }
     Ok(Json(authorization))
 }
