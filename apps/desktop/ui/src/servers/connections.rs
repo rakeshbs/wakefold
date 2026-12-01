@@ -3,7 +3,7 @@ mod catalog;
 use super::*;
 use crate::connection::connections::{
     Account, AccountAction, AccountActions, Authorization, ConnectionMode, Field, Inventory,
-    OAuthClient, RequestStatus, Setup, segment,
+    OAuthClient, RequestStatus, Setup, segment, tool_label,
 };
 use reqwest::Method;
 use serde_json::{Map, Value, json};
@@ -169,7 +169,7 @@ impl Servers {
         self.home.leave();
         self.form = None;
         self.mcp = None;
-        let search = cx.new(|cx| TextInput::with_placeholder("Search connections", cx));
+        let search = cx.new(|cx| TextInput::with_placeholder("Search services or accounts", cx));
         cx.observe(&search, |s, _, cx| {
             if let Some(view) = &mut s.connections {
                 view.limit = PAGE;
@@ -305,8 +305,11 @@ impl Servers {
                 self.refresh_connections(cx);
             }
             Ok(Reply::Actions(account, mut result)) => {
+                for action in &mut result.actions {
+                    action.name = tool_label(&action.name);
+                }
                 result.actions.sort_by(|a, b| a.name.cmp(&b.name));
-                let search = cx.new(|cx| TextInput::with_placeholder("Find an action", cx));
+                let search = cx.new(|cx| TextInput::with_placeholder("Search tools", cx));
                 cx.observe(&search, |_, _, cx| cx.notify()).detach();
                 view.access = Some(AccessEditor {
                     account,
@@ -640,26 +643,29 @@ impl Servers {
             .pb_3()
             .w_full()
             .max_w(px(PAGE_WIDTH));
-        let context = view
-            .inventory
-            .as_ref()
-            .and_then(|inventory| inventory.accounts.iter().find(|a| a.id == access.account))
-            .map(|account| {
-                let name = view
-                    .detail
-                    .as_ref()
-                    .map_or(account.service.as_str(), |d| d.name.as_str());
-                if account.auth_type == "no_auth" {
-                    name.to_owned()
-                } else {
-                    format!("{name} · {}", account_name(account))
-                }
-            });
+        let inventory = view.inventory.as_ref();
+        let account = inventory.and_then(|i| i.accounts.iter().find(|a| a.id == access.account));
+        let provider =
+            account.and_then(|a| inventory?.providers.iter().find(|p| p.service == a.service));
+        let service = provider
+            .map(|p| p.display_name.as_str())
+            .or_else(|| view.detail.as_ref().map(|d| d.name.as_str()))
+            .or_else(|| account.map(|a| a.service.as_str()));
+        let context = match (service, account) {
+            (Some(name), Some(a)) if a.auth_type != "no_auth" => {
+                format!("{name} · {}", account_name(a))
+            }
+            (Some(name), _) => name.to_owned(),
+            _ => "this connection".into(),
+        };
         header = header
             .child(heading(colors, "Agent access", text::DISPLAY))
-            .when_some(context, |h, name| {
-                h.child(label(name, text::UI, colors.muted))
-            })
+            .child(label(
+                format!("Choose which tools your agent can use with {context}."),
+                text::UI,
+                colors.muted,
+            ))
+            .child(catalog::search_field(&access.search, colors, cx))
             .child(
                 row()
                     .flex_wrap()
@@ -688,47 +694,60 @@ impl Servers {
                                 }
                             }),
                         ),
-                    )
-                    .child(
-                        label(
-                            format!("{} selected", access.allowed.len()),
-                            text::UI,
-                            colors.secondary,
-                        )
-                        .flex_1(),
-                    )
-                    .child(
-                        connection_button("cancel-account-actions", "Cancel", cx).on_click(
-                            cx.listener(|s, _, _, cx| {
-                                if let Some(view) = &mut s.connections {
-                                    view.access = None;
-                                    view.error = None;
-                                    cx.notify();
-                                }
-                            }),
-                        ),
-                    )
-                    .child(
-                        action(colors, "save-account-actions", "Save access", true)
-                            .on_click(cx.listener(|s, _, _, cx| s.save_account_actions(cx))),
                     ),
+            );
+        let footer = row()
+            .w_full()
+            .max_w(px(PAGE_WIDTH))
+            .flex_none()
+            .flex_wrap()
+            .gap_2()
+            .px_6()
+            .py_3()
+            .border_t_1()
+            .border_color(rgb(colors.border))
+            .child(label(
+                format!(
+                    "{} of {} selected",
+                    access.allowed.len(),
+                    access.actions.len()
+                ),
+                text::UI,
+                colors.text,
+            ))
+            .child(div().flex_1())
+            .child(
+                connection_button("cancel-account-actions", "Cancel", cx).on_click(cx.listener(
+                    |s, _, _, cx| {
+                        if let Some(view) = &mut s.connections {
+                            view.access = None;
+                            view.error = None;
+                            cx.notify();
+                        }
+                    },
+                )),
             )
-            .child(catalog::search_field(&access.search, colors, cx));
+            .child(
+                action(colors, "save-account-actions", "Save access", true)
+                    .on_click(cx.listener(|s, _, _, cx| s.save_account_actions(cx))),
+            );
         let query = access.search.read(cx).text().trim().to_lowercase();
         let mut rows = column().px_6().pb_6().w_full().max_w(px(PAGE_WIDTH));
         let mut visible = access
             .actions
             .iter()
             .filter(|a| {
-                a.name.to_lowercase().contains(&query) || a.id.to_lowercase().contains(&query)
+                a.name.to_lowercase().contains(&query)
+                    || a.id.to_lowercase().contains(&query)
+                    || a.description.to_lowercase().contains(&query)
             })
             .peekable();
         if visible.peek().is_none() {
             rows = rows.child(label(
                 if query.is_empty() {
-                    "No actions available."
+                    "This service has no tools to share."
                 } else {
-                    "No matching actions."
+                    "No tools match your search."
                 },
                 text::UI,
                 colors.muted,
@@ -756,12 +775,33 @@ impl Servers {
                 hit(format!("grant-{id}"))
                     .w_full()
                     .gap_3()
-                    .p_2()
+                    .px_3()
+                    .py_2()
+                    .when(checked, |row| {
+                        row.bg(gpui::rgba((colors.accent << 8) | 0x0b))
+                    })
                     .border_b_1()
                     .border_color(rgb(colors.border))
                     .hover(move |b| b.bg(rgb(colors.tint)))
                     .child(checkbox)
-                    .child(label(entry.name.clone(), text::UI, colors.text))
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(heading(colors, entry.name.clone(), text::UI))
+                            .when(
+                                !entry.description.trim().is_empty()
+                                    && entry.description != entry.name,
+                                |text| {
+                                    text.child(label(
+                                        entry.description.clone(),
+                                        text::SMALL,
+                                        colors.muted,
+                                    ))
+                                },
+                            ),
+                    )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if let Some(editor) = s.connections.as_mut().and_then(|v| v.access.as_mut())
                         {
@@ -778,6 +818,7 @@ impl Servers {
             .min_h_0()
             .child(header)
             .child(page_scroll("connection-actions", rows))
+            .child(footer)
     }
 
     fn connection_detail(
@@ -807,7 +848,34 @@ impl Servers {
                         })),
                 ),
             )
-            .child(heading(colors, detail.name.clone(), text::DISPLAY));
+            .child(
+                row()
+                    .gap_3()
+                    .child(catalog::service_mark(
+                        &detail.service,
+                        &detail.name,
+                        46.,
+                        colors,
+                    ))
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(heading(colors, detail.name.clone(), text::DISPLAY))
+                            .when_some(
+                                view.inventory
+                                    .as_ref()
+                                    .and_then(|i| {
+                                        i.providers.iter().find(|p| p.service == detail.service)
+                                    })
+                                    .and_then(|p| p.summary()),
+                                |col, description| {
+                                    col.child(label(description, text::UI, colors.muted))
+                                },
+                            ),
+                    ),
+            );
         let mut has_account = false;
         if let Some(inventory) = &view.inventory {
             for account in inventory
@@ -817,18 +885,17 @@ impl Servers {
             {
                 let no_auth = account.auth_type == "no_auth";
                 has_account |= !no_auth;
-                let description = if no_auth {
-                    "Available without sign-in".into()
+                let title = if no_auth {
+                    "Public access"
                 } else {
-                    format!(
-                        "{} · {}",
-                        account_name(account),
-                        if account.status == "active" {
-                            "Connected"
-                        } else {
-                            "Needs attention"
-                        }
-                    )
+                    account_name(account)
+                };
+                let (status, ink) = if no_auth {
+                    ("No sign-in needed", colors.icon_blue)
+                } else if account.status == "active" {
+                    ("Connected", colors.accent)
+                } else {
+                    ("Needs attention", colors.warning)
                 };
                 let id = account.id.clone();
                 let action_account = id.clone();
@@ -836,10 +903,15 @@ impl Servers {
                 let reconnect = id.clone();
                 let confirm = detail.confirm_disconnect.as_deref() == Some(&id);
                 let mut entry = row().flex_wrap().gap_2().child(
-                    connection_button(format!("account-actions-{id}"), "Agent access", cx)
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.show_account_actions(action_account.clone(), cx)
-                        })),
+                    action(
+                        colors,
+                        format!("account-actions-{id}"),
+                        "Agent access",
+                        true,
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.show_account_actions(action_account.clone(), cx)
+                    })),
                 );
                 if account.auth_type == "oauth2" {
                     entry = entry.child(
@@ -859,22 +931,17 @@ impl Servers {
                             })),
                     );
                 }
-                let card = column()
-                    .gap_2()
-                    .p_3()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(colors.border))
-                    .bg(rgb(colors.surface))
-                    .child(
-                        row()
-                            .gap_2()
-                            .child(sidebar_icon(
-                                if no_auth { Icon::Plug } else { Icon::Person },
-                                colors.accent,
-                            ))
-                            .child(label(description, text::UI, colors.text).min_w_0()),
-                    );
+                let card = connection_panel(colors).child(
+                    row()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(sidebar_icon(
+                            if no_auth { Icon::Plug } else { Icon::Person },
+                            ink,
+                        ))
+                        .child(heading(colors, title.to_owned(), text::BODY))
+                        .child(catalog::status_label(status.to_owned(), ink)),
+                );
                 body = body.child(card.child(entry.when(!no_auth, |entry| {
                     entry.child(
                         connection_button(
@@ -922,22 +989,22 @@ impl Servers {
             }
         }
         if detail.setup.auth.len() > 1 && detail.credential_account.is_none() {
-            body = body.child(label("Connection method", text::SMALL, colors.muted));
+            body = body.child(heading(colors, "How to connect", text::BODY));
             let mut choices = row().gap_2().flex_wrap();
             for (index, auth) in detail.setup.auth.iter().enumerate() {
                 choices = choices.child(
                     action(
                         colors,
                         format!("auth-{index}"),
-                        auth.label.clone().unwrap_or_else(|| {
-                            match auth.kind.as_str() {
-                                "oauth2" => "OAuth",
-                                "api_key" => "API key",
-                                "custom_credential" => "Credentials",
-                                _ => "No sign-in",
-                            }
-                            .into()
-                        }),
+                        match auth.kind.as_str() {
+                            "oauth2" => "Browser sign-in".to_owned(),
+                            "api_key" => "API key".to_owned(),
+                            "no_auth" => "No sign-in".to_owned(),
+                            _ => auth
+                                .label
+                                .clone()
+                                .unwrap_or_else(|| "Account details".into()),
+                        },
                         index == detail.selected,
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -970,11 +1037,32 @@ impl Servers {
             }
             let ready = client.is_some_and(OAuthClient::ready);
             let closed = detail.registration == RegistrationView::Closed;
-            if !ready && closed {
-                body = body.child(label(
-                    format!("{} needs a one-time setup on this device before you can sign in. You can do it yourself or ask the person who manages Paperwing for help.", detail.name),
-                    text::BODY, colors.text,
-                ));
+            let mut sign_in = connection_panel(colors);
+            if closed {
+                let (title, explanation) = if ready {
+                    (
+                        "Sign in to your account",
+                        format!(
+                            "Your browser will open so you can sign in to {} and review access.",
+                            detail.name
+                        ),
+                    )
+                } else {
+                    (
+                        "Set up browser sign-in",
+                        format!(
+                            "Register Paperwing with {} once on this device. Then you can sign in with your own account.",
+                            if GOOGLE_SERVICES.contains(&detail.service.as_str()) {
+                                "Google"
+                            } else {
+                                &detail.name
+                            }
+                        ),
+                    )
+                };
+                sign_in = sign_in
+                    .child(heading(colors, title, text::BODY))
+                    .child(label(explanation, text::UI, colors.muted));
             }
             let service = detail.service.clone();
             let caption = match (ready, closed) {
@@ -982,36 +1070,40 @@ impl Servers {
                 (true, true) => "Advanced setup",
                 (false, true) => "Set up on this device",
             };
-            body = body.child(
-                row()
-                    .gap_2()
-                    .flex_wrap()
-                    .when(ready && closed, |row| {
-                        row.child(
-                            action(colors, "connections-sign-in", "Connect", true).on_click(
-                                cx.listener(move |s, _, _, cx| {
-                                    s.begin_sign_in(service.clone(), None, cx)
-                                }),
-                            ),
-                        )
-                    })
-                    .child(
-                        action(colors, "edit-local-oauth-client", caption, !ready && closed)
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                if let Some(view) = &mut s.connections
-                                    && let Some(detail) = &mut view.detail
-                                {
-                                    if detail.registration == RegistrationView::Closed {
-                                        detail.registration = RegistrationView::Open;
-                                    } else {
-                                        detail.select(detail.selected, cx);
-                                        view.error = None;
-                                    }
-                                    cx.notify();
+            let controls = row()
+                .gap_2()
+                .flex_wrap()
+                .when(ready && closed, |row| {
+                    row.child(
+                        action(colors, "connections-sign-in", "Connect", true).on_click(
+                            cx.listener(move |s, _, _, cx| {
+                                s.begin_sign_in(service.clone(), None, cx)
+                            }),
+                        ),
+                    )
+                })
+                .child(
+                    action(colors, "edit-local-oauth-client", caption, !ready && closed).on_click(
+                        cx.listener(|s, _, _, cx| {
+                            if let Some(view) = &mut s.connections
+                                && let Some(detail) = &mut view.detail
+                            {
+                                if detail.registration == RegistrationView::Closed {
+                                    detail.registration = RegistrationView::Open;
+                                } else {
+                                    detail.select(detail.selected, cx);
+                                    view.error = None;
                                 }
-                            })),
+                                cx.notify();
+                            }
+                        }),
                     ),
-            );
+                );
+            body = if closed {
+                body.child(sign_in.child(controls))
+            } else {
+                body.child(controls)
+            };
             if closed {
                 return body;
             }
@@ -1085,7 +1177,7 @@ impl Servers {
     ) -> Div {
         let colors = crate::theme::palette(cx);
         let google = GOOGLE_SERVICES.contains(&detail.service.as_str());
-        let mut guide = column().gap_2().child(heading(
+        let mut guide = connection_panel(colors).child(heading(
             colors,
             if google {
                 "Register Paperwing with Google"
@@ -1096,7 +1188,7 @@ impl Servers {
         ));
         if google {
             guide = guide.child(label(
-                "In your Google Cloud project, open Clients, choose Create client, then choose Web application. If this is your first project, follow the setup guide to enable the API and configure consent.",
+                "In Google Cloud, open your project and create a Web application client. For a new project, the setup guide covers enabling the API and configuring consent.",
                 text::UI, colors.text,
             ));
         } else {
@@ -1133,9 +1225,9 @@ impl Servers {
         {
             let address = client.expected_redirect_uri.clone();
             let destination = if google {
-                "Under Authorized redirect URIs, choose Add URI, paste this address, then save the client."
+                "Copy this address. In Google Cloud, paste it under Authorized redirect URIs and save. Google uses it to return you to Paperwing."
             } else {
-                "In the app’s sign-in settings, paste this address into the field called Redirect URI or Callback URL, then save."
+                "Copy this address into the service’s Redirect URI or Callback URL field. It tells the service where to return you after sign-in."
             };
             let caption = if detail.registration == RegistrationView::AddressCopied {
                 "Address copied"
@@ -1147,8 +1239,8 @@ impl Servers {
                     .gap_2()
                     .p_3()
                     .rounded_md()
-                    .bg(rgb(colors.surface))
-                    .child(heading(colors, "Where to return after sign-in", text::BODY))
+                    .bg(rgb(colors.tint))
+                    .child(heading(colors, "Return address for Paperwing", text::BODY))
                     .child(label(destination, text::UI, colors.text))
                     .child(
                         row()
@@ -1189,18 +1281,30 @@ impl Servers {
             .oauth_client
             .as_ref()
             .is_some_and(|client| client.configured);
-        let mut body = column().gap_3();
+        let mut body = connection_panel(colors);
         if oauth {
             let instruction = if GOOGLE_SERVICES.contains(&detail.service.as_str()) {
-                "Enter the client ID and client secret from Google below. Paperwing can reuse these for Gmail, Drive, Docs, and Sheets on this device."
+                "Paste the client ID and client secret from Google. Paperwing uses them for Gmail, Drive, Docs, and Sheets on this device."
             } else {
-                "Enter the app details from the provider below."
+                "Paste the app details from the service, then continue to browser sign-in."
             };
             body = body
                 .child(heading(colors, "Finish in Paperwing", 17.))
                 .child(label(instruction, text::UI, colors.muted));
-        } else if replacing {
-            body = body.child(heading(colors, "Replace credentials", 17.));
+        } else {
+            let title = if replacing {
+                "Update account details"
+            } else {
+                "Enter your account details"
+            };
+            body = body.child(heading(colors, title, text::BODY)).child(label(
+                format!(
+                    "Paperwing saves these details on this device to connect to {}.",
+                    detail.name
+                ),
+                text::UI,
+                colors.muted,
+            ));
         }
         for (index, field) in detail.fields.iter().enumerate() {
             let definition = &field.definition;
@@ -1213,7 +1317,7 @@ impl Servers {
             let id = format!("connection-field-{index}");
             let mut item = column()
                 .gap_1()
-                .child(label(caption, text::SMALL, colors.muted))
+                .child(heading(colors, caption, text::UI))
                 .child(
                     div()
                         .id(gpui::SharedString::from(id.clone()))
@@ -1287,6 +1391,18 @@ impl Servers {
                 }),
         )
     }
+}
+
+fn connection_panel(colors: crate::theme::Palette) -> Div {
+    column()
+        .w_full()
+        .min_w_0()
+        .gap_3()
+        .p_4()
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(colors.border))
+        .bg(rgb(colors.surface))
 }
 
 fn safe_link(value: &str) -> Option<String> {
@@ -1379,13 +1495,14 @@ mod tests {
         assert!(cx.debug_bounds("connection-field-0").is_some());
         cx.update(|_, app| view.update(app, |s, cx| {
             let actions = serde_json::from_value(json!({
-                "actions":[{"id":"mail.send","name":"Send mail"},{"id":"mail.read","name":"Read mail"},
+                "actions":[{"id":"mail.send","name":"send_mail","description":"Deliver a message to a recipient."},{"id":"mail.read","name":"Read mail"},
                     {"id":"mail.archive","name":"Archive mail"}],
                 "allowed":["mail.read"]
             })).unwrap();
             s.connections_reply(Ok(Reply::Actions("work".into(), actions)), cx);
             let editor = s.connections.as_mut().unwrap().access.as_mut().unwrap();
-            editor.search = cx.new(|cx| TextInput::prefilled("Find an action", "send".into(), cx));
+            assert!(editor.actions.iter().any(|action| action.name == "Send mail"));
+            editor.search = cx.new(|cx| TextInput::prefilled("Search tools", "recipient".into(), cx));
         }));
         cx.run_until_parked();
         assert!(cx.debug_bounds("grant-mail.read").is_none());

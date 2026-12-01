@@ -85,7 +85,18 @@ impl Servers {
             }
             let noun = if count == 1 { "service" } else { "services" };
             results = results
-                .child(label(format!("{count} {noun}"), text::SMALL, colors.secondary).pb_2())
+                .child(
+                    label(
+                        if count > view.limit {
+                            format!("Showing {} of {count} {noun}", view.limit)
+                        } else {
+                            format!("{count} {noun}")
+                        },
+                        text::SMALL,
+                        colors.secondary,
+                    )
+                    .pb_2(),
+                )
                 .child(rows);
         }
         if count > view.limit {
@@ -114,31 +125,36 @@ impl Servers {
         let name = provider.display_name.clone();
         let service = provider.service.clone();
         let mode = provider.connection_mode;
-        let saved = accounts
-            .iter()
-            .filter(|a| a.auth_type != "no_auth" && a.service == service)
-            .count();
+        let mut saved = 0;
+        let mut needs_attention = false;
+        let mut public_account = None;
+        for account in accounts.iter().filter(|a| a.service == service) {
+            if account.auth_type == "no_auth" {
+                public_account = Some(account.id.clone());
+            } else {
+                saved += 1;
+                needs_attention |= account.status != "active";
+            }
+        }
         let uses_api_key = mode == ConnectionMode::AddCredentials
             && provider.auth_types.iter().any(|kind| kind == "api_key");
-        let (icon, ink, method) = match mode {
-            ConnectionMode::Connect => (Icon::External, colors.accent, "Browser sign-in"),
-            ConnectionMode::SetupOAuth => {
-                (Icon::External, colors.icon_blue, "One-time sign-in setup")
-            }
-            ConnectionMode::AddCredentials if uses_api_key => {
-                (Icon::Gate, colors.artifact, "API key")
-            }
-            ConnectionMode::AddCredentials => (Icon::Gate, colors.artifact, "Provider credentials"),
-            ConnectionMode::Enable => (Icon::Plug, colors.icon_coral, "No sign-in required"),
-            ConnectionMode::Details => (Icon::Plug, colors.secondary, "Service details"),
+        let method = match mode {
+            ConnectionMode::Connect => "Sign in through your browser",
+            ConnectionMode::SetupOAuth => "One-time setup, then browser sign-in",
+            ConnectionMode::AddCredentials if uses_api_key => "API key required",
+            ConnectionMode::AddCredentials => "Account details required",
+            ConnectionMode::Enable => "No sign-in needed",
+            ConnectionMode::Details => "Connection details",
         };
+        let status = match (needs_attention, saved) {
+            (true, _) => Some(("Needs attention".to_owned(), colors.warning)),
+            (false, 0) => None,
+            (false, 1) => Some(("Connected".to_owned(), colors.accent)),
+            (_, count) => Some((format!("{count} accounts"), colors.accent)),
+        };
+        let caption = provider.summary().unwrap_or_else(|| method.to_owned());
         let settings_service = service.clone();
         let settings_name = name.clone();
-        let caption = match saved {
-            0 => method.to_owned(),
-            1 => "1 saved account".into(),
-            n => format!("{n} saved accounts"),
-        };
         let button = if saved > 0 {
             "Manage"
         } else if uses_api_key {
@@ -153,13 +169,25 @@ impl Servers {
                     .min_w_0()
                     .gap_3()
                     .hover(move |button| button.bg(rgb(colors.tint)))
-                    .child(sidebar_icon(icon, ink))
+                    .child(service_mark(&service, &name, 38., colors))
                     .child(
                         column()
                             .min_w_0()
                             .flex_1()
-                            .child(heading(colors, name.clone(), text::BODY).truncate())
-                            .child(label(caption, text::SMALL, colors.muted)),
+                            .gap_1()
+                            .child(
+                                row()
+                                    .gap_2()
+                                    .child(
+                                        heading(colors, name.clone(), text::BODY)
+                                            .min_w_0()
+                                            .truncate(),
+                                    )
+                                    .when_some(status, |row, (status, ink)| {
+                                        row.child(status_label(status, ink))
+                                    }),
+                            )
+                            .child(label(caption, text::SMALL, colors.secondary).truncate()),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.open_connection_provider(
@@ -170,17 +198,86 @@ impl Servers {
                     })),
             )
             .child(
-                connection_button(format!("provider-{service}"), button, cx).on_click(cx.listener(
-                    move |s, _, _, cx| {
-                        if mode == ConnectionMode::Connect && saved == 0 {
-                            s.begin_sign_in(service.clone(), None, cx);
-                        } else {
-                            s.open_connection_provider(service.clone(), name.clone(), cx);
-                        }
-                    },
-                )),
+                column()
+                    .flex_none()
+                    .items_end()
+                    .gap_1()
+                    .child(
+                        hit(format!("provider-{service}"))
+                            .flex_none()
+                            .h(px(23.))
+                            .px_2()
+                            .gap_1()
+                            .hover(move |b| b.bg(rgb(colors.tint)))
+                            .child(label(button, text::UI, colors.text))
+                            .child(Icon::Right.draw(12., colors.secondary))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if mode == ConnectionMode::Connect && saved == 0 {
+                                    s.begin_sign_in(service.clone(), None, cx);
+                                } else if saved == 0
+                                    && mode == ConnectionMode::Enable
+                                    && let Some(id) = &public_account
+                                {
+                                    s.show_account_actions(id.clone(), cx);
+                                } else {
+                                    s.open_connection_provider(service.clone(), name.clone(), cx);
+                                }
+                            })),
+                    )
+                    .when_some(provider.tools.as_ref(), |col, tools| {
+                        col.child(
+                            label(
+                                if tools.count == 1 {
+                                    "1 tool".to_owned()
+                                } else {
+                                    format!("{} tools", tools.count)
+                                },
+                                text::CAPTION,
+                                colors.secondary,
+                            )
+                            .pr_2(),
+                        )
+                    }),
             )
     }
+}
+
+pub(super) fn service_mark(service: &str, name: &str, size: f32, colors: Palette) -> Div {
+    let inks = [
+        colors.artifact,
+        colors.icon_blue,
+        colors.accent,
+        colors.icon_coral,
+    ];
+    let color_index = service.bytes().fold(0usize, |hash, b| {
+        hash.wrapping_mul(31).wrapping_add(usize::from(b))
+    });
+    let ink = inks[color_index % inks.len()];
+    let initials: String = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter_map(|word| word.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect();
+    row()
+        .flex_none()
+        .size(px(size))
+        .justify_center()
+        .rounded_lg()
+        .bg(gpui::rgba((ink << 8) | 0x20))
+        .child(label(initials, size * 0.40, ink).font_weight(gpui::FontWeight::SEMIBOLD))
+}
+
+pub(super) fn status_label(text: String, ink: u32) -> Div {
+    row()
+        .flex_none()
+        .gap_1()
+        .rounded_full()
+        .px_2()
+        .py(px(2.))
+        .bg(gpui::rgba((ink << 8) | 0x15))
+        .child(dot(ink))
+        .child(label(text, text::CAPTION, ink))
 }
 
 fn matches_service(provider: &Provider, query: &str) -> bool {
@@ -230,8 +327,8 @@ pub(super) fn list_row(index: usize, colors: Palette) -> Div {
     row()
         .w_full()
         .min_w_0()
-        .px_3()
-        .py_2()
+        .px_4()
+        .py_3()
         .gap_2()
         .when(index > 0, |row| {
             row.border_t_1().border_color(rgb(colors.border))

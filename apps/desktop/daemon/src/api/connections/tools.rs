@@ -266,7 +266,7 @@ pub(super) async fn actions(
     let grants = manager.grants.records.lock().await;
     let allowed = grants.get(&id).map(AccountGrants::actions);
     Ok(Json(json!({
-        "actions": actions.into_iter().map(|action| json!({"id": action.id, "name": action.name})).collect::<Vec<_>>(),
+        "actions": actions.into_iter().map(|action| json!({"id": action.id, "name": action.name, "description": action.description})).collect::<Vec<_>>(),
         "allowed": allowed
     })))
 }

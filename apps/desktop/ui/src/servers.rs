@@ -1398,7 +1398,11 @@ impl Render for Servers {
         let header = row()
             .justify_between()
             .gap(px(space::MD))
-            .px(px(self.chat_gutter()))
+            .px(px(if self.connections.is_some() {
+                space::XL
+            } else {
+                self.chat_gutter()
+            }))
             .h(px(CHAT_HEADER_HEIGHT))
             .flex_none()
             .border_b_1()
@@ -1414,7 +1418,10 @@ impl Render for Servers {
                     .when(!self.home.visible, |title| {
                         title.child(
                             label(
-                                if self.connections.is_some() {
+                                if self.browsing_connections() {
+                                    "Connect a service and choose the tools your agent can use."
+                                        .into()
+                                } else if self.connections.is_some() {
                                     self.active.name.clone()
                                 } else if chat_visible {
                                     "Root agent".into()

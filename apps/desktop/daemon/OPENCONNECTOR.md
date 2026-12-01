@@ -25,7 +25,7 @@ Open **Connections** on the local Paperwing profile. Search the full list by ser
 
 **Connect** uses an existing local OAuth client, a public preset, or registers a public client directly with the provider. Automatic registration supports ClickUp MCP, ClosedLoop, Granola, Linear MCP, Longbridge, Notion MCP, OpenAlex MCP, PostHog, Search1API, and Sunsama MCP. Longbridge’s automatic connection requests read-only account and trade scopes. Your browser opens for consent, and OpenConnector saves the connection locally.
 
-Choose **Manage** on a service to see its saved accounts, check their status, edit agent access, reconnect, or add another account. For a service that works without sign-in, **View access** opens its permissions.
+Choose **Manage** on a service to see its saved accounts, check their status, edit agent access, reconnect, or add another account. For a service that works without sign-in, **Choose tools** opens its permissions.
 
 **Add API key** and **Add credentials** show the provider’s required and optional input fields. Expand **Setup instructions** for help. Saved keys and secrets stay in OpenConnector’s encrypted local storage. Use **Edit credentials** to replace them on the same account. OpenConnector validates the replacement before saving it.
 

@@ -13,10 +13,47 @@ pub(crate) struct Inventory {
 pub(crate) struct Provider {
     pub service: String,
     pub display_name: String,
+    pub description: Option<String>,
+    pub tools: Option<ToolPreview>,
     #[serde(default)]
     pub auth_types: Vec<String>,
     #[serde(default)]
     pub connection_mode: ConnectionMode,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ToolPreview {
+    pub count: usize,
+    pub examples: Vec<String>,
+}
+
+impl Provider {
+    pub(crate) fn summary(&self) -> Option<String> {
+        if let Some(description) = self
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(description.to_owned());
+        }
+        let examples = &self.tools.as_ref()?.examples;
+        (!examples.is_empty()).then(|| {
+            examples
+                .iter()
+                .map(|name| tool_label(name))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        })
+    }
+}
+
+pub(crate) fn tool_label(name: &str) -> String {
+    let mut label = name.replace('_', " ");
+    if let Some(first) = label.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    label
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -35,7 +72,7 @@ pub(crate) enum ConnectionMode {
 impl ConnectionMode {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Enable => "View access",
+            Self::Enable => "Choose tools",
             Self::Connect => "Connect",
             Self::AddCredentials => "Add credentials",
             Self::SetupOAuth => "Set up sign-in",
@@ -149,6 +186,8 @@ pub(crate) struct AccountActions {
 pub(crate) struct AccountAction {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 impl Daemon {

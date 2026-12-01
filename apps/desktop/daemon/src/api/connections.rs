@@ -286,6 +286,14 @@ struct Provider {
     service: String,
     display_name: String,
     auth_types: Vec<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(
+        default,
+        rename(deserialize = "actions", serialize = "tools"),
+        deserialize_with = "preview_provider_tools"
+    )]
+    tools: Option<ToolPreview>,
     #[serde(default, skip_serializing)]
     homepage_url: Option<String>,
     #[serde(default, skip_serializing)]
@@ -294,6 +302,32 @@ struct Provider {
     setup: Vec<Value>,
     #[serde(skip_deserializing)]
     connection_mode: ConnectionMode,
+}
+
+#[derive(Serialize)]
+struct ToolPreview {
+    count: usize,
+    examples: Vec<String>,
+}
+
+fn preview_provider_tools<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<ToolPreview>, D::Error> {
+    #[derive(Deserialize)]
+    struct ToolName {
+        name: Option<String>,
+    }
+    Ok(
+        Option::<Vec<ToolName>>::deserialize(input)?.map(|tools| ToolPreview {
+            count: tools.len(),
+            examples: tools
+                .into_iter()
+                .filter_map(|tool| tool.name)
+                .filter(|name| !name.trim().is_empty())
+                .take(2)
+                .collect(),
+        }),
+    )
 }
 
 #[derive(Default, Serialize)]
@@ -597,6 +631,26 @@ fn validate_credential_values(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_includes_tool_count_and_examples_without_the_full_schemas() {
+        let mut source = json!({"service":"example","displayName":"Example","authTypes":[],
+            "actions":[{"name":"search_records","inputSchema":{}},{"name":"get_record"},{"name":"add_record"}]});
+        let provider: Provider = serde_json::from_value(source.clone()).unwrap();
+        let card = serde_json::to_value(provider).unwrap();
+        assert_eq!(
+            card["tools"],
+            json!({"count":3,"examples":["search_records","get_record"]})
+        );
+        assert!(card.get("actions").is_none());
+        source.as_object_mut().unwrap().remove("actions");
+        assert!(
+            serde_json::from_value::<Provider>(source)
+                .unwrap()
+                .tools
+                .is_none()
+        );
+    }
 
     #[test]
     fn credential_validation_uses_provider_requirements_and_types() {
