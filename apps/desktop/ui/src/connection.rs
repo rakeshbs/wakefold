@@ -59,6 +59,16 @@ pub struct Run {
     pub activity: Vec<Activity>,
     #[serde(default)]
     pub ui_blocks: Vec<wakefold_chat_ui::Block>,
+    #[serde(default)]
+    pub(crate) google_docs: Vec<GoogleDocChange>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub(crate) struct GoogleDocChange {
+    pub(crate) account: String,
+    pub(crate) document: String,
+    pub(crate) sequence: u64,
+    pub(crate) title: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -674,6 +684,7 @@ impl Daemon {
         );
         refresh.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         let mut last_frame = Instant::now();
+        let mut google_doc_call = None::<String>;
         loop {
             tokio::select! {
                 _ = updates.closed() => return Ok(()),
@@ -702,6 +713,17 @@ impl Daemon {
                             let dashboard_changed = sequence > saved_sequence
                                 && event.event.kind == "tool_call_completed"
                                 && matches!(event.event.data["value"]["kind"].as_str(), Some("dashboard_draft" | "artifact_preview"));
+                            if event.event.kind == "tool_call_started" {
+                                let call = &event.event.data["call"];
+                                google_doc_call = call["id"].as_str().filter(|_| {
+                                    tool_name(call) == Some("openconnector.execute_action")
+                                        && call.pointer("/arguments/arguments/action").and_then(Value::as_str)
+                                            .is_some_and(|action| action.starts_with("googledocs."))
+                                }).map(str::to_owned);
+                            }
+                            let google_doc_changed = sequence > saved_sequence
+                                && event.event.kind == "tool_call_completed"
+                                && google_doc_call.as_deref().is_some_and(|id| event.event.data["call_id"] == id);
                             let published = sequence > saved_sequence && event.event.kind == "artifact_published";
                             let ui_changed = sequence > saved_sequence && match event.event.kind.as_str() {
                                 "tool_call_completed" => event.event.data["value"]["kind"] == "ui_comparison",
@@ -712,7 +734,7 @@ impl Daemon {
                             updates.send(Update::Event(event)).await?;
                             *after = sequence;
                             *complete |= terminal;
-                            if child_launched || ui_changed || published {
+                            if child_launched || ui_changed || published || google_doc_changed {
                                 // The live journal signals when a projected run record changes.
                                 updates.send(self.snapshot(chat).await?).await?;
                             }

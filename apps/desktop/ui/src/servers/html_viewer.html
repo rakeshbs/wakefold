@@ -8,7 +8,7 @@
 </style>
 <body><output role="status"></output>
 <script>
-let active, pending, dashboardState, reviewArgs = [];
+let active, pending, dashboardState, reviewArgs = [], scroll = [0, 0];
 const status = document.querySelector('output');
 const installPicker = __PICKER__;
 
@@ -18,8 +18,13 @@ function bootstrap(input, installPicker) {
   const setReview = installPicker(data => parent.postMessage(data, '*'));
   addEventListener('error', event => { if (event.message) failed = true; });
   addEventListener('load', () => parent.postMessage({type: 'preview-ready', failed}, '*'), {once:true});
+  addEventListener('scroll', () => parent.postMessage({type: 'preview-scroll', position:[scrollX, scrollY]}, '*'), {passive: true});
   addEventListener('message', event => {
     if (event.source !== parent) return;
+    if (event.data?.type === 'restore-preview-scroll' && Array.isArray(event.data.position)) {
+      // A just-revealed frame may still have a zero-sized viewport.
+      requestAnimationFrame(() => scrollTo(...event.data.position));
+    }
     if (event.data?.type === 'review-mode') setReview(...event.data.args);
     if (event.data?.type === 'dashboard-update') {
       dispatchEvent(new CustomEvent('wakefold-dashboard', {detail:event.data.state}));
@@ -35,7 +40,7 @@ function bootstrap(input, installPicker) {
   };
 }
 
-function showDocument([source, input]) {
+function showDocument([source, input], preserveScroll = false) {
   const doc = new DOMParser().parseFromString(source, 'text/html');
   const policy = doc.createElement('meta');
   policy.httpEquiv = 'Content-Security-Policy';
@@ -49,6 +54,7 @@ function showDocument([source, input]) {
   pending.setAttribute('sandbox','allow-scripts');
   pending.referrerPolicy = 'no-referrer';
   pending.title = 'Artifact preview';
+  if (preserveScroll) pending.dataset.preserveScroll = '';
   if (active) pending.className = 'pending';
   pending.srcdoc = '<!doctype html>' + doc.documentElement.outerHTML;
   status.before(pending);
@@ -65,6 +71,12 @@ window.setWakefoldReview = (...args) => {
 };
 
 addEventListener('message', event => {
+  if (active && event.source === active.contentWindow && event.data?.type === 'preview-scroll'
+      && Array.isArray(event.data.position) && event.data.position.length === 2
+      && event.data.position.every(Number.isFinite)) {
+    scroll = event.data.position;
+    return;
+  }
   if (reviewArgs[0] && active && event.source === active.contentWindow &&
       ['review-target', 'review-position'].includes(event.data?.type) && event.data.session === reviewArgs[0]) {
     window.ipc?.postMessage(JSON.stringify(event.data));
@@ -78,6 +90,11 @@ addEventListener('message', event => {
     active?.remove();
     active = pending;
     active.className = '';
+    if ('preserveScroll' in active.dataset) {
+      active.contentWindow.postMessage({type: 'restore-preview-scroll', position: scroll}, '*');
+    } else {
+      scroll = [0, 0];
+    }
     status.textContent = event.data.failed ? 'The page reported a script error.' : '';
     if (dashboardState) updateDashboard(dashboardState);
     window.setWakefoldReview(...reviewArgs);

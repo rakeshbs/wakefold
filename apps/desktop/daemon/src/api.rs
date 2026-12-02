@@ -590,9 +590,13 @@ async fn chat_runs(
             let mut runs = s.chat_runs(chat).map_err(ApiError::internal)?;
             let mut ui = ui.lock().map_err(ApiError::internal)?;
             for run in &mut runs {
-                let blocks = ui.blocks(s, chat, run).map_err(ApiError::internal)?;
-                if !blocks.is_empty() {
-                    run["ui_blocks"] = json!(blocks);
+                if let Some(view) = ui.project(s, chat, run).map_err(ApiError::internal)? {
+                    if !view.blocks.is_empty() {
+                        run["ui_blocks"] = json!(view.blocks);
+                    }
+                    if !view.google_docs.is_empty() {
+                        run["google_docs"] = json!(view.google_docs);
+                    }
                 }
             }
             Ok(Json(runs))
@@ -624,7 +628,10 @@ async fn answer_choice(
                 .find(|r| r["run_id"] == run_id.get())
                 .ok_or(ApiError(StatusCode::NOT_FOUND, "unknown run in this chat"))?;
             let mut ui = ui.lock().map_err(ApiError::internal)?;
-            let blocks = ui.blocks(store, chat, &run).map_err(ApiError::internal)?;
+            let blocks = ui
+                .project(store, chat, &run)
+                .map_err(ApiError::internal)?
+                .map_or(&[][..], |view| view.blocks.as_slice());
             let Some(wakefold_chat_ui::Block::Choice {
                 choice, selected, ..
             }) = blocks.iter().find(

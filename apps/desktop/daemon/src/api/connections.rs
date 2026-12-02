@@ -271,6 +271,10 @@ pub(super) fn routes() -> Router<AppState> {
             "/connections/accounts/{id}/actions",
             get(tools::actions).put(tools::save_actions),
         )
+        .route(
+            "/connections/accounts/{id}/google-docs/{document}",
+            get(tools::google_doc_preview),
+        )
         .layer(map_response(|mut response: Response| async move {
             response.headers_mut().insert(
                 header::CACHE_CONTROL,

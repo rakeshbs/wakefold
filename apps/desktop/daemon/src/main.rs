@@ -6,6 +6,7 @@ mod config;
 #[cfg(feature = "sandbox")]
 mod dashboard;
 mod files;
+mod google_docs;
 mod mcp;
 mod openconnector;
 mod package;

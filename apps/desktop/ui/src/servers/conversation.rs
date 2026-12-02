@@ -1512,6 +1512,7 @@ mod tests {
             latest_sequence: 0,
             activity: vec![],
             ui_blocks: vec![],
+            google_docs: vec![],
             task: format!("Summarize report {run_id}"),
             outcome: Some(
                 "## Findings\n\n- **Storage** stays local.\n- Uploads resume after reconnecting."

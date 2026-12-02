@@ -1,5 +1,6 @@
 //! Project the desktop UI skill's validated tool calls and answers from the run journal.
 use crate::config::RegisteredSkill;
+use crate::google_docs;
 use async_trait::async_trait;
 use schemars::schema_for;
 use serde_json::{Value, json};
@@ -74,15 +75,17 @@ impl Tool for Ask {
 enum Pending {
     Comparison(ToolCallId, Comparison),
     Choice(String, Choice),
+    GoogleDoc(ToolCallId, google_docs::Action),
 }
 #[derive(Default)]
-struct RunBlocks {
+pub(crate) struct RunUi {
     through: u64,
     pending: Option<Pending>,
-    blocks: Vec<Block>,
+    pub(crate) blocks: Vec<Block>,
+    pub(crate) google_docs: Vec<google_docs::Reference>,
 }
-impl RunBlocks {
-    fn apply(&mut self, event: RunEvent) {
+impl RunUi {
+    fn apply(&mut self, event: RunEvent, sequence: u64) {
         match event {
             RunEvent::ToolCallPrepared {
                 call,
@@ -102,14 +105,16 @@ impl RunBlocks {
                     ("call_tool", Some("ui.ask")) => {
                         choice(args).ok().map(|c| Pending::Choice(tool_call_key, c))
                     }
+                    ("call_tool", Some(tool)) => google_docs::Action::from_call(tool, &call)
+                        .map(|action| Pending::GoogleDoc(call.id, action)),
                     _ => None,
                 };
             }
-            RunEvent::ToolCallCompleted(result) => {
-                if let Some(Pending::Comparison(id, c)) = self.pending.take()
-                    && result.call_id == id
-                    && result.value["kind"] == "ui_comparison"
-                    && result.value["id"].as_str() == Some(&c.id)
+            RunEvent::ToolCallCompleted(result) => match self.pending.take() {
+                Some(Pending::Comparison(id, c))
+                    if result.call_id == id
+                        && result.value["kind"] == "ui_comparison"
+                        && result.value["id"].as_str() == Some(&c.id) =>
                 {
                     if let Some(Block::Comparison { comparison }) = self.blocks.iter_mut().find(
                         |b| matches!(b, Block::Comparison { comparison } if comparison.id == c.id),
@@ -119,7 +124,21 @@ impl RunBlocks {
                         self.blocks.push(Block::Comparison { comparison: c });
                     }
                 }
-            }
+                Some(Pending::GoogleDoc(id, action)) if result.call_id == id => {
+                    if let Some(document) = action.complete(&result.value, sequence) {
+                        if let Some(old) = self
+                            .google_docs
+                            .iter_mut()
+                            .find(|old| old.same_document(&document))
+                        {
+                            old.update(document);
+                        } else {
+                            self.google_docs.push(document);
+                        }
+                    }
+                }
+                _ => {}
+            },
             RunEvent::WaitStarted(wait) if wait.on == WaitOn::Message => {
                 if let Some(Pending::Choice(key, choice)) = self.pending.take()
                     && key == wait.id
@@ -150,37 +169,42 @@ impl RunBlocks {
 #[derive(Default)]
 pub(crate) struct Cache {
     chat: Option<ChatId>,
-    runs: HashMap<RunId, RunBlocks>,
+    runs: HashMap<RunId, RunUi>,
 }
 
 impl Cache {
-    pub(crate) fn blocks(
+    pub(crate) fn project(
         &mut self,
         store: &WorkspaceStore,
         chat: ChatId,
         run: &Value,
-    ) -> Result<&[Block], JournalError> {
+    ) -> Result<Option<&RunUi>, JournalError> {
         if self.chat != Some(chat) {
             self.runs.clear();
             self.chat = Some(chat);
         }
         let Some(id) = run["run_id"].as_i64().map(RunId::from) else {
-            return Ok(&[]);
+            return Ok(None);
         };
         if run["reply_deleted"] == true {
-            return Ok(&[]);
+            return Ok(None);
         }
         let Some(first_sequence) = run["activity"]
             .as_array()
             .into_iter()
             .flatten()
-            .find(|a| matches!(a["tool"].as_str(), Some("ui.present" | "ui.ask")))
+            .find(|a| {
+                matches!(
+                    a["tool"].as_str(),
+                    Some("ui.present" | "ui.ask" | "openconnector.execute_action")
+                )
+            })
             .and_then(|a| a["sequence"].as_u64())
         else {
-            return Ok(&[]);
+            return Ok(None);
         };
         // Before the first presentation, provider events have nothing to render.
-        let state = self.runs.entry(id).or_insert_with(|| RunBlocks {
+        let state = self.runs.entry(id).or_insert_with(|| RunUi {
             through: first_sequence.saturating_sub(1),
             ..Default::default()
         });
@@ -198,10 +222,90 @@ impl Cache {
                 if entry.sequence > last {
                     break;
                 }
-                state.apply(entry.event);
+                state.apply(entry.event, entry.sequence);
                 state.through = entry.sequence;
             }
         }
-        Ok(&state.blocks)
+        Ok(Some(state))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wakefold::{ToolCall, ToolResult};
+
+    #[test]
+    fn google_docs_follow_successful_creates_and_edits_in_the_journal() {
+        let prepare = |id: &str, action: &str, input: Value| RunEvent::ToolCallPrepared {
+            call: ToolCall::new(
+                id,
+                "call_tool",
+                json!({
+                    "tool_name": "openconnector.execute_action",
+                    "arguments": {"account": "local-account", "action": action, "input": input},
+                }),
+            ),
+            recovery: ToolRecovery::StopAfterCrash,
+            tool_call_key: id.to_owned(),
+        };
+        let mut ui = RunUi::default();
+        ui.apply(
+            prepare(
+                "create",
+                "googledocs.create_document",
+                json!({"title":"Notes"}),
+            ),
+            1,
+        );
+        assert!(ui.google_docs.is_empty(), "a prepared call may still fail");
+        ui.apply(
+            RunEvent::ToolCallCompleted(ToolResult::new(
+                "create",
+                json!({
+                    "ok":true, "data":{"documentId":"doc-1","title":"Notes"},
+                }),
+            )),
+            2,
+        );
+        let created =
+            json!([{"account":"local-account","document":"doc-1","title":"Notes","sequence":2}]);
+        assert_eq!(json!(ui.google_docs), created);
+
+        let edit = |id| {
+            prepare(
+                id,
+                "googledocs.update_document_batch",
+                json!({"document_id":"doc-1"}),
+            )
+        };
+        ui.apply(edit("failed"), 3);
+        ui.apply(
+            RunEvent::ToolCallCompleted(ToolResult::new(
+                "failed",
+                json!({
+                    "ok":false, "error":{"message":"Permission denied"},
+                }),
+            )),
+            4,
+        );
+        assert_eq!(json!(ui.google_docs), created);
+
+        ui.apply(edit("edit"), 5);
+        ui.apply(
+            RunEvent::ToolCallCompleted(ToolResult::new(
+                "edit",
+                json!({
+                    "ok":true, "data":{"documentId":"doc-1","replies":[{}]},
+                }),
+            )),
+            6,
+        );
+        assert_eq!(
+            json!(ui.google_docs),
+            json!([{
+                "account":"local-account","document":"doc-1","title":"Notes","sequence":6,
+            }])
+        );
     }
 }

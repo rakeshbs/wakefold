@@ -6,6 +6,7 @@ mod connections;
 mod conversation;
 mod dashboard;
 mod dock;
+mod google_docs;
 mod history;
 mod home;
 mod html;
@@ -104,6 +105,7 @@ pub(crate) struct Servers {
     dock: Dock,
     home: Home,
     dashboard: DashboardState,
+    google_docs: google_docs::GoogleDocs,
     html: html::HtmlSurface,
     review: Option<review::Review>,
     app_previews: web_app::AppPreviews,
@@ -179,6 +181,7 @@ impl Servers {
             dock: Dock::default(),
             home,
             dashboard: DashboardState::default(),
+            google_docs: Default::default(),
             html: html::HtmlSurface::default(),
             review: None,
             app_previews,
@@ -254,6 +257,7 @@ impl Servers {
         self.conversation.reset_view();
         self.dock.clear();
         self.dashboard.reset();
+        self.google_docs = Default::default();
         self.review = None;
         self.active = profile.clone();
         self.ensure_draft(cx);
@@ -403,6 +407,7 @@ impl Servers {
                 for (&id, &revision) in &published {
                     self.open_publication(id, revision, cx);
                 }
+                self.sync_google_docs(cx);
                 self.sync_artifact_review(cx);
                 if runs_changed {
                     self.sync_children(cx);
@@ -626,6 +631,7 @@ impl Servers {
             self.artifacts = Default::default();
             self.dock.clear();
             self.dashboard.reset();
+            self.google_docs = Default::default();
             self.review = None;
             self.chat = Some(id);
             self.welcomed = None;
@@ -1265,10 +1271,19 @@ impl Render for Servers {
         let chat_visible = self.chat_visible();
         let draft_open =
             chat_visible && matches!(self.dock.rendered_panel(), Some(Panel::Dashboard(_)));
+        let google_doc = match self.dock.rendered_panel() {
+            Some(Panel::GoogleDoc(slot)) if chat_visible => Some(slot),
+            _ => None,
+        };
         let document = if self.home.visible {
             self.home.document()
         } else if draft_open {
             self.dashboard.document.clone()
+        } else if let Some(slot) = google_doc {
+            self.google_docs
+                .tabs
+                .get(slot)
+                .and_then(|doc| doc.html.clone())
         } else {
             self.dock.html_document().filter(|_| chat_visible)
         };
@@ -1277,8 +1292,15 @@ impl Render for Servers {
             .selected
             .as_ref()
             .filter(|_| draft_open)
-            .and_then(|draft| Some((self.chat?, draft.agent_id, draft.dashboard_id.clone())));
-        let review_session = if chat_visible {
+            .and_then(|draft| {
+                Some(html::Stream::Dashboard(
+                    self.chat?,
+                    draft.agent_id,
+                    draft.dashboard_id.clone(),
+                ))
+            })
+            .or_else(|| Some(html::Stream::GoogleDoc(self.chat?, google_doc?)));
+        let review_session = if chat_visible && google_doc.is_none() {
             document.as_ref().and(self.review_session())
         } else {
             None
@@ -1289,7 +1311,7 @@ impl Render for Servers {
             self.dashboard
                 .snapshot
                 .as_ref()
-                .filter(|s| s["live"] == true),
+                .filter(|s| draft_open && s["live"] == true),
             window,
             cx,
         );

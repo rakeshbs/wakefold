@@ -183,6 +183,12 @@ pub(crate) struct AccountActions {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct GoogleDocPreview {
+    pub(crate) title: String,
+    pub(crate) html: String,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct AccountAction {
     pub id: String,
     pub name: String,
@@ -191,6 +197,23 @@ pub(crate) struct AccountAction {
 }
 
 impl Daemon {
+    pub(crate) async fn google_doc_preview(
+        &self,
+        directory: &Path,
+        account: &str,
+        document: &str,
+    ) -> Result<GoogleDocPreview> {
+        let encode =
+            |part| percent_encoding::utf8_percent_encode(part, percent_encoding::NON_ALPHANUMERIC);
+        let path = format!(
+            "connections/accounts/{}/google-docs/{}",
+            encode(account),
+            encode(document)
+        );
+        self.connections(directory, reqwest::Method::GET, &path, None)
+            .await
+    }
+
     pub(crate) async fn connections<T: DeserializeOwned>(
         &self,
         directory: &Path,

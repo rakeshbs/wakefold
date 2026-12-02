@@ -9,6 +9,7 @@ pub(super) const OVERLAY_WIDTH: f32 = 720.;
 pub(super) enum Panel {
     Artifacts,
     Dashboard(usize),
+    GoogleDoc(usize),
     File(i64, u64),
     Child(i64),
 }
@@ -18,6 +19,7 @@ impl Panel {
         match self {
             Self::Artifacts => "artifacts".into(),
             Self::Dashboard(slot) => format!("dashboard-{slot}"),
+            Self::GoogleDoc(slot) => format!("google-doc-{slot}"),
             Self::File(id, rev) => format!("file-{id}-{rev}"),
             Self::Child(run) => format!("run-{run}"),
         }
@@ -265,6 +267,12 @@ impl Servers {
                     .map_or_else(|| "Dashboard".into(), |draft| draft.title.clone()),
                 Icon::Dashboard,
             ),
+            Panel::GoogleDoc(slot) => {
+                let Some(doc) = self.google_docs.tabs.get(slot) else {
+                    return;
+                };
+                (doc.title.clone(), Icon::File)
+            }
             Panel::Child(id) => {
                 let Some(run) = self.runs.iter().find(|r| r.run_id == id) else {
                     return;
@@ -294,8 +302,10 @@ impl Servers {
         };
         self.remember_chat(child);
         self.follow_run(child.or_else(|| self.latest_root()), cx);
-        if let Panel::Dashboard(slot) = panel {
-            self.select_dashboard(slot, cx);
+        match panel {
+            Panel::Dashboard(slot) => self.select_dashboard(slot, cx),
+            Panel::GoogleDoc(slot) => self.load_google_doc(slot, cx),
+            _ => {}
         }
         if new
             && let Panel::File(id, revision) = panel
@@ -370,6 +380,11 @@ impl Servers {
                     .dashboard
                     .draft_for_tab(slot)
                     .map_or(&t.title, |draft| &draft.title),
+                Panel::GoogleDoc(slot) => self
+                    .google_docs
+                    .tabs
+                    .get(slot)
+                    .map_or(&t.title, |doc| &doc.title),
                 _ => &t.title,
             };
             strip = strip.child(
@@ -408,6 +423,7 @@ impl Servers {
         let body = match active {
             Panel::Artifacts => self.artifact_library(cx),
             Panel::Dashboard(_) => self.dashboard_panel(cx),
+            Panel::GoogleDoc(slot) => self.google_doc_panel(slot, cx),
             Panel::File(id, revision) => self.file_preview(id, revision, tab.preview.as_ref(), cx),
             Panel::Child(id) => self
                 .runs
@@ -474,7 +490,7 @@ impl Servers {
                 },
             ))
             .child(
-                if matches!(active, Panel::Dashboard(_))
+                if matches!(active, Panel::Dashboard(_) | Panel::GoogleDoc(_))
                     || matches!(
                         &tab.preview,
                         Some(Preview::Pdf(_) | Preview::Html(_, super::artifacts::HtmlMode::Page))
@@ -794,7 +810,7 @@ mod tests {
             let mut s=Servers::with_settings(Runtime::new().unwrap(),Some(directory.path().join("settings.json")),cx);
             s.load=None;
             s.chat=Some(Uuid::new_v4());
-            let run=Run{ run_id:1,model:None,can_pause:true,agent_id:1,parent_agent_id:None,spawned_by_run_id:None,run_key:"first".into(),latest_event:"run_finished".into(),latest_sequence:0,ui_blocks:vec![],activity:vec![],outcome:Some("## Findings\n\n1. First point\n   - Nested **detail**\n\n```\n    source indentation\n```\n".repeat(12)),task:"Compare the two options.".into(),status:"completed".into(),prompt_deleted:false};
+            let run=Run{ run_id:1,model:None,can_pause:true,agent_id:1,parent_agent_id:None,spawned_by_run_id:None,run_key:"first".into(),latest_event:"run_finished".into(),latest_sequence:0,ui_blocks:vec![],google_docs:vec![],activity:vec![],outcome:Some("## Findings\n\n1. First point\n   - Nested **detail**\n\n```\n    source indentation\n```\n".repeat(12)),task:"Compare the two options.".into(),status:"completed".into(),prompt_deleted:false};
             let mut child=run.clone();
             child.run_id=2;child.agent_id=2;child.parent_agent_id=Some(1);child.spawned_by_run_id=Some(1);
             s.apply(Update::Snapshot{ chats:vec![],runs:vec![run,child],approvals:vec![],artifacts:vec![] },cx);

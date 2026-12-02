@@ -113,6 +113,36 @@ struct ProviderActions {
 }
 
 impl Manager {
+    async fn action_access(
+        &self,
+        account_id: &str,
+        action: &str,
+    ) -> Result<(Account, String), ApiError> {
+        let account = self.account(account_id).await?;
+        let token = self
+            .grants
+            .records
+            .lock()
+            .await
+            .get(&account.id)
+            .and_then(|record| record.token_for(action))
+            .map(str::to_owned)
+            .ok_or(ApiError(
+                StatusCode::FORBIDDEN,
+                "This account action has not been granted in Paperwing Connections.",
+            ))?;
+        if account.status != "active" {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Reconnect this account in Paperwing Connections.",
+            ));
+        }
+        if account.auth_type == "oauth2" {
+            self.verify_local_account(&account).await?;
+        }
+        Ok((account, token))
+    }
+
     async fn available_actions(&self, service: &str) -> Result<Vec<Action>, ApiError> {
         let provider: ProviderActions = self
             .request(
@@ -401,6 +431,54 @@ impl Tool for ListActions {
 
 struct Execute(Arc<Manager>);
 
+pub(super) async fn google_doc_preview(
+    State(state): State<AppState>,
+    RoutePath((id, document)): RoutePath<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<crate::google_docs::Preview>, ApiError> {
+    use crate::google_docs::{self, READ_ACTION};
+
+    let manager = manager(&state, &headers)?;
+    if !google_docs::valid_document_id(&document) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Invalid Google document ID.",
+        ));
+    }
+    let (account, token) = manager
+        .action_access(&id, READ_ACTION)
+        .await
+        .map_err(|error| {
+            if error.0 == StatusCode::FORBIDDEN {
+                ApiError(
+                    error.0,
+                    "Enable Get Document By Id for this Google Docs account in Connections.",
+                )
+            } else {
+                error
+            }
+        })?;
+    let result = crate::mcp::call_openconnector(
+        &manager.origin,
+        token,
+        json!({"actionId": READ_ACTION, "connectionName": account.alias,
+               "input": {"id": document, "include_tabs_content": true}}),
+    )
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::BAD_GATEWAY,
+            "Could not read this document from Google Docs.",
+        )
+    })?;
+    google_docs::document_preview(&document, &result)
+        .map(Json)
+        .ok_or(ApiError(
+            StatusCode::BAD_GATEWAY,
+            "Google Docs did not return this document.",
+        ))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Execution {
@@ -456,32 +534,10 @@ impl Tool for Execute {
             ToolError::new("Enter the account, action and input from the Connections tool catalog.")
         })?;
         let manager = &self.0;
-        let account = manager
-            .account(&execution.account)
+        let (account, token) = manager
+            .action_access(&execution.account, &execution.action)
             .await
             .map_err(tool_error)?;
-        let token = manager
-            .grants
-            .records
-            .lock()
-            .await
-            .get(&account.id)
-            .and_then(|record| record.token_for(&execution.action))
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                ToolError::new("This account action has not been granted in Paperwing Connections.")
-            })?;
-        if account.status != "active" {
-            return Err(ToolError::new(
-                "Reconnect this account in Paperwing Connections.",
-            ));
-        }
-        if account.auth_type == "oauth2" {
-            manager
-                .verify_local_account(&account)
-                .await
-                .map_err(tool_error)?;
-        }
         if !execution.artifact_attachments.is_empty() {
             if execution.action != "gmail.send_email" || execution.artifact_attachments.len() > 10 {
                 return Err(ToolError::new(
@@ -647,6 +703,144 @@ mod tests {
             .unwrap();
         assert!(open().grants.records.lock().await.is_empty());
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn google_doc_preview_reads_fresh_content_with_the_accounts_read_grant() {
+        use axum::response::{IntoResponse, Response};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::TcpListener;
+        use wakefold::{CancellationToken, WorkspaceStore};
+
+        async fn mcp(
+            State(reads): State<Arc<AtomicUsize>>,
+            headers: HeaderMap,
+            Json(request): Json<Value>,
+        ) -> Response {
+            assert_eq!(headers[header::AUTHORIZATION], "Bearer account-read-token");
+            let id = &request["id"];
+            let result = match request["method"].as_str() {
+                Some("server/discover") => {
+                    return Json(json!({"jsonrpc":"2.0", "id":id,"error":{
+                        "code":-32601, "message":"Method not found",
+                    }}))
+                    .into_response();
+                }
+                Some("initialize") => json!({
+                    "protocolVersion": request["params"]["protocolVersion"],
+                    "capabilities": {"tools":{}},
+                    "serverInfo": {"name":"docs-fixture","version":"1"},
+                }),
+                Some("notifications/initialized") => return StatusCode::ACCEPTED.into_response(),
+                Some("tools/call") => {
+                    assert_eq!(request["params"]["name"], "execute_action");
+                    assert_eq!(
+                        request["params"]["arguments"],
+                        json!({
+                            "actionId":"googledocs.get_document_by_id", "connectionName":"work",
+                            "input":{"id":"doc-1","include_tabs_content":true},
+                        })
+                    );
+                    let revision = reads.fetch_add(1, Ordering::SeqCst) + 1;
+                    json!({"content":[], "structuredContent":{"ok":true,"data":{
+                        "documentId":"doc-1", "title":"Notes", "body":{"content":[
+                            {"paragraph":{"elements":[{"textRun":{"content":format!("Draft {revision}\n")}}]}}
+                        ]}
+                    }}})
+                }
+                other => panic!("unexpected MCP request: {other:?}"),
+            };
+            Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+        }
+
+        let reads = Arc::new(AtomicUsize::new(0));
+        let connector = Router::new()
+            .route("/mcp", post(mcp))
+            .route("/v1/connections/by-id/account", get(async || Json(json!({
+                "data":{"id":"account","alias":"work","service":"googledocs","authType":"oauth2",
+                        "status":"active","displayName":"Work"},
+            }))))
+            .route("/api/oauth/sources/googledocs", get(async || Json(json!({"mode":"local"}))))
+            .route("/api/connections", get(async || Json(json!([{"id":"account","oauthSource":"local"}]))))
+            .with_state(reads.clone());
+        let connector_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let connector_port = connector_listener.local_addr().unwrap().port();
+        let connector_task =
+            tokio::spawn(async move { axum::serve(connector_listener, connector).await.unwrap() });
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("daemon.json");
+        fs::write(
+            &config,
+            json!({
+                "state_directory":"state", "openconnector":null, "chat_titles":false,
+                "defaults":{"model":"fixture","max_model_turns":3,"token_budget":100},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut runtime = crate::config::Runtime::build(
+            crate::config::Config::load(&config).unwrap(),
+            BTreeMap::new(),
+            |_| Ok(Box::new(InspectCatalog)),
+        )
+        .await
+        .unwrap();
+        let state = directory.path().join("state");
+        let manager = Arc::new(
+            Manager::new(directory.path(), &state, connector_port, "admin".into()).unwrap(),
+        );
+        runtime.connections = Some(manager.clone());
+        let app = crate::api::router(
+            WorkspaceStore::open(&state).unwrap(),
+            state,
+            &runtime,
+            CancellationToken::new(),
+            None,
+        );
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!(
+            "http://{}/connections/accounts/account/google-docs/doc-1",
+            listener.local_addr().unwrap()
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = Client::new();
+        assert_eq!(
+            client.get(&url).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let preview = || client.get(&url).bearer_auth(&manager.desktop_token).send();
+        assert_eq!(preview().await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        manager.grants.records.lock().await.insert(
+            "account".into(),
+            AccountGrants {
+                first: Grant {
+                    id: "grant".into(),
+                    token: "account-read-token".into(),
+                    actions: BTreeSet::from([crate::google_docs::READ_ACTION.to_owned()]),
+                },
+                additional: vec![],
+            },
+        );
+        for revision in 1..=2 {
+            let doc: Value = preview()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(doc["title"], "Notes");
+            assert!(
+                doc["html"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("<p>Draft {revision}</p>"))
+            );
+        }
+        server.abort();
+        connector_task.abort();
     }
 
     #[async_trait]

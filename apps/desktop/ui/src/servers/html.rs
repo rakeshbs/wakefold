@@ -70,12 +70,18 @@ impl HtmlDocument {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum Stream {
+    Dashboard(Uuid, i64, String),
+    GoogleDoc(Uuid, usize),
+}
+
 #[derive(Default)]
 pub(super) struct HtmlSurface {
     #[cfg(target_os = "macos")]
     current: Option<Arc<HtmlDocument>>,
     #[cfg(target_os = "macos")]
-    stream: Option<(Uuid, i64, String)>,
+    stream: Option<Stream>,
     #[cfg(target_os = "macos")]
     view: Option<Entity<gpui_webview::WebView>>,
     #[cfg(target_os = "macos")]
@@ -94,7 +100,7 @@ impl HtmlSurface {
     pub(super) fn sync(
         &mut self,
         document: Option<Arc<HtmlDocument>>,
-        stream: Option<(Uuid, i64, String)>,
+        stream: Option<Stream>,
         state: Option<&serde_json::Value>,
         window: &mut Window,
         cx: &mut Context<Servers>,
@@ -127,7 +133,11 @@ impl HtmlSurface {
                     }
                     (Some(_), _) => String::new(),
                     (None, Some(snapshot)) => format!("updateDashboard({snapshot})"),
-                    (None, None) => format!("showDocument({})", doc.payload()),
+                    (None, None) => format!(
+                        "showDocument({}, {})",
+                        doc.payload(),
+                        matches!(stream, Some(Stream::GoogleDoc(..)))
+                    ),
                 };
                 if !script.is_empty()
                     && view

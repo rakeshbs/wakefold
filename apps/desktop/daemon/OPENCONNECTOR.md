@@ -37,6 +37,8 @@ For Google, **Open Google Cloud** takes you to **Clients**. Choose **Create clie
 
 For each account or service, open **Agent access** and choose the actions the agent can use. **Select all** and **Deselect all** apply to every action for that account, including actions hidden by search. Choose **Save access** to apply the selection. For example, select `gmail.send_email` to let the agent email an artifact by its published ID and revision. Agent action grants and disconnects take effect while the daemon is running. OpenConnector keeps the provider credentials locally.
 
+For a Google Docs preview, enable **Get Document By Id** along with the editing actions. On macOS the Workspace preview refreshes after successful agent edits. You can reopen the document from **Artifacts** or choose **Open in Google Docs** to edit in your browser.
+
 Use **MCP servers** for manual bindings, including remote profiles and separately managed MCP servers.
 
 ## Public OAuth presets
