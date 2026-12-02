@@ -140,63 +140,45 @@ impl Desktop {
             .child(brand)
             .child(div().h(px(20.)).flex_none())
             .child(crate::motion::glowing(
-                nav(colors, "new", Icon::New, colors.artifact, "New chat", false)
+                nav(colors, "new", Icon::New, "New chat", false)
                     .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
                 "new",
                 0.,
                 nav_glow(colors, false),
             ))
             .child(crate::motion::glowing(
-                nav(
-                    colors,
-                    "search",
-                    Icon::Search,
-                    colors.icon_blue,
-                    "Search",
-                    self.searching,
-                )
-                .on_click(cx.listener(|s, _, w, cx| {
-                    s.searching = !s.searching;
-                    if s.searching {
-                        w.focus(&s.search.focus_handle(cx), cx);
-                    }
-                    cx.notify()
-                })),
+                nav(colors, "search", Icon::Search, "Search", self.searching).on_click(
+                    cx.listener(|s, _, w, cx| {
+                        s.searching = !s.searching;
+                        if s.searching {
+                            w.focus(&s.search.focus_handle(cx), cx);
+                        }
+                        cx.notify()
+                    }),
+                ),
                 "search",
                 0.,
                 nav_glow(colors, self.searching),
             ))
             .child(crate::motion::glowing(
-                nav(
-                    colors,
-                    "history",
-                    Icon::History,
-                    colors.warning,
-                    "History",
-                    false,
-                )
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.library = false;
-                    s.searching = false;
-                    cx.notify()
-                })),
+                nav(colors, "history", Icon::History, "History", false).on_click(cx.listener(
+                    |s, _, _, cx| {
+                        s.library = false;
+                        s.searching = false;
+                        cx.notify()
+                    },
+                )),
                 "history",
                 0.,
                 nav_glow(colors, false),
             ))
             .child(crate::motion::glowing(
-                nav(
-                    colors,
-                    "library",
-                    Icon::Library,
-                    colors.artifact,
-                    "Artifacts",
-                    self.library,
-                )
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.library = true;
-                    cx.notify()
-                })),
+                nav(colors, "library", Icon::Library, "Artifacts", self.library).on_click(
+                    cx.listener(|s, _, _, cx| {
+                        s.library = true;
+                        cx.notify()
+                    }),
+                ),
                 "library",
                 0.,
                 nav_glow(colors, self.library),

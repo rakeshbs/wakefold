@@ -2,7 +2,6 @@
 use super::*;
 use crate::connection::connections::Provider;
 use crate::theme::Palette;
-use gpui::EntityInputHandler;
 
 impl Servers {
     pub(super) fn connection_catalog(&self, view: &ConnectionsView, cx: &mut Context<Self>) -> Div {
@@ -10,13 +9,13 @@ impl Servers {
         let controls = row()
             .flex_none()
             .w_full()
-            .max_w(px(880.))
+            .max_w(px(1040.))
             .px_6()
             .pt_5()
             .pb_3()
             .gap_2()
             .child(
-                search_field(&view.search, colors, cx)
+                search_field(&view.search, "clear-connection-search", colors, cx)
                     .debug_selector(|| "connections-search".into())
                     .flex_1(),
             )
@@ -37,7 +36,7 @@ impl Servers {
             });
         };
         let query = view.search.read(cx).text().trim().to_lowercase();
-        let mut results = column().w_full().max_w(px(880.)).px_6().pb_6();
+        let mut results = column().w_full().max_w(px(1040.)).px_6().pb_6();
         let mut rows = column()
             .rounded_lg()
             .border_1()
@@ -69,8 +68,35 @@ impl Servers {
                 }
             });
         }
-        let count = providers.len();
-        if count == 0 {
+        let connected_services: BTreeSet<_> = inventory
+            .accounts
+            .iter()
+            .filter(|a| a.auth_type != "no_auth")
+            .map(|a| a.service.as_str())
+            .collect();
+        let (connected, available): (Vec<_>, Vec<_>) = providers
+            .into_iter()
+            .partition(|p| connected_services.contains(p.service.as_str()));
+        if !connected.is_empty() {
+            let mut accounts = column()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(colors.border))
+                .bg(rgb(colors.surface));
+            for (index, provider) in connected.iter().enumerate() {
+                accounts =
+                    accounts.child(self.provider_row(index, provider, &inventory.accounts, cx));
+            }
+            results = results
+                .child(heading(colors, "Connected services", text::TITLE).py_3())
+                .child(accounts)
+                .child(div().h(px(space::LG)));
+        }
+        let count = available.len();
+        results = results.when(count > 0, |r| {
+            r.child(heading(colors, "Browse services", text::TITLE).py_2())
+        });
+        if count == 0 && connected.is_empty() {
             let message = if query.is_empty() {
                 "No services available."
             } else {
@@ -81,8 +107,8 @@ impl Servers {
                 text::BODY,
                 colors.muted,
             )));
-        } else {
-            for (index, provider) in providers.into_iter().take(view.limit).enumerate() {
+        } else if count > 0 {
+            for (index, provider) in available.into_iter().take(view.limit).enumerate() {
                 rows = rows.child(self.provider_row(index, provider, &inventory.accounts, cx));
             }
             let noun = if count == 1 { "service" } else { "services" };
@@ -137,17 +163,18 @@ impl Servers {
         let name = provider.display_name.clone();
         let service = provider.service.clone();
         let mode = provider.connection_mode;
-        let mut saved = 0;
+        let mut account_names = Vec::new();
         let mut needs_attention = false;
         let mut public_account = None;
         for account in accounts.iter().filter(|a| a.service == service) {
             if account.auth_type == "no_auth" {
                 public_account = Some(account.id.clone());
             } else {
-                saved += 1;
+                account_names.push(account_name(account));
                 needs_attention |= account.status != "active";
             }
         }
+        let saved = account_names.len();
         let uses_api_key = mode == ConnectionMode::AddCredentials
             && provider.auth_types.iter().any(|kind| kind == "api_key");
         let method = match mode {
@@ -164,7 +191,11 @@ impl Servers {
             (false, 1) => Some(("Connected".to_owned(), colors.accent)),
             (_, count) => Some((format!("{count} accounts"), colors.accent)),
         };
-        let caption = provider.summary().unwrap_or_else(|| method.to_owned());
+        let caption = if account_names.is_empty() {
+            provider.summary().unwrap_or_else(|| method.to_owned())
+        } else {
+            account_names.join(" · ")
+        };
         let settings_service = service.clone();
         let settings_name = name.clone();
         let button = if saved > 0 {
@@ -296,43 +327,6 @@ fn matches_service(provider: &Provider, query: &str) -> bool {
     provider.display_name.to_lowercase().contains(query)
         || provider.service.contains(query)
         || (provider.service == "gmail" && "google mail".contains(query))
-}
-
-pub(super) fn search_field(
-    input: &Entity<TextInput>,
-    colors: Palette,
-    cx: &Context<Servers>,
-) -> Div {
-    row()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .px_3()
-        .py_1()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(colors.border))
-        .bg(rgb(colors.surface))
-        .child(Icon::Search.draw(16., colors.secondary))
-        .child(div().flex_1().min_w_0().child(input.clone()))
-        .when(!input.read(cx).text().is_empty(), |field| {
-            let input = input.clone();
-            field.child(
-                icon_button(
-                    "clear-connection-search",
-                    Icon::Close,
-                    "Clear search",
-                    colors,
-                )
-                .on_click(move |_, window, cx| {
-                    input.update(cx, |field, cx| {
-                        let length = field.text().encode_utf16().count();
-                        field.replace_text_in_range(Some(0..length), "", window, cx);
-                        field.focus_handle(cx).focus(window, cx);
-                    })
-                }),
-            )
-        })
 }
 
 pub(super) fn list_row(index: usize, colors: Palette) -> Div {

@@ -82,6 +82,10 @@ pub struct SavedChat {
     /// A model-written title, or the first visible user request shortened for display
     /// until one is written. Empty chats have no title yet.
     pub title: Option<String>,
+    /// The newest root turn, used to order recently active conversations.
+    pub latest_run_id: Option<i64>,
+    /// The newest root turn's stored status, or its wait reason when suspended.
+    pub latest_status: Option<String>,
 }
 
 /// A chat with a visible request and no written title.
@@ -105,8 +109,12 @@ impl WorkspaceStore {
                  FROM run_events e JOIN agent_runs r USING(run_id)
                  WHERE e.agent_id=s.agent_id AND r.prompt_deleted=0
                  AND json_extract(e.event_json, '$.kind')='run_started'
-                 ORDER BY e.sequence LIMIT 1))
-             FROM agent_sessions s WHERE s.is_chat_root=1 AND (?1 IS NULL OR s.agent_id < ?1)
+                 ORDER BY e.sequence LIMIT 1)),
+                latest.run_id, COALESCE(latest.wait_kind, latest.status)
+             FROM agent_sessions s
+             LEFT JOIN agent_runs latest ON latest.run_id=(
+                 SELECT MAX(r.run_id) FROM agent_runs r WHERE r.agent_id=s.agent_id)
+             WHERE s.is_chat_root=1 AND (?1 IS NULL OR s.agent_id < ?1)
              ORDER BY s.agent_id DESC LIMIT ?2",
         )?;
         let rows = query.query_map(params![before, limit.get()], |r| {
@@ -114,6 +122,8 @@ impl WorkspaceStore {
                 chat_id: r.get(0)?,
                 root_agent_id: r.get(1)?,
                 title: r.get(2)?,
+                latest_run_id: r.get(3)?,
+                latest_status: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

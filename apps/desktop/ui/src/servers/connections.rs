@@ -188,6 +188,7 @@ impl Servers {
     }
 
     pub(super) fn show_connections(&mut self, cx: &mut Context<Self>) {
+        self.history = None;
         self.home.leave();
         self.form = None;
         self.mcp = None;
@@ -800,7 +801,12 @@ impl Servers {
                 text::UI,
                 colors.muted,
             ))
-            .child(catalog::search_field(&access.search, colors, cx))
+            .child(search_field(
+                &access.search,
+                "clear-connection-search",
+                colors,
+                cx,
+            ))
             .child(
                 row()
                     .flex_wrap()
@@ -1697,11 +1703,13 @@ mod tests {
     fn sign_in_waits_for_confirmation_and_clears_on_cancel_or_failure(cx: &mut TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut s = Servers::with_settings(
-                Runtime::new().unwrap(),
-                Some(directory.path().join("servers.json")),
-                cx,
-            );
+            // The test supplies every sign-in reply on GPUI's deterministic thread.
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let mut s =
+                Servers::with_settings(runtime, Some(directory.path().join("servers.json")), cx);
             s.load = None;
             s.show_connections(cx);
             // The connections client rejects remote profiles before reading a key or sending a request.

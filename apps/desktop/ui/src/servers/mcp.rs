@@ -153,6 +153,7 @@ enum Reply {
 
 impl Servers {
     pub(super) fn show_mcp(&mut self, cx: &mut Context<Self>) {
+        self.history = None;
         self.home.leave();
         self.form = None;
         self.connections = None;

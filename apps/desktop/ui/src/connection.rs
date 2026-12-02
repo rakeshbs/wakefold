@@ -32,6 +32,10 @@ pub struct SavedChat {
     pub chat_id: Uuid,
     pub root_agent_id: i64,
     pub title: Option<String>,
+    #[serde(default)]
+    pub latest_run_id: Option<i64>,
+    #[serde(default)]
+    pub latest_status: Option<String>,
 }
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 pub struct Run {

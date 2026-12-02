@@ -6,6 +6,7 @@ mod connections;
 mod conversation;
 mod dashboard;
 mod dock;
+mod history;
 mod home;
 mod html;
 mod mcp;
@@ -42,11 +43,11 @@ use std::{
 use tokio::{runtime::Runtime, sync::mpsc};
 use uuid::Uuid;
 
-const SIDEBAR_WIDTH: f32 = 212.;
+const SIDEBAR_WIDTH: f32 = 222.;
 const SERVER_ROW_HEIGHT: f32 = height::ROW;
 const COLLAPSED_SIDEBAR_WIDTH: f32 = 76.;
 /// Nori's size on the welcome, and beside a turn.
-const WELCOME_SIZE: (f32, f32) = (220., 210.);
+const WELCOME_SIZE: (f32, f32) = (138., 124.);
 const PORTRAIT_SIZE: (f32, f32) = (58., 50.);
 const CHAT_HEADER_HEIGHT: f32 = 66.;
 
@@ -107,7 +108,7 @@ pub(crate) struct Servers {
     app_previews: web_app::AppPreviews,
     viewport: Option<gpui::Size<gpui::Pixels>>,
     sidebar_expanded: Option<bool>,
-    sidebar_search: Option<Entity<TextInput>>,
+    history: Option<history::History>,
     sidebar_chats_scroll: ScrollHandle,
     watch_version: u64,
     artifacts: artifacts::Artifacts,
@@ -182,7 +183,7 @@ impl Servers {
             app_previews,
             viewport: None,
             sidebar_expanded: None,
-            sidebar_search: None,
+            history: None,
             sidebar_chats_scroll: ScrollHandle::new(),
             watch_version: 0,
             artifacts: Default::default(),
@@ -229,6 +230,7 @@ impl Servers {
         }
     }
     fn connect(&mut self, profile: Profile, cx: &mut Context<Self>) {
+        self.history = None;
         self.home.leave();
         self.stop_reader();
         self.load = None;
@@ -370,6 +372,8 @@ impl Servers {
                 let watching = self.conversation.is_loaded();
                 let published = watching && artifacts.len() > self.artifacts.revisions.len();
                 self.chats = chats;
+                self.chats
+                    .sort_by_key(|c| std::cmp::Reverse(c.latest_run_id));
                 self.runs = runs;
                 self.approvals = approvals;
                 self.artifacts.revisions = artifacts;
@@ -597,6 +601,7 @@ impl Servers {
         });
     }
     fn select_chat(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.history = None;
         self.home.leave();
         self.mcp = None;
         self.connections = None;
@@ -622,6 +627,7 @@ impl Servers {
         cx.notify();
     }
     fn show_form(&mut self, cx: &mut Context<Self>) {
+        self.history = None;
         self.home.leave();
         self.mcp = None;
         self.connections = None;
@@ -691,30 +697,8 @@ impl Servers {
             window.focus(&draft.input.focus_handle(cx), cx);
         }
     }
-    fn toggle_chat_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar_search.take().is_none() {
-            let search = cx.new(|cx| TextInput::with_placeholder("Search chats…", cx));
-            cx.observe(&search, |s, _, cx| {
-                s.sidebar_chats_scroll.set_offset(gpui::Point::default());
-                cx.notify();
-            })
-            .detach();
-            window.focus(&search.focus_handle(cx), cx);
-            self.sidebar_search = Some(search);
-        }
-        cx.notify();
-    }
-
-    fn show_chat_history(&mut self, cx: &mut Context<Self>) {
-        self.home.leave();
-        self.sidebar_search = None;
-        self.sidebar_expanded = Some(true);
-        self.sidebar_chats_scroll.set_offset(gpui::Point::default());
-        cx.notify();
-    }
-
     fn chat_visible(&self) -> bool {
-        !self.home.visible && self.chat_available()
+        !self.home.visible && self.history.is_none() && self.chat_available()
     }
 
     fn chat_available(&self) -> bool {
@@ -792,12 +776,17 @@ impl Servers {
                     hit("new-chat")
                         .size(px(height::ROW))
                         .justify_center()
-                        .child(sidebar_icon(Icon::New, colors.artifact))
+                        .bg(rgb(colors.accent))
+                        .child(Icon::Plus.draw(17., colors.on_accent))
                         .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
                     "rail-new-chat",
                     2.,
                     Glow::clear(colors.tint),
                 ))
+                .child(
+                    icon_button("search-chats", Icon::Search, "Search chats", colors)
+                        .on_click(cx.listener(|s, _, w, cx| s.search_chats(w, cx))),
+                )
                 .child(crate::motion::glowing(
                     hit("show-history")
                         .size(px(height::ROW))
@@ -850,7 +839,6 @@ impl Servers {
                             .child(Icon::Sidebar.draw(16., colors.muted))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.sidebar_expanded = Some(false);
-                                s.sidebar_search = None;
                                 cx.notify();
                             })),
                         "collapse-sidebar",
@@ -858,17 +846,29 @@ impl Servers {
                         Glow::clear(colors.tint),
                     )),
             )
-            .child(div().h(px(20.)).flex_none())
+            .child(div().h(px(12.)).flex_none())
+            .child(crate::motion::pressable(
+                hit("new-chat")
+                    .role(gpui::Role::Button)
+                    .aria_label("New chat")
+                    .h(px(38.))
+                    .gap_2()
+                    .px_3()
+                    .bg(rgb(colors.accent))
+                    .hover(move |button| button.bg(rgb(colors.accent_hover)))
+                    .child(Icon::Plus.draw(16., colors.on_accent))
+                    .child(
+                        label("New chat", text::UI, colors.on_accent)
+                            .font_weight(gpui::FontWeight::SEMIBOLD),
+                    )
+                    .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
+                "new-chat",
+                2.,
+            ))
+            .child(div().h(px(10.)).flex_none())
             .child(crate::motion::glowing(
-                nav(
-                    colors,
-                    "show-home",
-                    Icon::Home,
-                    colors.accent,
-                    "Home",
-                    self.home.visible,
-                )
-                .on_click(cx.listener(|s, _, _, cx| s.show_home(cx))),
+                nav(colors, "show-home", Icon::Home, "Home", self.home.visible)
+                    .on_click(cx.listener(|s, _, _, cx| s.show_home(cx))),
                 "show-home",
                 0.,
                 nav_glow(colors, self.home.visible),
@@ -876,44 +876,28 @@ impl Servers {
             .child(crate::motion::glowing(
                 nav(
                     colors,
-                    "new-chat",
-                    Icon::New,
-                    colors.artifact,
-                    "New chat",
-                    false,
-                )
-                .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
-                "new-chat",
-                2.,
-                nav_glow(colors, false),
-            ))
-            .child(crate::motion::glowing(
-                nav(
-                    colors,
                     "search-chats",
                     Icon::Search,
-                    colors.icon_blue,
                     "Search",
-                    self.sidebar_search.is_some(),
+                    self.history.as_ref().is_some_and(|h| h.searching),
                 )
-                .on_click(cx.listener(|s, _, w, cx| s.toggle_chat_search(w, cx))),
+                .on_click(cx.listener(|s, _, w, cx| s.search_chats(w, cx))),
                 "search-chats",
                 0.,
-                nav_glow(colors, self.sidebar_search.is_some()),
+                nav_glow(colors, self.history.as_ref().is_some_and(|h| h.searching)),
             ))
             .child(crate::motion::glowing(
                 nav(
                     colors,
                     "show-history",
                     Icon::History,
-                    colors.warning,
                     "History",
-                    false,
+                    self.history.as_ref().is_some_and(|h| !h.searching),
                 )
                 .on_click(cx.listener(|s, _, _, cx| s.show_chat_history(cx))),
                 "show-history",
                 0.,
-                nav_glow(colors, false),
+                nav_glow(colors, self.history.as_ref().is_some_and(|h| !h.searching)),
             ));
         if self.chat_available() {
             let selected = self.chat_visible() && self.dock.active == Some(Panel::Artifacts);
@@ -922,11 +906,11 @@ impl Servers {
                     colors,
                     "show-artifacts",
                     Icon::Library,
-                    colors.artifact,
                     "Artifacts",
                     selected,
                 )
                 .on_click(cx.listener(|s, _, _, cx| {
+                    s.history = None;
                     s.home.leave();
                     s.open_panel(Panel::Artifacts, cx);
                 })),
@@ -934,19 +918,6 @@ impl Servers {
                 0.,
                 nav_glow(colors, selected),
             ));
-        }
-        if let Some(search) = &self.sidebar_search {
-            side = side.child(
-                div()
-                    .debug_selector(|| "chat-search-input".into())
-                    .mt_2()
-                    .p_1()
-                    .rounded_md()
-                    .bg(rgb(colors.surface))
-                    .border_1()
-                    .border_color(rgb(colors.border))
-                    .child(search.clone()),
-            );
         }
         // Show the actual rows, with scrolling once the list reaches five servers.
         let visible_servers = (1 + self.profiles.servers.len()).min(5);
@@ -1003,12 +974,6 @@ impl Servers {
                 .mt_6()
                 .mb_2(),
         );
-        let query = self
-            .sidebar_search
-            .as_ref()
-            .map_or_else(String::new, |search| {
-                search.read(cx).text().trim().to_lowercase()
-            });
         let mut chats = column()
             .id("saved-chats")
             .gap_1()
@@ -1016,27 +981,25 @@ impl Servers {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.sidebar_chats_scroll);
-        let mut matches = false;
-        for c in &self.chats {
+        for c in self.chats.iter().take(5) {
             let id = c.chat_id;
             let title = c.title.as_deref().unwrap_or("Empty chat");
-            if !query.is_empty() && !title.to_lowercase().contains(&query) {
-                continue;
-            }
-            matches = true;
             let selected = self.chat_visible() && self.chat == Some(id);
-            let mut entry = row().flex_none().child(crate::motion::glowing_fill(
+            let entry = row().flex_none().child(crate::motion::glowing_fill(
                 hit(format!("chat-{id}"))
                     .flex_1()
                     .min_w_0()
                     .h(px(height::ROW))
                     .gap(px(space::ICON_GAP))
                     .px(px(ROW_INSET))
-                    .child(dot(if selected {
-                        colors.accent
-                    } else {
-                        colors.secondary
-                    }))
+                    .child(Icon::Chat.draw(
+                        14.,
+                        if selected {
+                            colors.accent
+                        } else {
+                            colors.secondary
+                        },
+                    ))
                     .child(
                         label(
                             title.to_owned(),
@@ -1062,21 +1025,9 @@ impl Servers {
                     colors.tint,
                 ),
             ));
-            if self.can_delete_chat(id) {
-                let button = format!("delete-chat-{id}");
-                entry = entry.child(
-                    icon_button(button.clone(), Icon::Trash, "Delete conversation", colors)
-                        .size(px(height::ROW))
-                        .debug_selector(move || button)
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.confirm_chat_deletion(id, w, cx);
-                        })),
-                );
-            }
-            chats = chats.child(entry);
-        }
-        if !matches && !query.is_empty() {
-            chats = chats.child(label("No matching chats", text::SMALL, colors.muted).px_3());
+            chats = chats.child(entry.when(selected && self.can_delete_chat(id), |row| {
+                row.child(self.delete_chat_button(id, colors, cx))
+            }));
         }
         side.child(scroll_pane(
             "saved-chats-scrollbar",
@@ -1096,7 +1047,6 @@ impl Servers {
                         colors,
                         "mcp-servers",
                         Icon::Plug,
-                        colors.icon_coral,
                         self.connection_nav_label(),
                         self.mcp.is_some() || self.connections.is_some(),
                     )
@@ -1106,12 +1056,6 @@ impl Servers {
                     1.,
                     nav_glow(colors, self.mcp.is_some() || self.connections.is_some()),
                 ))
-                .child(crate::motion::glowing(
-                    crate::theme::toggle_button(true, cx),
-                    "toggle-theme",
-                    1.,
-                    Glow::clear(colors.tint),
-                ))
                 .child(
                     row()
                         .mt_1()
@@ -1120,7 +1064,8 @@ impl Servers {
                         .justify_between()
                         .border_t_1()
                         .border_color(rgb(colors.border))
-                        .child(label("Servers", text::CAPTION, colors.muted))
+                        .child(label("Servers", text::CAPTION, colors.muted).flex_1())
+                        .child(crate::theme::toggle_button(false, cx))
                         .child(
                             icon_button("add-server", Icon::Plus, "Add server", colors)
                                 .on_click(cx.listener(|s, _, _, cx| s.show_form(cx))),
@@ -1260,6 +1205,9 @@ impl Servers {
         if let Some(connections) = &self.connections {
             return self.connections_view(connections, window, cx);
         }
+        if let Some(history) = &self.history {
+            return self.history_view(history, cx);
+        }
         if self.chat.is_some() {
             return self.chat_view(cx);
         }
@@ -1334,6 +1282,8 @@ impl Render for Servers {
             "Connections".into()
         } else if self.home.visible {
             "Home".into()
+        } else if self.history.is_some() {
+            "History".into()
         } else if chat_visible {
             self.chats
                 .iter()
@@ -1403,11 +1353,13 @@ impl Render for Servers {
         let header = row()
             .justify_between()
             .gap(px(space::MD))
-            .px(px(if self.connections.is_some() {
-                space::XL
-            } else {
-                self.chat_gutter()
-            }))
+            .px(px(
+                if self.connections.is_some() || self.history.is_some() || self.home.visible {
+                    space::XL
+                } else {
+                    self.chat_gutter()
+                },
+            ))
             .h(px(CHAT_HEADER_HEIGHT))
             .flex_none()
             .border_b_1()
@@ -1419,26 +1371,37 @@ impl Render for Servers {
                     .h_full()
                     .justify_center()
                     .gap_1()
-                    .child(heading(colors, title, text::TITLE).truncate())
-                    .when(!self.home.visible, |title| {
-                        title.child(
-                            label(
-                                if self.browsing_connections() {
-                                    "Connect a service and choose the tools your agent can use."
-                                        .into()
-                                } else if self.connections.is_some() {
-                                    self.active.name.clone()
-                                } else if chat_visible {
-                                    "Root agent".into()
-                                } else {
-                                    self.active.url.clone()
-                                },
-                                text::SMALL,
-                                colors.muted,
-                            )
-                            .truncate(),
+                    .child(
+                        heading(
+                            colors,
+                            title,
+                            if chat_visible {
+                                text::TITLE
+                            } else {
+                                text::DISPLAY
+                            },
                         )
-                    }),
+                        .truncate(),
+                    )
+                    .when(
+                        !self.home.visible && self.history.is_none() && !chat_visible,
+                        |title| {
+                            title.child(
+                                label(
+                                    if self.browsing_connections() {
+                                        "Choose the services and tools Nori can use.".into()
+                                    } else if self.connections.is_some() {
+                                        self.active.name.clone()
+                                    } else {
+                                        self.active.url.clone()
+                                    },
+                                    text::SMALL,
+                                    colors.muted,
+                                )
+                                .truncate(),
+                            )
+                        },
+                    ),
             )
             .child(buttons);
         if chat_visible {
@@ -1518,13 +1481,13 @@ mod tests {
     use gpui::{TestAppContext, size};
 
     #[gpui::test]
-    fn sidebar_search_filters_recent_chats_and_history_restores_them(cx: &mut TestAppContext) {
+    fn search_filters_the_history_page_and_history_resets_the_query(cx: &mut TestAppContext) {
         cx.update(|app| app.set_reduce_motion(true));
         let dir = tempfile::tempdir().unwrap();
         let first = Uuid::from_u128(1);
         let second = Uuid::from_u128(2);
-        let first_row = "chat-00000000-0000-0000-0000-000000000001";
-        let second_row = "chat-00000000-0000-0000-0000-000000000002";
+        let first_row = "history-00000000-0000-0000-0000-000000000001";
+        let second_row = "history-00000000-0000-0000-0000-000000000002";
         let (view, cx) = cx.add_window_view(|_, cx| {
             let mut servers = Servers::with_settings(
                 Runtime::new().unwrap(),
@@ -1538,11 +1501,15 @@ mod tests {
                     chat_id: first,
                     root_agent_id: 1,
                     title: Some("Field station brief".into()),
+                    latest_run_id: None,
+                    latest_status: Some("approval".into()),
                 },
                 SavedChat {
                     chat_id: second,
                     root_agent_id: 2,
                     title: Some("Deployment notes".into()),
+                    latest_run_id: None,
+                    latest_status: Some("completed".into()),
                 },
             ];
             servers
@@ -1560,9 +1527,15 @@ mod tests {
         assert!(cx.debug_bounds(first_row).is_none());
         assert!(cx.debug_bounds(second_row).is_some());
         click(cx, "show-history");
-        assert!(cx.debug_bounds("chat-search-input").is_none());
+        assert!(cx.debug_bounds("chat-search-input").is_some());
         assert!(cx.debug_bounds(first_row).is_some());
         assert!(cx.debug_bounds(second_row).is_some());
+        click(cx, "filter-Needs attention");
+        assert!(cx.debug_bounds(first_row).is_some());
+        assert!(cx.debug_bounds(second_row).is_none());
+        click(cx, "show-home");
+        click(cx, "resume-00000000-0000-0000-0000-000000000002");
+        assert_eq!(cx.update(|_, app| view.read(app).chat), Some(second));
         click(cx, "show-artifacts");
         cx.update(|_, app| assert_eq!(view.read(app).dock.active, Some(Panel::Artifacts)));
     }

@@ -52,7 +52,7 @@ pub(super) struct Dock {
     closed_children: std::collections::BTreeMap<i64, Tab>,
     pub(super) active: Option<Panel>,
     closing: Option<Closing>,
-    width: f32,
+    width: Option<f32>,
     tab_scroll: ScrollHandle,
 }
 impl Default for Dock {
@@ -62,7 +62,7 @@ impl Default for Dock {
             closed_children: Default::default(),
             active: None,
             closing: None,
-            width: 480.,
+            width: None,
             tab_scroll: ScrollHandle::new(),
         }
     }
@@ -317,7 +317,7 @@ impl Servers {
         };
         let active = tab.panel;
         let mut strip = tab_strip("workspace-tabs")
-            .h(px(CHAT_HEADER_HEIGHT))
+            .h(px(36.))
             .track_scroll(&self.dock.tab_scroll);
         for t in &self.dock.tabs {
             let panel = t.panel;
@@ -375,9 +375,12 @@ impl Servers {
         };
         let overlay = width < OVERLAY_WIDTH;
         let pane_width = if overlay {
-            self.dock.width.min(width - 20.)
+            self.dock.width.unwrap_or(480.).min(width - 20.)
         } else {
-            self.dock.width.min((width - 360.).max(320.))
+            self.dock
+                .width
+                .unwrap_or(width * 0.56)
+                .min((width - 360.).max(320.))
         };
         let mut pane = column()
             .id("workspace-panel")
@@ -391,22 +394,13 @@ impl Servers {
             .border_l_1()
             .border_color(rgb(colors.border))
             .child(
-                tab_rail(strip, colors)
-                    .when(matches!(tab.preview, Some(Preview::Pdf(_))), |rail| {
-                        if let Panel::File(id, rev) = active
-                            && let Some(file) = self
-                                .artifacts
-                                .revisions
-                                .iter()
-                                .find(|f| (f.artifact_id, f.revision) == (id, rev))
-                        {
-                            rail.child(self.pin_artifact_button(file, cx))
-                                .child(self.download_button(file, cx))
-                                .child(self.open_external_button(file, cx))
-                        } else {
-                            rail
-                        }
-                    })
+                row()
+                    .h(px(CHAT_HEADER_HEIGHT - 36.))
+                    .flex_none()
+                    .px_3()
+                    .justify_between()
+                    .bg(rgb(colors.background))
+                    .child(heading(colors, "Workspace", text::UI))
                     .child(
                         icon_button("close-workspace", Icon::Close, "Close workspace", colors)
                             .mx_2()
@@ -418,6 +412,24 @@ impl Servers {
                             })),
                     ),
             )
+            .child(tab_rail(strip, colors).when(
+                matches!(tab.preview, Some(Preview::Pdf(_))),
+                |rail| {
+                    if let Panel::File(id, rev) = active
+                        && let Some(file) = self
+                            .artifacts
+                            .revisions
+                            .iter()
+                            .find(|f| (f.artifact_id, f.revision) == (id, rev))
+                    {
+                        rail.child(self.pin_artifact_button(file, cx))
+                            .child(self.download_button(file, cx))
+                            .child(self.open_external_button(file, cx))
+                    } else {
+                        rail
+                    }
+                },
+            ))
             .child(
                 if matches!(active, Panel::Dashboard(_))
                     || matches!(
@@ -473,8 +485,9 @@ impl Servers {
                     .on_drag(ResizeDock, |_, _, _, cx| cx.new(|_| Empty))
                     .on_drag_move(cx.listener(|s, event: &DragMoveEvent<ResizeDock>, w, cx| {
                         s.conversation.follow_if_near_bottom();
-                        s.dock.width = f32::from(w.viewport_size().width - event.event.position.x)
-                            .clamp(320., 760.);
+                        s.dock.width = Some(
+                            f32::from(w.viewport_size().width - event.event.position.x).max(320.),
+                        );
                         cx.notify();
                     })),
             );

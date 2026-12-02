@@ -41,11 +41,36 @@ impl Servers {
         for (index, (pin, tile)) in self.home.pins.iter().zip(tiles).enumerate() {
             grid = grid.child(self.home_tile(index, pin, tile, cx));
         }
+        let mut recent = column().gap_2();
+        if !self.chats.is_empty() {
+            let mut list = column()
+                .rounded_lg()
+                .bg(rgb(colors.surface))
+                .border_1()
+                .border_color(rgb(colors.border));
+            for chat in self.chats.iter().take(2) {
+                list = list.child(
+                    row()
+                        .min_w_0()
+                        .child(self.saved_chat_row(chat, "resume", colors, cx)),
+                );
+            }
+            recent = recent
+                .child(heading(colors, "Continue working", text::TITLE))
+                .child(list);
+        } else {
+            recent = recent.child(
+                action(colors, "home-start-chat", "Start a new chat", true)
+                    .self_start()
+                    .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
+            );
+        }
         let page = column()
             .w_full()
             .p(px(space::XL))
             .gap(px(space::LG))
-            .child(heading(colors, "Pinned", text::TITLE))
+            .child(recent)
+            .child(heading(colors, "Pinned files", text::TITLE).mt_2())
             .when_some(self.home.error.clone(), |page, error| {
                 page.child(label(error, text::SMALL, colors.warning))
             })
@@ -57,7 +82,7 @@ impl Servers {
                         .rounded_xl()
                         .border_1()
                         .border_color(rgb(colors.border))
-                        .child(heading(colors, "Your pins appear here", text::BODY))
+                        .child(heading(colors, "Pin your first file", text::BODY))
                         .child(label(
                             "Drop files here or pin an artifact from Workspace.",
                             text::UI,

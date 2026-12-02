@@ -167,7 +167,7 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
             .unwrap();
         assert_eq!(
             chats,
-            vec![json!({"chat_id":chat, "root_agent_id":started["agent_id"], "title":FIRST})]
+            vec![json!({"chat_id":chat, "root_agent_id":started["agent_id"], "title":FIRST, "latest_run_id":first_id, "latest_status":"completed"})]
         );
         let earlier = history(&client, address, chat).await;
 

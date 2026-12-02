@@ -93,6 +93,7 @@ impl Servers {
     }
 
     fn enter_home(&mut self, preferred: Option<Uuid>, cx: &mut Context<Self>) {
+        self.history = None;
         self.home.reload();
         self.home.visible = true;
         self.mcp = None;

@@ -979,7 +979,14 @@ impl Servers {
                             },
                             text::DISPLAY,
                         ))
-                        .children(composer),
+                        .children(composer)
+                        .when(
+                            self.conversation.loaded
+                                && self.current_draft().is_some_and(|d| {
+                                    d.input.read(cx).text().is_empty() && !d.sending
+                                }),
+                            |welcome| welcome.child(self.starter_actions(cx)),
+                        ),
                 ),
             );
         }
@@ -1050,6 +1057,54 @@ impl Servers {
             .children(composer)
     }
 
+    fn starter_actions(&self, cx: &mut Context<Self>) -> Div {
+        let colors = crate::theme::palette(cx);
+        let starters = [
+            (
+                "summarize-file",
+                Icon::File,
+                "Summarize a file",
+                "Summarize this file: ",
+            ),
+            (
+                "research-topic",
+                Icon::Search,
+                "Research a topic",
+                "Research this topic: ",
+            ),
+            (
+                "create-report",
+                Icon::Dashboard,
+                "Create a report",
+                "Create a report about ",
+            ),
+        ];
+
+        row()
+            .w_full()
+            .px_3()
+            .flex_wrap()
+            .justify_center()
+            .gap_2()
+            .children(starters.map(|(id, icon, title, prompt)| {
+                action(colors, id, title, false)
+                    .flex_row_reverse()
+                    .gap_2()
+                    .child(icon.draw(14., colors.muted))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if let Some(draft) = s.current_draft() {
+                            draft.input.update(cx, |input, cx| {
+                                use gpui::EntityInputHandler;
+                                if input.text().is_empty() {
+                                    input.replace_text_in_range(None, prompt, w, cx);
+                                }
+                                input.focus_handle(cx).focus(w, cx);
+                            });
+                        }
+                    }))
+            }))
+    }
+
     fn composer(&self, cx: &mut Context<Self>) -> Option<Div> {
         let draft = self.current_draft()?;
         let colors = crate::theme::palette(cx);
@@ -1099,22 +1154,10 @@ impl Servers {
         if can_send {
             send = send.on_click(cx.listener(|s, _, _, cx| s.send_prompt(cx)));
         }
-        let composer = row()
-            .min_h(px(54.))
+        let welcome = self.conversation.transcript.turns.is_empty();
+        let controls = row()
             .gap_2()
-            .p_2()
-            .rounded_xl()
-            .border_1()
-            .border_color(rgb(colors.border))
-            .bg(rgb(colors.surface))
-            .child(
-                div()
-                    .id("composer")
-                    .debug_selector(|| "composer".into())
-                    .flex_1()
-                    .min_w_0()
-                    .child(draft.input.clone()),
-            )
+            .when(welcome, |row| row.w_full().justify_between())
             .child(crate::motion::glowing(
                 icon_button(
                     "reference-artifact",
@@ -1137,6 +1180,26 @@ impl Servers {
                     Glow::new(colors.muted, colors.muted)
                 },
             ));
+        let composer = row()
+            .min_h(px(54.))
+            .when(welcome, |row| {
+                row.flex_col().items_stretch().p_3().min_h(px(88.))
+            })
+            .gap_2()
+            .when(!welcome, |row| row.p_2())
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(colors.border))
+            .bg(rgb(colors.surface))
+            .child(
+                div()
+                    .id("composer")
+                    .debug_selector(|| "composer".into())
+                    .flex_1()
+                    .min_w_0()
+                    .child(draft.input.clone()),
+            )
+            .child(controls);
         footer = footer.child(composer);
         if !status.is_empty() || can_send {
             let ready = status.is_empty();
@@ -1283,11 +1346,15 @@ mod tests {
                             chat_id: chat,
                             root_agent_id: 2,
                             title: Some("Old report".into()),
+                            latest_run_id: None,
+                            latest_status: None,
                         },
                         SavedChat {
                             chat_id: other,
                             root_agent_id: 1,
                             title: Some("Other chat".into()),
+                            latest_run_id: None,
+                            latest_status: None,
                         },
                     ],
                     runs: vec![run(2)],
@@ -1592,6 +1659,35 @@ mod tests {
                     Expression::Concerned
                 );
             })
+        });
+    }
+
+    #[gpui::test]
+    fn report_starter_fills_an_editable_draft(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut s = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(dir.path().join("settings.json")),
+                cx,
+            );
+            s.load = None;
+            s.apply(snapshot(vec![]), cx);
+            s
+        });
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        cx.run_until_parked();
+        let button = cx.debug_bounds("create-report").unwrap();
+        cx.simulate_click(button.center(), Default::default());
+        cx.simulate_input("library visits");
+        cx.run_until_parked();
+        cx.update(|_, app| {
+            let draft = view.read(app).current_draft().unwrap();
+            assert_eq!(
+                draft.input.read(app).text(),
+                "Create a report about library visits"
+            );
+            assert!(!draft.sending);
         });
     }
 

@@ -8,7 +8,7 @@ pub(crate) mod text {
     pub(crate) const UI: f32 = 13.;
     pub(crate) const BODY: f32 = 15.;
     pub(crate) const TITLE: f32 = 17.;
-    pub(crate) const DISPLAY: f32 = 20.;
+    pub(crate) const DISPLAY: f32 = 24.;
 }
 /// Shared control heights, so rows and buttons line up across panes.
 pub(crate) mod height {
@@ -185,12 +185,12 @@ pub(crate) fn raised_tab(selected: bool, colors: Palette) -> Div {
             tab.border_b_0().child(
                 div()
                     .absolute()
-                    .top_0()
+                    .bottom_0()
                     .left(px(5.))
                     .right(px(5.))
                     .h(px(2.))
                     .rounded_full()
-                    .bg(rgb(colors.artifact)),
+                    .bg(rgb(colors.accent)),
             )
         })
 }
@@ -236,7 +236,11 @@ pub(crate) fn workspace_icon(icon: Icon, size: f32, glyph: f32, colors: Palette)
 
 /// Keeps icons aligned across the sidebar's expanded rows and collapsed controls.
 pub(crate) fn sidebar_icon(icon: Icon, ink: u32) -> Div {
-    tinted_icon(icon, 22., 14., ink)
+    row()
+        .size(px(22.))
+        .justify_center()
+        .flex_none()
+        .child(icon.draw(16., ink))
 }
 
 fn tinted_icon(icon: Icon, size: f32, glyph: f32, ink: u32) -> Div {
@@ -255,7 +259,10 @@ pub(crate) fn action(
     text: impl Into<SharedString>,
     primary: bool,
 ) -> Stateful<Div> {
+    let text = text.into();
     hit(id)
+        .role(gpui::Role::Button)
+        .aria_label(text.clone())
         .px_3()
         .h(px(height::BUTTON))
         .justify_center()
@@ -284,7 +291,7 @@ pub(crate) fn action(
                 colors.tint
             }))
         })
-        .child(text.into())
+        .child(text)
 }
 /// A sidebar row. Wrap it in [`crate::motion::glowing`] with [`nav_glow`]
 /// so it lights up under the pointer.
@@ -292,11 +299,12 @@ pub(crate) fn nav(
     colors: crate::theme::Palette,
     id: &'static str,
     icon: Icon,
-    ink: u32,
     text: &'static str,
     selected: bool,
 ) -> Stateful<Div> {
     hit(id)
+        .role(gpui::Role::Button)
+        .aria_label(text)
         .gap(px(space::ICON_GAP))
         .h(px(height::ROW))
         .flex_none()
@@ -306,7 +314,20 @@ pub(crate) fn nav(
         } else {
             colors.sidebar
         }))
-        .child(sidebar_icon(icon, ink))
+        .border_l_2()
+        .border_color(if selected {
+            rgb(colors.accent)
+        } else {
+            rgba(0)
+        })
+        .child(sidebar_icon(
+            icon,
+            if selected {
+                colors.accent
+            } else {
+                colors.muted
+            },
+        ))
         .child(label(text, text::UI, colors.text))
 }
 pub(crate) fn tile(icon: Icon, tint: u32, ink: u32) -> Div {
@@ -340,9 +361,46 @@ pub(crate) fn icon_button(
     colors: crate::theme::Palette,
 ) -> Stateful<Div> {
     hit(id)
+        .role(gpui::Role::Button)
+        .aria_label(title)
         .size(px(height::ICON_BUTTON))
         .flex_none()
         .justify_center()
         .child(icon.draw(16., colors.text))
         .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(title).build(w, cx))
+}
+
+pub(crate) fn search_field(
+    input: &gpui::Entity<crate::input::TextInput>,
+    clear_id: &'static str,
+    colors: Palette,
+    cx: &gpui::App,
+) -> Div {
+    use gpui::{EntityInputHandler, Focusable};
+    row()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .px_3()
+        .py_1()
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(colors.border))
+        .bg(rgb(colors.surface))
+        .child(Icon::Search.draw(16., colors.secondary))
+        .child(div().flex_1().min_w_0().child(input.clone()))
+        .when(!input.read(cx).text().is_empty(), |field| {
+            let input = input.clone();
+            field.child(
+                icon_button(clear_id, Icon::Close, "Clear search", colors).on_click(
+                    move |_, window, cx| {
+                        input.update(cx, |field, cx| {
+                            let length = field.text().encode_utf16().count();
+                            field.replace_text_in_range(Some(0..length), "", window, cx);
+                            field.focus_handle(cx).focus(window, cx);
+                        })
+                    },
+                ),
+            )
+        })
 }
