@@ -3,12 +3,32 @@ use super::html::HtmlDocument;
 use super::web_app::{self, AppFiles, AppId, AppPreviews, AppTarget};
 use super::*;
 use crate::connection::ArtifactRevision;
-use std::{path::Path, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Artifacts {
     pub(super) revisions: Vec<ArtifactRevision>,
     transfer: Option<(i64, u64, String)>,
+}
+
+impl Artifacts {
+    /// A single refresh can deliver several revisions of the same file.
+    pub(super) fn new_publications(&self, incoming: &[ArtifactRevision]) -> BTreeMap<i64, u64> {
+        let mut newest = BTreeMap::<i64, u64>::new();
+        for file in incoming {
+            let revision = newest.entry(file.artifact_id).or_default();
+            *revision = (*revision).max(file.revision);
+        }
+        for known in &self.revisions {
+            if newest
+                .get(&known.artifact_id)
+                .is_some_and(|rev| *rev <= known.revision)
+            {
+                newest.remove(&known.artifact_id);
+            }
+        }
+        newest
+    }
 }
 
 fn document_extension(name: &str) -> Option<String> {

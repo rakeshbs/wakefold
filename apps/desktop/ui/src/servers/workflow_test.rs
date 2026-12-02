@@ -594,10 +594,8 @@ fn read_and_revise_a_pdf_after_restart(cx: &mut TestAppContext) {
     });
     send_in_new_chat(&servers, cx, "Create a two-page library attendance report.");
     wait(&servers, cx, "first PDF", |s| {
-        s.artifacts.revisions.len() == 1 && s.can_send()
+        s.dock.active == Some(Panel::File(1, 1)) && s.can_send()
     });
-    click(cx, "chat-workspace");
-    click(cx, "view-1-1");
     wait_control(cx, "pdf-reader");
     let reader = |rev, cx: &mut VisualTestContext| {
         let start = Instant::now();
@@ -655,13 +653,13 @@ fn read_and_revise_a_pdf_after_restart(cx: &mut TestAppContext) {
     cx.simulate_input("On page two, move the proposed Saturday opening time to 9 am.");
     click(cx, "send");
     wait(&servers, cx, "revised PDF", |s| {
-        s.artifacts.revisions.len() == 2 && s.can_send()
+        s.dock.active == Some(Panel::File(1, 2)) && s.can_send()
     });
-    click(cx, "tab-artifacts");
-    click(cx, "view-1-2");
     let edited = reader(2, cx);
     assert_ne!(pdf.entity_id(), edited.entity_id());
-    click(cx, "tab-file-1-1");
+    assert!(cx.debug_bounds("tab-file-1-1").is_none());
+    click(cx, "reference-artifact");
+    click(cx, "view-1-1");
     cx.update(|_, app| assert_eq!(servers.read(app).dock.active, Some(Panel::File(1, 1))));
 }
 

@@ -364,17 +364,21 @@ impl Servers {
                 artifacts,
             } => {
                 let runs_changed = self.runs != runs || self.approvals != approvals;
-                if runs_changed || self.artifacts.revisions != artifacts {
+                let artifacts_changed = self.artifacts.revisions != artifacts;
+                if runs_changed || artifacts_changed {
                     self.conversation.follow_if_near_bottom();
                     self.dock.follow_child_if_near_bottom();
                     self.conversation.transcript.sync(
                         &self.runs,
                         &runs,
-                        self.approvals != approvals || self.artifacts.revisions != artifacts,
+                        self.approvals != approvals || artifacts_changed,
                     );
                 }
-                let watching = self.conversation.is_loaded();
-                let published = watching && artifacts.len() > self.artifacts.revisions.len();
+                let published = if artifacts_changed && self.conversation.is_loaded() {
+                    self.artifacts.new_publications(&artifacts)
+                } else {
+                    Default::default()
+                };
                 self.chats = chats;
                 self.chats
                     .sort_by_key(|c| std::cmp::Reverse(c.latest_run_id));
@@ -396,11 +400,14 @@ impl Servers {
                     self.watch(cx);
                 }
                 self.sync_conversation(cx);
+                for (&id, &revision) in &published {
+                    self.open_publication(id, revision, cx);
+                }
                 self.sync_artifact_review(cx);
                 if runs_changed {
                     self.sync_children(cx);
                 }
-                self.react(published, cx);
+                self.react(!published.is_empty(), cx);
             }
             Update::DashboardDrafts { chat, drafts } => {
                 self.apply_dashboard_drafts(chat, drafts, cx)

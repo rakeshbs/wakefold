@@ -103,7 +103,13 @@ impl Dock {
             *current = mode;
         }
     }
-    fn select(&mut self, panel: Panel, title: String, icon: Icon) -> bool {
+    fn select(
+        &mut self,
+        panel: Panel,
+        title: String,
+        icon: Icon,
+        replacing: Option<Panel>,
+    ) -> bool {
         self.finish_closing();
         let existing = self.tabs.iter().position(|t| t.panel == panel);
         let index = existing.unwrap_or_else(|| {
@@ -111,15 +117,25 @@ impl Dock {
                 Panel::Child(id) => self.closed_children.remove(&id),
                 _ => None,
             };
-            self.tabs.push(saved.unwrap_or_else(|| Tab {
+            let tab = saved.unwrap_or_else(|| Tab {
                 panel,
                 title,
                 icon,
                 scroll: ScrollHandle::new(),
                 preview: None,
                 events: VecDeque::new(),
-            }));
-            self.tabs.len() - 1
+            });
+            if let Some(index) = self
+                .tabs
+                .iter()
+                .position(|tab| Some(tab.panel) == replacing)
+            {
+                self.tabs[index] = tab;
+                index
+            } else {
+                self.tabs.push(tab);
+                self.tabs.len() - 1
+            }
         });
         self.active = Some(panel);
         self.tab_scroll.scroll_to_item(index);
@@ -214,6 +230,33 @@ impl Servers {
     }
 
     pub(super) fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        self.open_panel_replacing(panel, None, cx);
+    }
+
+    pub(super) fn open_publication(&mut self, id: i64, revision: u64, cx: &mut Context<Self>) {
+        // Keep any older revisions explicitly opened for comparison.
+        let previous = self
+            .dock
+            .tabs
+            .iter()
+            .filter_map(|tab| match tab.panel {
+                Panel::File(artifact, older) if artifact == id && older < revision => Some(older),
+                _ => None,
+            })
+            .max();
+        self.open_panel_replacing(
+            Panel::File(id, revision),
+            previous.map(|rev| Panel::File(id, rev)),
+            cx,
+        );
+    }
+
+    fn open_panel_replacing(
+        &mut self,
+        panel: Panel,
+        replacing: Option<Panel>,
+        cx: &mut Context<Self>,
+    ) {
         let (title, icon) = match panel {
             Panel::Artifacts => ("Artifacts".into(), Icon::Library),
             Panel::Dashboard(slot) => (
@@ -244,7 +287,7 @@ impl Servers {
             }
         };
         self.conversation.follow_if_near_bottom();
-        let new = self.dock.select(panel, title, icon);
+        let new = self.dock.select(panel, title, icon, replacing);
         let child = match panel {
             Panel::Child(id) => Some(id),
             _ => None,
@@ -554,6 +597,60 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(millis));
         cx.update(|window, app| window.draw(app).clear(app));
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn live_publications_replace_the_tab_once_and_history_stays_closed(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut servers = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(dir.path().join("settings.json")),
+                cx,
+            );
+            servers.load = None;
+            servers.select_chat(Uuid::new_v4(), cx);
+            servers
+        });
+        let snapshot = |files: &[(i64, u64)]| Update::Snapshot {
+            chats: vec![],
+            runs: vec![],
+            approvals: vec![],
+            artifacts: files
+                .iter()
+                .map(
+                    |&(artifact_id, revision)| crate::connection::ArtifactRevision {
+                        artifact_id,
+                        revision,
+                        run_id: 1,
+                        title: format!("Report {artifact_id}"),
+                        filename: "report.txt".into(),
+                        media_type: "text/plain".into(),
+                        size_bytes: 0,
+                    },
+                )
+                .collect(),
+        };
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                s.apply(snapshot(&[(1, 1)]), cx);
+                assert_eq!(s.dock.active, None);
+                s.apply(snapshot(&[(1, 1), (2, 1)]), cx);
+                assert_eq!(s.dock.active, Some(Panel::File(2, 1)));
+                s.open_panel(Panel::Artifacts, cx);
+                let revisions = [(1, 1), (2, 3), (2, 2), (2, 1)];
+                s.apply(snapshot(&revisions), cx);
+                assert_eq!(s.dock.active, Some(Panel::File(2, 3)));
+                let tabs: Vec<_> = s.dock.tabs.iter().map(|t| t.panel).collect();
+                assert_eq!(tabs, [Panel::File(2, 3), Panel::Artifacts]);
+                s.close_panel(Panel::File(2, 3), cx);
+                s.apply(snapshot(&revisions), cx);
+                assert_eq!(s.dock.active, Some(Panel::Artifacts));
+                s.select_chat(Uuid::new_v4(), cx);
+                s.apply(snapshot(&revisions), cx);
+                assert!(!s.dock.has_tabs());
+            })
+        });
     }
 
     #[gpui::test]

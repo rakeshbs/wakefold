@@ -687,6 +687,7 @@ impl Daemon {
                             let dashboard_changed = sequence > saved_sequence
                                 && event.event.kind == "tool_call_completed"
                                 && matches!(event.event.data["value"]["kind"].as_str(), Some("dashboard_draft" | "artifact_preview"));
+                            let published = sequence > saved_sequence && event.event.kind == "artifact_published";
                             let ui_changed = sequence > saved_sequence && match event.event.kind.as_str() {
                                 "tool_call_completed" => event.event.data["value"]["kind"] == "ui_comparison",
                                 "wait_started" => event.event.data["on"] == "Message",
@@ -696,7 +697,7 @@ impl Daemon {
                             updates.send(Update::Event(event)).await?;
                             *after = sequence;
                             *complete |= terminal;
-                            if child_launched || ui_changed {
+                            if child_launched || ui_changed || published {
                                 // The live journal signals when a projected run record changes.
                                 updates.send(self.snapshot(chat).await?).await?;
                             }
