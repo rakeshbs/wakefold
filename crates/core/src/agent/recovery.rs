@@ -6,13 +6,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
-    Action, RunError, RunOptions, RunUsage, await_cancellable, next_action, validate_calls,
+    Action, RunError, RunOptions, RunUsage, await_cancellable, next_action, record_call_ids,
 };
 use crate::context::Compaction;
 use crate::skill::{LOADER, RunSkills};
 use crate::{
     AgentId, ArtifactPublication, CancellationToken, JsonValue, Message, ModelTurn, PendingWait,
-    RunEvent, RunId, RunJournal, ToolCall, ToolCallId, ToolRecovery, ToolResult, WaitOn,
+    RunEvent, RunId, RunJournal, ToolCall, ToolCallId, ToolError, ToolRecovery, ToolResult, WaitOn,
 };
 
 /// A durable model-call boundary containing the compacted transcript and run bookkeeping.
@@ -34,13 +34,16 @@ pub(super) struct RunState {
     used_call_ids: HashSet<ToolCallId>,
     pub model_turns: usize,
     pub usage: RunUsage,
+    #[serde(default)]
+    pub rejected_tool_turns: usize,
+    #[serde(default)]
+    rejected_tool_in_turn: bool,
 }
 
 impl RunState {
     fn record_model_turn(
         &mut self,
         turn: ModelTurn,
-        skills: &RunSkills<'_>,
         options: &RunOptions,
         historical: bool,
     ) -> Result<(), RunError> {
@@ -55,12 +58,16 @@ impl RunState {
         }
         self.usage.record(turn.usage)?;
         self.model_turns += 1;
+        if !self.rejected_tool_in_turn {
+            self.rejected_tool_turns = 0;
+        }
+        self.rejected_tool_in_turn = false;
         if !historical
             && self.model_turns < options.max_model_turns
             && !response.tool_calls().is_empty()
         {
             self.usage.check_budget(options.token_budget)?;
-            validate_calls(response.tool_calls(), &mut self.used_call_ids, skills)?;
+            record_call_ids(response.tool_calls(), &mut self.used_call_ids)?;
         }
         self.messages.push(Message::Assistant(response));
         self.assistant_replay_data.push(turn.replay_data);
@@ -94,6 +101,8 @@ pub(super) struct RunDriver<'a, 'db, 'skills> {
     options: &'a RunOptions,
     pub state: RunState,
     pub skills: RunSkills<'skills>,
+    /// A skill loaded by a call in a batch becomes available to the next model turn.
+    pub loaded_at_request: usize,
     pub phase: RunPhase,
     pub time_zone: chrono_tz::Tz,
 }
@@ -124,6 +133,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
             options,
             state: RunState::default(),
             skills,
+            loaded_at_request: 0,
             phase: RunPhase::Ready,
             time_zone,
         };
@@ -176,6 +186,14 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
             recovery,
             tool_call_key: new_event_id(),
         }])
+    }
+
+    pub fn tool_rejection(&self, call: &ToolCall, error: ToolError) -> RunEvent {
+        RunEvent::ToolCallRejected {
+            call_id: call.id.clone(),
+            name: self.skills.target_name(call).to_owned(),
+            message: error.to_string(),
+        }
     }
 
     pub fn approval_request(&self, call: &ToolCall) -> Result<RunEvent, RunError> {
@@ -332,6 +350,8 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                 self.state.model_turns = 0;
                 self.state.usage = RunUsage::default();
                 self.state.used_call_ids.clear();
+                self.state.rejected_tool_turns = 0;
+                self.state.rejected_tool_in_turn = false;
                 self.state.messages.push(Message::User(prompt));
                 RunPhase::Ready
             }
@@ -368,8 +388,24 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                 RunPhase::ModelRequested
             }
             (RunPhase::ModelRequested, RunEvent::ModelCallCompleted(turn)) => {
+                self.loaded_at_request = self.skills.loaded().len();
                 self.state
-                    .record_model_turn(turn, &self.skills, self.options, historical)?;
+                    .record_model_turn(turn, self.options, historical)?;
+                RunPhase::Ready
+            }
+            (
+                RunPhase::Ready | RunPhase::ToolPrepared { .. },
+                RunEvent::ToolCallRejected {
+                    call_id, message, ..
+                },
+            ) if matches!(action(), Some(Action::RunTool(call)) if call.id == call_id) => {
+                self.state.messages.push(Message::Tool(ToolResult::new(call_id, json!({
+                    "error": { "code": "invalid_tool_call", "message": message, "executed": false }
+                }))));
+                if !self.state.rejected_tool_in_turn {
+                    self.state.rejected_tool_turns += 1;
+                    self.state.rejected_tool_in_turn = true;
+                }
                 RunPhase::Ready
             }
             (

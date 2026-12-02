@@ -330,6 +330,10 @@ pub enum RunError {
         source: ToolError,
     },
 
+    /// The model kept returning invalid calls after being asked to correct them.
+    #[error("the agent could not correct its tool calls after two attempts")]
+    ToolValidationLimitReached,
+
     /// The run used all its model turns without a final answer.
     #[error("agent reached its model turn limit of {limit}")]
     TurnLimitReached {
@@ -573,6 +577,10 @@ async fn drive(
         })?;
         match action {
             Action::CallModel => {
+                // The original rejection and two unsuccessful correction turns.
+                if run.state.rejected_tool_turns >= 3 {
+                    return Err(RunError::ToolValidationLimitReached);
+                }
                 run.state.usage.check_budget(options.token_budget)?;
                 if matches!(run.phase, RunPhase::Ready)
                     && let Some(limit) = options.context_byte_budget
@@ -622,6 +630,13 @@ async fn drive(
             }
             Action::RunTool(call) => {
                 run.state.usage.check_budget(options.token_budget)?;
+                if matches!(run.phase, RunPhase::Ready)
+                    && let Err(error) = run.skills.validate_call(call, run.loaded_at_request)
+                {
+                    let rejection = run.tool_rejection(call, error);
+                    run.commit([rejection])?;
+                    continue;
+                }
                 if call.name != LOADER {
                     let name = run.skills.target_name(call);
                     let grant =
@@ -663,12 +678,22 @@ async fn drive(
                     run.tool_call_key().map(str::to_owned),
                 );
                 let execution =
-                    await_cancellable(run.skills.call(call, context, &options), cancellation)
+                    match await_cancellable(run.skills.call(call, context, &options), cancellation)
                         .await?
-                        .map_err(|source| RunError::Tool {
-                            name: run.skills.target_name(call).to_owned(),
-                            source,
-                        })?;
+                    {
+                        Ok(execution) => execution,
+                        Err(error) if error.rejected_before_execution() => {
+                            let rejection = run.tool_rejection(call, error);
+                            run.commit([rejection])?;
+                            continue;
+                        }
+                        Err(source) => {
+                            return Err(RunError::Tool {
+                                name: run.skills.target_name(call).to_owned(),
+                                source,
+                            });
+                        }
+                    };
                 match execution {
                     ToolExecution::SpawnAgent(task) => {
                         run.commit_tool_effect(|tx, id, key, _| {
@@ -817,13 +842,11 @@ fn next_action(messages: &[Message], remaining_turns: usize) -> Option<Action<'_
     }
 }
 
-fn validate_calls(
+fn record_call_ids(
     calls: &[ToolCall],
     used_call_ids: &mut HashSet<ToolCallId>,
-    skills: &RunSkills<'_>,
 ) -> Result<(), RunError> {
     for call in calls {
-        skills.validate_call(call)?;
         if !used_call_ids.insert(call.id.clone()) {
             return Err(RunError::DuplicateToolCallId {
                 id: call.id.clone(),

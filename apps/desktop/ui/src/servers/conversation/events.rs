@@ -63,6 +63,13 @@ pub(super) fn rows(events: &VecDeque<Event>) -> impl Iterator<Item = (&Event, En
                     format!("{name} returned")
                 }
             }
+            "tool_call_rejected" => {
+                let mut title = with_value("Rejected tool call", data["name"].as_str());
+                if let Some(message) = data["message"].as_str() {
+                    append(&mut title, " · ", message);
+                }
+                title
+            }
             "skill_loaded" => with_value("Loaded skill", data.as_str()),
             "artifact_published" => {
                 let mut title = with_value(

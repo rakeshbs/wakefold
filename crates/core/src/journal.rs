@@ -54,6 +54,15 @@ pub enum RunEvent {
     },
     /// The tool returned a result for its call ID.
     ToolCallCompleted(ToolResult),
+    /// The call was rejected before its handler could run.
+    ToolCallRejected {
+        /// ID from the model's original call.
+        call_id: ToolCallId,
+        /// Name of the requested tool or dispatcher.
+        name: String,
+        /// Validation feedback for the model and run inspector.
+        message: String,
+    },
     /// One immutable revision became available to the chat.
     ArtifactPublished(ArtifactRevision),
     /// A tool sent a durable message and receives its message ID as its result.

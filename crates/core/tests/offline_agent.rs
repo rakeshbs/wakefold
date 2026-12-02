@@ -235,29 +235,6 @@ fn rejects_a_repeated_call_id_without_running_the_tool_again() {
 }
 
 #[test]
-fn rejects_a_tool_from_an_unloaded_skill() {
-    let prompt = "Echo the value";
-    let provider = ScriptedProvider::new([ScriptedTurn::new(
-        vec![Message::User(prompt.to_owned())],
-        ModelResponse::from(common::call_tool("call-1", "util.echo", json!({}))),
-    )]);
-    let tool = Echo::default();
-
-    let result = block_on(run(
-        prompt,
-        &provider,
-        &[Skill::new("util", "Utility tools", &[&tool])],
-        2,
-    ));
-
-    assert!(
-        matches!(&result, Err(RunError::ToolUnavailable { name }) if name == "util.echo"),
-        "{result:?}"
-    );
-    assert_eq!(tool.calls.load(Ordering::Relaxed), 0);
-}
-
-#[test]
 fn stops_before_a_tool_or_follow_up_when_usage_reaches_the_budget() {
     let prompt = "Echo the value";
     let turn = ScriptedTurn::new(
@@ -481,97 +458,184 @@ fn loading_twice_returns_the_same_definitions() -> Result<(), RunError> {
     Ok(())
 }
 
+fn rejection(id: &str, message: &str) -> Message {
+    Message::Tool(ToolResult::new(
+        id,
+        json!({
+            "error": { "code": "invalid_tool_call", "message": message, "executed": false }
+        }),
+    ))
+}
+
 #[test]
-fn a_load_and_premature_tool_call_in_one_turn_are_rejected_before_dispatch() {
+fn a_tool_requested_in_the_same_turn_as_its_skill_load_is_rejected() {
     let echo = Echo::default();
-    let provider = ScriptedProvider::new([ScriptedTurn::new(
-        vec![Message::User("test".into())],
-        ModelResponse::ToolCalls {
-            text: None,
-            calls: vec![
-                ToolCall::new("load", "load_skill", json!({"name": "util"})),
-                common::call_tool("early", "util.echo", json!({})),
-            ],
-        },
-    )]);
-    let result = block_on(run(
-        "test",
-        &provider,
-        &[Skill::new("util", "Echo", &[&echo])],
-        2,
-    ));
-    assert!(matches!(result, Err(RunError::ToolUnavailable { name }) if name == "util.echo"));
+    let mut messages = vec![Message::User("test".into())];
+    let batch = ModelResponse::ToolCalls {
+        text: None,
+        calls: vec![
+            ToolCall::new("load", "load_skill", json!({"name": "util"})),
+            common::call_tool("early", "util.echo", json!({})),
+        ],
+    };
+    let first = ScriptedTurn::new(messages.clone(), batch.clone());
+    messages.push(Message::Assistant(batch));
+    messages.push(Message::Tool(ToolResult::new(
+        "load",
+        common::definitions("util", &[echo.spec()]),
+    )));
+    messages.push(rejection("early", "Tool util.echo was unavailable for this turn. Load the skill first, then use a tool name from its returned definitions."));
+    let provider = ScriptedProvider::new([
+        first,
+        ScriptedTurn::new(messages, ModelResponse::Final("The skill is ready.".into())),
+    ]);
+    assert_eq!(
+        block_on(run(
+            "test",
+            &provider,
+            &[Skill::new("util", "Echo", &[&echo])],
+            2
+        ))
+        .unwrap(),
+        "The skill is ready."
+    );
     assert_eq!(echo.calls.load(Ordering::Relaxed), 0);
 }
 
 #[test]
-fn loader_rejects_unknown_skills_and_invalid_arguments() {
-    for args in [
-        json!({"name": "other"}),
-        json!({"name": 1}),
-        json!(["skills"]),
-        json!({}),
-        json!({"name": "skills", "extra": 0}),
+fn loader_returns_feedback_for_unknown_skills_and_invalid_arguments() {
+    for (args, error) in [
+        (
+            json!({"name": "other"}),
+            "skill other is unavailable to this agent",
+        ),
+        (
+            json!({"name": 1}),
+            "expected an object with a single string field `name`",
+        ),
+        (
+            json!({"name": "skills", "extra": 0}),
+            "expected an object with a single string field `name`",
+        ),
     ] {
-        let provider = ScriptedProvider::new([ScriptedTurn::new(
-            vec![Message::User("test".into())],
-            ModelResponse::from(ToolCall::new("load", "load_skill", args)),
-        )]);
-        let result = block_on(run("test", &provider, &[], 2));
-        assert!(matches!(result, Err(RunError::Tool { name, .. }) if name == "load_skill"));
+        let mut messages = vec![Message::User("test".into())];
+        let load = ModelResponse::from(ToolCall::new("load", "load_skill", args));
+        let first = ScriptedTurn::new(messages.clone(), load.clone());
+        messages.extend([Message::Assistant(load), rejection("load", error)]);
+        let provider = ScriptedProvider::new([
+            first,
+            ScriptedTurn::new(
+                messages,
+                ModelResponse::Final("I couldn't load the skill.".into()),
+            ),
+        ]);
+        assert_eq!(
+            block_on(run("test", &provider, &[], 2)).unwrap(),
+            "I couldn't load the skill."
+        );
     }
 }
 
 #[test]
-fn rejects_malformed_and_unregistered_tool_calls_before_execution() {
-    for (name, arguments) in [
-        ("call_tool", json!({})),
-        ("call_tool", json!({"tool_name": "util.echo"})),
-        ("call_tool", json!({"tool_name": 1, "arguments": {}})),
-        (
-            "call_tool",
-            json!({"tool_name": "util.echo", "arguments": {}, "extra": true}),
-        ),
-        (
-            "call_tool",
-            json!({"tool_name": "other.echo", "arguments": {}}),
-        ),
-        (
-            "call_tool",
-            json!({"tool_name": "load_skill", "arguments": {"name": "util"}}),
-        ),
-        (
-            "call_tool",
-            json!({"tool_name": "call_tool", "arguments": {}}),
-        ),
-        ("util.echo", json!({})),
-        ("skills.load", json!({"name": "util"})),
-    ] {
-        let user = Message::User("test".into());
-        let (load, messages) = common::load_skill(&user, "util", &[Echo::default().spec()]);
-        let provider = ScriptedProvider::new([
-            load,
-            ScriptedTurn::new(
-                messages,
-                ModelResponse::from(ToolCall::new("bad", name, arguments)),
+fn repairs_a_malformed_call_after_reopening_the_journal() -> Result<(), Box<dyn std::error::Error>>
+{
+    use wakefold::{RunEvent, WorkspaceStore};
+
+    let directory = tempfile::tempdir()?;
+    let tool = Echo::default();
+    let tools: [&dyn Tool; 1] = [&tool];
+    let skill = Skill::new("util", "Echo", &tools);
+    let (load, mut messages) =
+        common::load_skill(&Message::User("test".into()), "util", &[tool.spec()]);
+    let batch = ModelResponse::ToolCalls {
+        text: None,
+        calls: vec![
+            ToolCall::new(
+                "bad",
+                "call_tool",
+                json!({"tool_name": "util.echo", "arguments": {}, "value": 42}),
             ),
-        ]);
-        let tool = Echo::default();
-        let result = block_on(run(
+            common::call_tool("good", "util.echo", json!({"value": 7})),
+        ],
+    };
+    let first = ScriptedTurn::new(messages.clone(), batch.clone());
+    {
+        let mut store = WorkspaceStore::open(directory.path())?;
+        let provider = ScriptedProvider::new([load, first]);
+        let result = block_on(store.open_journal(CHAT, "recovery")?.run_or_resume(
             "test",
             &provider,
-            &[Skill::new("util", "Echo", &[&tool])],
-            3,
+            std::slice::from_ref(&skill),
+            RunOptions::new(4),
         ));
-        assert!(
-            matches!(
-                result,
-                Err(RunError::Tool { .. } | RunError::ToolUnavailable { .. })
-            ),
-            "{result:?}"
-        );
-        assert_eq!(tool.calls.load(Ordering::Relaxed), 0);
+        assert!(matches!(result, Err(RunError::Provider(_))), "{result:?}");
     }
+    assert_eq!(tool.calls.load(Ordering::Relaxed), 1);
+
+    messages.push(Message::Assistant(batch));
+    messages.push(rejection(
+        "bad",
+        "Provide only tool_name and arguments. Move tool inputs inside arguments.",
+    ));
+    messages.push(Message::Tool(ToolResult::new("good", json!({"value": 7}))));
+    let corrected = ModelResponse::from(common::call_tool(
+        "corrected",
+        "util.echo",
+        json!({"value": 42}),
+    ));
+    let correction = ScriptedTurn::new(messages.clone(), corrected.clone());
+    messages.push(Message::Assistant(corrected));
+    messages.push(Message::Tool(ToolResult::new(
+        "corrected",
+        json!({"value": 42}),
+    )));
+    let provider = ScriptedProvider::new([
+        correction,
+        ScriptedTurn::new(messages, ModelResponse::Final("42".into())),
+    ]);
+    let mut store = WorkspaceStore::open(directory.path())?;
+    let mut journal = store.open_journal(CHAT, "recovery")?;
+    let report = block_on(journal.run_or_resume("test", &provider, &[skill], RunOptions::new(4)))?;
+    assert_eq!(report.answer, "42");
+    assert_eq!(tool.calls.load(Ordering::Relaxed), 2);
+    let entries = journal.load_after(0)?;
+    assert!(entries.iter().any(
+        |e| matches!(&e.event, RunEvent::ToolCallRejected { call_id, .. } if call_id.as_str() == "bad")
+    ));
+    assert!(!entries.iter().any(
+        |e| matches!(&e.event, RunEvent::ToolCallPrepared { call, .. } if call.id.as_str() == "bad")
+    ));
+    Ok(())
+}
+
+#[test]
+fn stops_after_two_unsuccessful_tool_corrections() {
+    let mut messages = vec![Message::User("test".into())];
+    let turns: Vec<_> = ["bad", "retry-1", "retry-2"]
+        .into_iter()
+        .map(|id| {
+            let call = ModelResponse::from(ToolCall::new(
+                id,
+                "call_tool",
+                json!({"query": "x", "count": 1}),
+            ));
+            let turn = ScriptedTurn::new(messages.clone(), call.clone());
+            messages.extend([
+                Message::Assistant(call),
+                rejection(
+                    id,
+                    "Set tool_name to the qualified tool name, such as web.search.",
+                ),
+            ]);
+            turn
+        })
+        .collect();
+    let provider = ScriptedProvider::new(turns);
+    let result = block_on(run("test", &provider, &[], 10));
+    assert!(
+        matches!(result, Err(RunError::ToolValidationLimitReached)),
+        "{result:?}"
+    );
 }
 
 #[cfg(feature = "derive")]
@@ -594,25 +658,33 @@ fn dispatcher_deserializes_inner_arguments_before_running_a_typed_tool() {
         async move { Ok(json!(input.message)) }
     });
     let user = Message::User("test".into());
-    let (load, messages) = common::load_skill(&user, "util", &[tool.spec()]);
+    let (load, mut messages) = common::load_skill(&user, "util", &[tool.spec()]);
+    let call = ModelResponse::from(common::call_tool(
+        "bad",
+        "util.echo",
+        json!({"message": 42}),
+    ));
+    let invalid = ScriptedTurn::new(messages.clone(), call.clone());
+    messages.extend([
+        Message::Assistant(call),
+        rejection(
+            "bad",
+            "invalid tool arguments: invalid type: integer `42`, expected a string",
+        ),
+    ]);
     let provider = ScriptedProvider::new([
         load,
-        ScriptedTurn::new(
-            messages,
-            ModelResponse::from(common::call_tool(
-                "bad",
-                "util.echo",
-                json!({"message": 42}),
-            )),
-        ),
+        invalid,
+        ScriptedTurn::new(messages, ModelResponse::Final("I need text.".into())),
     ]);
     let result = block_on(run(
         "test",
         &provider,
         &[Skill::new("util", "Echo", &[&tool])],
         3,
-    ));
-    assert!(matches!(result, Err(RunError::Tool { .. })));
+    ))
+    .unwrap();
+    assert_eq!(result, "I need text.");
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 

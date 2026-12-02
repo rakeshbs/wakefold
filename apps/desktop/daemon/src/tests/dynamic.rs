@@ -138,6 +138,16 @@ impl Provider for DynamicProvider {
             ("attempt nested spawn", "release") => {
                 dispatch("forged", "agents.spawn", json!({"task":"grandchild"}))
             }
+            ("attempt nested spawn", "forged" | "forged-retry") => {
+                assert_eq!(result(last)["error"]["code"], "invalid_tool_call");
+                assert_eq!(result(last)["error"]["executed"], false);
+                let retry = if last == "forged" {
+                    "forged-retry"
+                } else {
+                    "forged-final"
+                };
+                dispatch(retry, "agents.spawn", json!({"task":"grandchild"}))
+            }
             other => panic!("unexpected task and call {other:?}"),
         };
         Ok(call.into())

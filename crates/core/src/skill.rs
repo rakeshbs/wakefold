@@ -181,25 +181,25 @@ impl<'a> RunSkills<'a> {
         &self.loaded
     }
 
-    pub(crate) fn validate_call(&self, call: &ToolCall) -> Result<(), RunError> {
+    pub(crate) fn validate_call(
+        &self,
+        call: &ToolCall,
+        loaded_at_request: usize,
+    ) -> Result<(), ToolError> {
         if call.name == LOADER {
             return Ok(());
         }
-        if call.name != DISPATCHER {
-            return Err(RunError::ToolUnavailable {
-                name: call.name.clone(),
-            });
-        }
-        let (name, _) = self
-            .dispatch_arguments(call)
-            .map_err(|source| RunError::Tool {
-                name: call.name.clone(),
-                source,
-            })?;
-        if !self.handlers.contains_key(name) {
-            return Err(RunError::ToolUnavailable {
-                name: name.to_owned(),
-            });
+        let (name, _) = self.dispatch_arguments(call)?;
+        let skill_visible = name.split_once('.').is_some_and(|(skill, _)| {
+            self.loaded
+                .iter()
+                .take(loaded_at_request)
+                .any(|loaded| loaded == skill)
+        });
+        if !skill_visible || !self.handlers.contains_key(name) {
+            return Err(ToolError::new(format!(
+                "Tool {name} was unavailable for this turn. Load the skill first, then use a tool name from its returned definitions."
+            )));
         }
         Ok(())
     }
@@ -247,22 +247,29 @@ impl<'a> RunSkills<'a> {
         call: &'call ToolCall,
     ) -> Result<(&'call str, &'call JsonValue), ToolError> {
         if call.name != DISPATCHER {
-            return Err(ToolError::new(format!("unknown function {}", call.name)));
+            return Err(ToolError::new(
+                "Use load_skill or call_tool to request a tool.",
+            ));
         }
-        let fields = call
-            .arguments
-            .as_object()
-            .filter(|fields| fields.len() == 2)
-            .ok_or_else(|| ToolError::new("expected tool_name and arguments fields"))?;
+        let fields = call.arguments.as_object().ok_or_else(|| {
+            ToolError::new("call_tool expects an object with tool_name and arguments fields.")
+        })?;
         // Existing journals may contain dispatcher calls made before the field was renamed.
         let name = fields
             .get("tool_name")
             .or_else(|| fields.get("name"))
             .and_then(JsonValue::as_str)
-            .ok_or_else(|| ToolError::new("expected a string tool_name"))?;
+            .ok_or_else(|| {
+                ToolError::new("Set tool_name to the qualified tool name, such as web.search.")
+            })?;
         let arguments = fields
             .get("arguments")
-            .ok_or_else(|| ToolError::new("expected tool arguments"))?;
+            .ok_or_else(|| ToolError::new("Put the tool's inputs inside the arguments field."))?;
+        if fields.len() != 2 {
+            return Err(ToolError::new(
+                "Provide only tool_name and arguments. Move tool inputs inside arguments.",
+            ));
+        }
         Ok((name, arguments))
     }
 
@@ -274,8 +281,10 @@ impl<'a> RunSkills<'a> {
     ) -> Result<ToolExecution, ToolError> {
         let mut events = Vec::new();
         let value = if call.name == LOADER {
-            let name = load_name(&call.arguments)?;
-            let definitions = self.definitions(name, options)?;
+            let name = load_name(&call.arguments).map_err(ToolError::before_execution)?;
+            let definitions = self
+                .definitions(name, options)
+                .map_err(ToolError::before_execution)?;
             if !self.is_loaded(name) {
                 events.push(RunEvent::SkillLoaded(name.to_owned()));
             }

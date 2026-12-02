@@ -286,6 +286,7 @@ pub trait Tool: Send + Sync {
 #[error("{message}")]
 pub struct ToolError {
     message: String,
+    rejected_before_execution: bool,
     #[source]
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
@@ -295,6 +296,7 @@ impl ToolError {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            rejected_before_execution: false,
             source: None,
         }
     }
@@ -306,7 +308,17 @@ impl ToolError {
     ) -> Self {
         Self {
             message: message.into(),
+            rejected_before_execution: false,
             source: Some(Box::new(source)),
         }
+    }
+
+    pub(crate) fn before_execution(mut self) -> Self {
+        self.rejected_before_execution = true;
+        self
+    }
+
+    pub(crate) fn rejected_before_execution(&self) -> bool {
+        self.rejected_before_execution
     }
 }

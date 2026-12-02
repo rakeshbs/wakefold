@@ -145,6 +145,11 @@ impl EventTrace {
                 details.call_id = Some(result.call_id.clone());
                 "tool_call_completed"
             }
+            RunEvent::ToolCallRejected { call_id, name, .. } => {
+                details.call_id = Some(call_id.clone());
+                details.tool = Some(name.clone());
+                "tool_call_rejected"
+            }
             RunEvent::ArtifactPublished(revision) => {
                 details.artifact_id = Some(revision.artifact_id);
                 details.artifact_revision = Some(revision.revision);
