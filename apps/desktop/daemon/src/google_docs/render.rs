@@ -4,33 +4,17 @@ use reqwest::Url;
 use serde_json::Value;
 use std::fmt::Write as _;
 
-const STYLE: &str = r#"
-html { color-scheme: light dark; }
-body { margin: 0; font: 16px/1.55 system-ui, sans-serif; color: CanvasText; background: Canvas; }
-main { max-width: 48rem; margin: 0 auto; padding: 2rem clamp(1rem, 5vw, 3rem) 4rem; overflow-wrap: anywhere; }
-h1,h2,h3,h4,h5,h6 { line-height: 1.24; margin: 1.2em 0 .45em; }
-.document-title { font-size: 1.8rem; margin: 0 0 1.5rem; }
-.tab-title { color: GrayText; font-size: .9rem; }
-p { white-space: pre-wrap; margin: .5em 0; }
-ol,ul { padding-inline-start: 1.7rem; }
-li p { margin: .15em 0; }
-table { border-collapse: collapse; max-width: 100%; width: 100%; margin: 1em 0; }
-td { border: 1px solid GrayText; vertical-align: top; padding: .35em .65em; }
-img { max-width: 100%; height: auto; vertical-align: middle; }
-a { color: LinkText; }
-"#;
+mod style;
 
 pub(super) fn document(title: &str, source: &Value) -> String {
     let mut html = String::from("<!doctype html><meta charset=\"utf-8\"><title>");
     escape(&mut html, title);
     html.push_str("</title><style>");
-    html.push_str(STYLE);
-    html.push_str("</style><main><h1 class=\"document-title\">");
-    escape(&mut html, title);
-    html.push_str("</h1>");
+    html.push_str(include_str!("render/preview.css"));
+    html.push_str("</style><main>");
     let tabs = array(&source["tabs"]);
     if tabs.is_empty() {
-        blocks(&mut html, source, &source["body"]["content"]);
+        render_sheet(&mut html, source, None);
     } else {
         for tab in tabs {
             render_tab(
@@ -40,25 +24,61 @@ pub(super) fn document(title: &str, source: &Value) -> String {
             );
         }
     }
-    html.push_str("</main>");
+    html.push_str("</main><script>");
+    html.push_str(include_str!("render/preview.js"));
+    html.push_str("</script>");
     html
 }
 
 fn render_tab(html: &mut String, tab: &Value, show_title: bool) {
-    html.push_str("<section>");
-    if let Some(title) = tab["tabProperties"]["title"]
+    let title = tab["tabProperties"]["title"]
         .as_str()
-        .filter(|_| show_title)
-    {
+        .filter(|_| show_title);
+    render_sheet(html, &tab["documentTab"], title);
+    for child in array(&tab["childTabs"]) {
+        render_tab(html, child, true);
+    }
+}
+
+fn render_sheet(html: &mut String, document: &Value, tab_title: Option<&str>) {
+    let page = &document["documentStyle"];
+    let paged = page["documentFormat"]["documentMode"] != "PAGELESS";
+    let mut css = String::new();
+    if paged {
+        let width = style::points(&page["pageSize"]["width"])
+            .filter(|v| *v > 0.)
+            .unwrap_or(612.);
+        let height = style::points(&page["pageSize"]["height"])
+            .filter(|v| *v > 0.)
+            .unwrap_or(792.);
+        let margin = |side| style::points(&page[side]).unwrap_or(72.);
+        let _ = write!(
+            css,
+            "--page-width:{width}pt;--page-height:{height}pt;--page-insets:{}pt {}pt {}pt {}pt;",
+            margin("marginTop").clamp(0., height / 2.),
+            margin("marginRight").clamp(0., width / 2.),
+            margin("marginBottom").clamp(0., height / 2.),
+            margin("marginLeft").clamp(0., width / 2.)
+        );
+    }
+    if let Some(color) = style::color(&page["background"]) {
+        let _ = write!(css, "--page-color:{color};");
+    }
+    html.push_str(if paged {
+        "<section class=\"docs paged\""
+    } else {
+        "<section class=\"docs pageless\""
+    });
+    style::attr(html, &css);
+    html.push('>');
+    if let Some(title) = tab_title {
         html.push_str("<h2 class=\"tab-title\">");
         escape(html, title);
         html.push_str("</h2>");
     }
-    let document = &tab["documentTab"];
+    html.push_str("<div class=\"sheet\"><div class=\"sheet-content\">");
     blocks(html, document, &document["body"]["content"]);
-    for child in array(&tab["childTabs"]) {
-        render_tab(html, child, true);
-    }
+    html.push_str("</div></div>");
     html.push_str("</section>");
 }
 
@@ -88,19 +108,39 @@ fn blocks(html: &mut String, document: &Value, content: &Value) {
             if list.is_some() {
                 let _ = write!(html, "<li style=\"margin-inline-start:{}rem\">", level * 2);
             }
-            render_paragraph(html, document, paragraph);
+            render_paragraph(html, document, paragraph, list.is_some());
             if list.is_some() {
                 html.push_str("</li>");
             }
         } else if let Some(table) = block.get("table") {
-            html.push_str("<table><tbody>");
+            html.push_str("<table>");
+            if let Some(columns) = table["columnProperties"]
+                .as_array()
+                .filter(|c| !c.is_empty())
+            {
+                html.push_str("<colgroup>");
+                for column in columns {
+                    html.push_str("<col");
+                    if let Some(width) = style::points(&column["width"]).filter(|value| *value > 0.)
+                    {
+                        let _ = write!(html, " style=\"width:{width}pt\"");
+                    }
+                    html.push('>');
+                }
+                html.push_str("</colgroup>");
+            }
+            html.push_str("<tbody>");
             for row in array(&table["tableRows"]) {
                 html.push_str("<tr>");
                 for cell in array(&row["tableCells"]) {
                     let size = &cell["tableCellStyle"];
                     let rows = size["rowSpan"].as_u64().unwrap_or(1).clamp(1, 100);
                     let columns = size["columnSpan"].as_u64().unwrap_or(1).clamp(1, 100);
-                    let _ = write!(html, "<td rowspan=\"{rows}\" colspan=\"{columns}\">");
+                    let _ = write!(html, "<td rowspan=\"{rows}\" colspan=\"{columns}\"");
+                    let mut css = String::new();
+                    style::cell(&mut css, size);
+                    style::attr(html, &css);
+                    html.push('>');
                     blocks(html, document, &cell["content"]);
                     html.push_str("</td>");
                 }
@@ -116,18 +156,53 @@ fn blocks(html: &mut String, document: &Value, content: &Value) {
     }
 }
 
-fn render_paragraph(html: &mut String, document: &Value, paragraph: &Value) {
-    let tag = match paragraph["paragraphStyle"]["namedStyleType"].as_str() {
-        Some("TITLE" | "HEADING_1") => "h1",
-        Some("SUBTITLE" | "HEADING_2") => "h2",
-        Some("HEADING_3") => "h3",
-        Some("HEADING_4") => "h4",
-        Some("HEADING_5") => "h5",
-        Some("HEADING_6") => "h6",
+fn render_paragraph(html: &mut String, document: &Value, paragraph: &Value, in_list: bool) {
+    let explicit = &paragraph["paragraphStyle"];
+    let name = explicit["namedStyleType"].as_str().unwrap_or("NORMAL_TEXT");
+    let named = style::named(document, name);
+    let normal = style::named(document, "NORMAL_TEXT");
+    let paragraph_styles = [
+        explicit,
+        &named["paragraphStyle"],
+        &normal["paragraphStyle"],
+    ];
+    let text_styles = [&named["textStyle"], &normal["textStyle"]];
+    let tag = match name {
+        "TITLE" | "HEADING_1" => "h1",
+        "SUBTITLE" | "HEADING_2" => "h2",
+        "HEADING_3" => "h3",
+        "HEADING_4" => "h4",
+        "HEADING_5" => "h5",
+        "HEADING_6" => "h6",
         _ => "p",
     };
-    let _ = write!(html, "<{tag}>");
     let elements = array(&paragraph["elements"]);
+    let _ = write!(html, "<{tag}");
+    match name {
+        "TITLE" => html.push_str(" class=\"title\""),
+        "SUBTITLE" => html.push_str(" class=\"subtitle\""),
+        _ => {}
+    }
+    if explicit["direction"] == "RIGHT_TO_LEFT" {
+        html.push_str(" dir=\"rtl\"");
+    }
+    if style::field(&paragraph_styles, "keepWithNext") == true {
+        html.push_str(" data-keep-with-next");
+    }
+    if style::field(&paragraph_styles, "pageBreakBefore") == true {
+        html.push_str(" data-page-start");
+    }
+    if elements
+        .iter()
+        .any(|element| element.get("pageBreak").is_some())
+    {
+        html.push_str(" data-page-end");
+    }
+    let mut css = String::new();
+    style::paragraph(&mut css, &paragraph_styles, in_list);
+    style::typography(&mut css, &text_styles);
+    style::attr(html, &css);
+    html.push('>');
     for (index, element) in elements.iter().enumerate() {
         if let Some(text) = element["textRun"]["content"].as_str() {
             let text = if index + 1 == elements.len() {
@@ -138,7 +213,15 @@ fn render_paragraph(html: &mut String, document: &Value, paragraph: &Value) {
             if text.is_empty() && elements.len() == 1 {
                 html.push_str("<br>");
             } else {
-                render_text(html, text, &element["textRun"]["textStyle"]);
+                render_text(
+                    html,
+                    text,
+                    [
+                        &element["textRun"]["textStyle"],
+                        text_styles[0],
+                        text_styles[1],
+                    ],
+                );
             }
         } else if let Some(id) = element["inlineObjectElement"]["inlineObjectId"].as_str() {
             let image = &document["inlineObjects"][id]["inlineObjectProperties"]["embeddedObject"];
@@ -163,15 +246,26 @@ fn render_paragraph(html: &mut String, document: &Value, paragraph: &Value) {
                         .or_else(|| image["title"].as_str())
                         .unwrap_or(""),
                 );
-                html.push_str("\">");
+                html.push('"');
+                let mut css = String::new();
+                let width = style::points(&image["size"]["width"]).filter(|value| *value > 0.);
+                let height = style::points(&image["size"]["height"]).filter(|value| *value > 0.);
+                if let Some(width) = width {
+                    let _ = write!(css, "width:{width}pt;");
+                    if let Some(height) = height {
+                        let _ = write!(css, "aspect-ratio:{width}/{height};");
+                    }
+                }
+                style::attr(html, &css);
+                html.push('>');
             }
         }
     }
     let _ = write!(html, "</{tag}>");
 }
 
-fn render_text(html: &mut String, text: &str, style: &Value) {
-    let link = style["link"]["url"]
+fn render_text(html: &mut String, text: &str, layers: [&Value; 3]) {
+    let link = layers[0]["link"]["url"]
         .as_str()
         .and_then(|url| Url::parse(url).ok())
         .filter(|url| matches!(url.scheme(), "https" | "http" | "mailto"));
@@ -180,22 +274,17 @@ fn render_text(html: &mut String, text: &str, style: &Value) {
         escape(html, url.as_str());
         html.push_str("\">");
     }
-    let formatting = [
-        ("bold", "strong"),
-        ("italic", "em"),
-        ("underline", "u"),
-        ("strikethrough", "s"),
-    ];
-    for (property, tag) in formatting {
-        if style[property] == true {
-            let _ = write!(html, "<{tag}>");
-        }
+    let mut css = String::new();
+    style::typography(&mut css, &layers);
+    style::decoration(&mut css, &layers);
+    if !css.is_empty() {
+        html.push_str("<span");
+        style::attr(html, &css);
+        html.push('>');
     }
     escape(html, text);
-    for (property, tag) in formatting.into_iter().rev() {
-        if style[property] == true {
-            let _ = write!(html, "</{tag}>");
-        }
+    if !css.is_empty() {
+        html.push_str("</span>");
     }
     if link.is_some() {
         html.push_str("</a>");

@@ -1,0 +1,26 @@
+html { color-scheme: light; }
+body { margin: 0; color: #202124; background: #f0f1f3; font: 11pt/1.15 Arial, sans-serif; }
+main { padding: 14px; }
+.docs { margin-bottom: 14px; }
+.tab-title { max-width: var(--page-width, 48rem); margin: 0 auto .55rem; color: #5f6368; font: 13px system-ui, sans-serif; }
+.sheet { background: var(--page-color, white); overflow-wrap: anywhere; box-sizing: border-box; margin-inline: auto; }
+.paged .sheet {
+  width: var(--page-width);
+  min-height: var(--page-height);
+  padding: var(--page-insets);
+  outline: 1px solid #d9dce0;
+  zoom: var(--preview-zoom, 1);
+}
+.sheet + .sheet { margin-top: 12px; }
+.pageless .sheet { max-width: 48rem; padding: 1.5rem; }
+.sheet-content { display: flow-root; }
+.sheet-content :is(p,h1,h2,h3,h4,h5,h6) { margin: 0; white-space: pre-wrap; font-weight: normal; }
+.sheet-content h1 { font-size: 20pt; }
+.sheet-content h2 { font-size: 16pt; }
+.sheet-content .title { font-size: 26pt; }
+.sheet-content .subtitle { font-size: 15pt; }
+.sheet-content :is(ol,ul) { margin-block: 0; padding-inline-start: 1.8rem; }
+.sheet-content table { border-spacing: 0; border-collapse: collapse; max-width: 100%; }
+.sheet-content td { border: 1px solid black; vertical-align: top; padding: 5pt; }
+.sheet-content img { max-width: 100%; height: auto; vertical-align: middle; }
+.sheet-content a { color: #1155cc; }

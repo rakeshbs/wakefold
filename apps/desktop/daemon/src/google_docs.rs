@@ -177,7 +177,7 @@ mod tests {
         assert!(
             preview
                 .html
-                .contains("<h2><strong>First &amp; second</strong></h2>")
+                .contains("<h2><span style=\"font-weight:700;\">First &amp; second</span></h2>")
         );
         assert!(preview.html.contains("<table>"));
         assert!(
@@ -187,5 +187,58 @@ mod tests {
         );
         assert!(preview.html.contains("<p>Follow-up</p>"));
         assert!(!preview.html.contains("javascript:"));
+    }
+
+    #[test]
+    fn preserves_named_and_direct_styles_and_the_document_page() {
+        let result = json!({"documentId":"article","title":"File name", "tabs":[{"documentTab":{
+            "documentStyle":{
+                "pageSize":{"width":{"magnitude":612,"unit":"PT"},"height":{"magnitude":792,"unit":"PT"}},
+                "marginLeft":{"magnitude":66,"unit":"PT"},
+            },
+            "namedStyles":{"styles":[
+                {"namedStyleType":"NORMAL_TEXT","textStyle":{
+                    "weightedFontFamily":{"fontFamily":"Arial"},
+                    "fontSize":{"magnitude":11,"unit":"PT"},
+                }},
+                {"namedStyleType":"TITLE","textStyle":{"weightedFontFamily":{"fontFamily":"Georgia"}},
+                  "paragraphStyle":{"spaceAbove":{"magnitude":16,"unit":"PT"}}
+                }
+            ]},
+            "body":{"content":[
+                {"paragraph":{
+                    "paragraphStyle":{"namedStyleType":"TITLE","alignment":"CENTER","lineSpacing":125,
+                        "spaceBelow":{"magnitude":5,"unit":"PT"},"keepWithNext":true},
+                    "elements":[{"textRun":{"content":"Article headline\n","textStyle":{
+                        "fontSize":{"magnitude":24,"unit":"PT"},"bold":true,
+                        "foregroundColor":{"color":{"rgbColor":{"blue":0.35,"green":0.29,"red":0.04}}},
+                    }}}]
+                }},
+                {"paragraph":{
+                    "paragraphStyle":{"pageBreakBefore":true,"indentStart":{"magnitude":12,"unit":"PT"},
+                        "indentFirstLine":{"magnitude":24,"unit":"PT"},
+                        "shading":{"backgroundColor":{"color":{"rgbColor":{"red":1,"green":1}}}},
+                        "borderLeft":{"width":{"magnitude":2,"unit":"PT"},"dashStyle":"DASH",
+                            "padding":{"magnitude":8,"unit":"PT"},"color":{"color":{"rgbColor":{}}}}},
+                    "elements":[{"textRun":{"content":"Body\n"}}]
+                }}
+            ]}
+        }}]});
+        let preview = document_preview("article", &result).unwrap().html;
+        for fragment in [
+            "--page-width:612pt;--page-height:792pt;--page-insets:72pt 72pt 72pt 66pt;",
+            "<h1 class=\"title\" data-keep-with-next",
+            "text-align:center;line-height:1.25;margin-block-start:16pt;margin-block-end:5pt;",
+            "font-family:'Georgia',Arial,sans-serif;font-weight:700;font-size:24pt;color:#0a4a59;",
+            "<p data-page-start",
+            "margin-inline-start:12pt;text-indent:12pt;background-color:#ffff00;border-left:2pt dashed #000000;padding-left:8pt;",
+        ] {
+            assert!(preview.contains(fragment), "Missing {fragment} in preview");
+        }
+        assert_eq!(
+            preview.matches("File name").count(),
+            1,
+            "The file title belongs in metadata"
+        );
     }
 }
