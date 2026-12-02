@@ -5,6 +5,8 @@ use gpui::component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 
+const DEFAULT_CHAT_MODEL: &str = "gpt-6-luna";
+
 pub(super) fn model_label(id: &str) -> String {
     let Some((version, family)) = id.strip_prefix("gpt-").and_then(|id| id.rsplit_once('-')) else {
         return id.to_owned();
@@ -20,10 +22,20 @@ pub(super) fn model_label(id: &str) -> String {
 
 impl Servers {
     pub(super) fn selected_model(&self, chat: Uuid) -> Option<&str> {
-        self.profiles
+        let saved = self
+            .profiles
             .chat_models
-            .get(&self.active.url)?
-            .get(&chat)
+            .get(&self.active.url)
+            .and_then(|choices| choices.get(&chat))
+            .map(String::as_str);
+        // An unconfirmed send from an older client may have omitted the model.
+        if saved.is_some() || self.pending_request(&self.active.url, chat).is_some() {
+            return saved;
+        }
+        self.chat_models
+            .iter()
+            .find(|id| id.as_str() == DEFAULT_CHAT_MODEL)
+            .or_else(|| self.chat_models.first())
             .map(String::as_str)
     }
 
@@ -55,19 +67,13 @@ impl Servers {
     }
 
     pub(super) fn model_picker(&self, chat: Uuid, cx: &Context<Self>) -> Option<gpui::AnyElement> {
-        let selected = self.selected_model(chat).map(str::to_owned);
-        if self.chat_models.is_empty() && selected.is_none() {
-            return None;
-        }
-        let caption = selected
-            .as_deref()
-            .map_or_else(|| "Model · Chat default".into(), model_label);
+        let selected = self.selected_model(chat)?.to_owned();
         let trigger = Button::new("chat-model")
             .debug_selector(|| "chat-model".into())
             .ghost()
             .small()
             .compact()
-            .label(caption)
+            .label(model_label(&selected))
             .dropdown_caret(true)
             .tooltip("OpenAI model for the next message");
         if self.pending_request(&self.active.url, chat).is_some() {
@@ -80,15 +86,20 @@ impl Servers {
             trigger
                 .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, _, _| {
                     let mut menu = menu.min_w(px(180.)).label("OpenAI model");
-                    for choice in std::iter::once(None).chain(choices.iter().map(Some)) {
-                        let label =
-                            choice.map_or_else(|| "Chat default".into(), |id| model_label(id));
+                    // A saved selection can outlive model support on an older daemon.
+                    for choice in choices
+                        .iter()
+                        .map(Some)
+                        .chain(choices.is_empty().then_some(None))
+                    {
+                        let label = choice
+                            .map_or_else(|| "Clear unavailable model".into(), |id| model_label(id));
                         let choice = choice.cloned();
                         let view = view.clone();
                         let server = server.clone();
                         menu = menu.item(
                             PopupMenuItem::new(label)
-                                .checked(choice == selected)
+                                .checked(choice.as_ref() == Some(&selected))
                                 .on_click(move |_, window, app| {
                                     let _ = view.update(app, |s, cx| {
                                         if s.active.url == server && s.chat == Some(chat) {
@@ -139,10 +150,11 @@ mod tests {
         });
         cx.simulate_resize(gpui::size(px(1180.), px(745.)));
         cx.run_until_parked();
+        cx.update(|_, app| assert_eq!(view.read(app).selected_model(chat), Some("gpt-6-luna")));
         let picker = cx.debug_bounds("chat-model").unwrap();
         cx.simulate_click(picker.center(), Default::default());
         cx.run_until_parked();
-        cx.simulate_keystrokes("down down enter");
+        cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
         assert_eq!(
             Profiles::load(&path).unwrap().chat_models[LOCAL][&chat],
@@ -152,15 +164,86 @@ mod tests {
             view.update(app, |server, cx| {
                 let other = Uuid::new_v4();
                 server.select_chat(other, cx);
-                assert_eq!(server.selected_model(other), None);
-                server.choose_model(other, Some("gpt-6-luna"), cx);
+                assert_eq!(server.selected_model(other), Some("gpt-6-luna"));
                 server.select_chat(chat, cx);
                 assert_eq!(server.selected_model(chat), Some("gpt-6.2-sol"));
-                server.choose_model(chat, None, cx);
+                server.choose_model(chat, Some("gpt-6-luna"), cx);
             })
         });
         let saved = Profiles::load(&path).unwrap();
-        assert!(!saved.chat_models[LOCAL].contains_key(&chat));
+        assert_eq!(saved.chat_models[LOCAL][&chat], "gpt-6-luna");
         assert_eq!(saved.chat_models[LOCAL].len(), 1);
+    }
+
+    #[gpui::test]
+    fn default_model_is_sent_and_legacy_retries_keep_their_original_payload(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use axum::{Router, http::StatusCode, routing::post};
+        use serde_json::Value;
+        let runtime = Runtime::new().unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let client =
+            crate::connection::tests::http_fixture(listener.local_addr().unwrap()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let router = Router::new().route(
+            "/runs",
+            post(move |body: String| async move {
+                tx.send(serde_json::from_str::<Value>(&body).unwrap())
+                    .unwrap();
+                StatusCode::SERVICE_UNAVAILABLE
+            }),
+        );
+        runtime.spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let chat = Uuid::new_v4();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut server =
+                Servers::with_settings(runtime, Some(dir.path().join("servers.json")), cx);
+            server.load = None;
+            server.select_chat(chat, cx);
+            server.apply(
+                Update::Models(vec!["gpt-6.2-sol".into(), "gpt-6-luna".into()]),
+                cx,
+            );
+            server.apply(
+                Update::Snapshot {
+                    chats: vec![],
+                    runs: vec![],
+                    approvals: vec![],
+                    artifacts: vec![],
+                },
+                cx,
+            );
+            server.client = Some(client);
+            server
+        });
+        let send = |server: &mut Servers, cx: &mut Context<Servers>| {
+            let key = server.submit_prompt("Hello".into(), cx).unwrap();
+            let body = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            assert_eq!(body["run_key"], key.to_string());
+            body
+        };
+        cx.update(|_, app| {
+            view.update(app, |server, cx| {
+                assert_eq!(send(server, cx)["model"], "gpt-6-luna");
+                assert_eq!(server.selected_model(chat), Some("gpt-6-luna"));
+                let legacy_chat = Uuid::new_v4();
+                let legacy_key = Uuid::new_v4();
+                server.chat = Some(legacy_chat);
+                server.ensure_draft(cx);
+                server
+                    .profiles
+                    .pending_requests
+                    .entry(LOCAL.into())
+                    .or_default()
+                    .insert(legacy_chat, legacy_key);
+                let retry = send(server, cx);
+                assert_eq!(retry["run_key"], legacy_key.to_string());
+                assert!(retry.get("model").is_none());
+            })
+        });
     }
 }

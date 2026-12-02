@@ -349,6 +349,13 @@ impl Servers {
             None => {
                 let request = Uuid::new_v4();
                 let mut next = self.profiles.clone();
+                // Pin the effective model with the key so retries send the same payload.
+                if let Some(model) = &model {
+                    next.chat_models
+                        .entry(url.clone())
+                        .or_default()
+                        .insert(chat, model.clone());
+                }
                 next.pending_requests
                     .entry(url.clone())
                     .or_default()
