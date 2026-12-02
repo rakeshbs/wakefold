@@ -52,6 +52,10 @@ impl Provider for ReportProvider {
             Message::Tool(result) if result.call_id.as_str() == "mail" => {
                 ModelResponse::Final(FIRST_ANSWER.into())
             }
+            Message::User(text) if text == "Keep working" => std::future::pending().await,
+            Message::User(text) if text == "New direction" => {
+                ModelResponse::Final("Changed direction".into())
+            }
             Message::User(text) if text == SECOND => {
                 dispatch("correction", "mailbox.receive", json!({})).into()
             }
@@ -212,6 +216,12 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
             .send().await.unwrap();
         assert_eq!(changed_retry.status(), StatusCode::CONFLICT);
         assert_eq!(submit(&client, address, &second).await, continued);
+        let pause = |address, run, paused| client
+            .post(format!("http://{address}/chats/{chat}/runs/{run}/pause"))
+            .json(&json!({"paused": paused}))
+            .send();
+        assert_eq!(pause(address, first_id, true).await.unwrap().status(), StatusCode::CONFLICT);
+        assert_eq!(pause(address, second_id, true).await.unwrap().status(), StatusCode::NO_CONTENT);
         drop(daemon);
 
         let (_daemon, address) = launch(&config, TEST).await;
@@ -236,6 +246,10 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
                 .unwrap()
         };
         assert_eq!(send().await, send().await);
+        let paused_runs: Vec<Value> = client.get(format!("http://{address}/chats/{chat}/runs"))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(paused_runs[1]["status"], "paused");
+        assert_eq!(pause(address, second_id, false).await.unwrap().status(), StatusCode::NO_CONTENT);
         assert_eq!(
             until_event(address, second_id, "run_finished").await["event"]["data"],
             SECOND_ANSWER
@@ -283,6 +297,17 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
             std::fs::read_to_string(folder.join(agent.to_string()).join("report.txt")).unwrap(),
             "corrected version"
         );
+        let third = json!({"chat_id":chat,"run_key":"working","prompt":"Keep working","model":FOLLOW_UP_MODEL});
+        let third_id = submit(&client, address, &third).await["run_id"].as_i64().unwrap();
+        until_event(address, third_id, "model_call_requested").await;
+        assert_eq!(pause(address, third_id, true).await.unwrap().status(), StatusCode::NO_CONTENT);
+        let replacement = json!({"chat_id":chat,"run_key":"new","prompt":"New direction","model":FOLLOW_UP_MODEL,"replace_paused":third_id});
+        let final_turn = submit(&client, address, &replacement).await;
+        assert_eq!(submit(&client, address, &replacement).await, final_turn);
+        assert_eq!(pause(address, third_id, false).await.unwrap().status(), StatusCode::CONFLICT);
+        until_event(address, third_id, "run_stopped").await;
+        let final_id = final_turn["run_id"].as_i64().unwrap();
+        assert_eq!(until_event(address, final_id, "run_finished").await["event"]["data"], "Changed direction");
     })
     .await
     .expect("both turns finish across the restart");

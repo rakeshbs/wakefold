@@ -59,6 +59,8 @@ pub(super) enum Phase<'a> {
     Approval,
     Complete,
     Failed,
+    Paused,
+    Stopped,
 }
 
 impl<'a> Phase<'a> {
@@ -70,6 +72,8 @@ impl<'a> Phase<'a> {
                 .find_map(|entry| entry.tool.as_deref())
         };
         match run.status.as_str() {
+            "paused" => Self::Paused,
+            "stopped" => Self::Stopped,
             "completed" => Self::Complete,
             "failed" => Self::Failed,
             "waiting" if asking => Self::Approval,
@@ -108,6 +112,8 @@ impl<'a> Phase<'a> {
             Self::Approval => "Waiting for your approval",
             Self::Complete => "Complete",
             Self::Failed => "Failed",
+            Self::Paused => "Paused",
+            Self::Stopped => "Stopped",
         }
         .into()
     }
@@ -132,7 +138,9 @@ impl<'a> Phase<'a> {
     pub(super) fn intent(self, run: &Run) -> Intent {
         let mut intent = Intent::default();
         match self {
-            Self::Queued
+            Self::Paused
+            | Self::Stopped
+            | Self::Queued
             | Self::Waiting
             | Self::WaitingForMessage
             | Self::Choice

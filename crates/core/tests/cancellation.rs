@@ -61,6 +61,73 @@ impl Provider for StreamingProvider {
     }
 }
 
+#[tokio::test]
+async fn pausing_drops_an_in_flight_model_request_and_reuses_its_checkpoint() {
+    use wakefold::{ChatId, JournalError, RunEvent, WorkspaceStore};
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = WorkspaceStore::open(directory.path()).unwrap();
+    let mut controls = WorkspaceStore::open(directory.path()).unwrap();
+    let chat = ChatId::new_v4();
+    let settings =
+        serde_json::from_value(json!({"model":"test","max_model_turns":2,"token_budget":100}))
+            .unwrap();
+    let (_, id) = store
+        .queue_chat_turn(chat, "turn", "Hello", &settings, None)
+        .unwrap();
+    let provider = StreamingProvider::default();
+    let mut journal = store.open_journal(chat, "turn").unwrap();
+    {
+        let mut run = pin!(journal.run_until_blocked("Hello", &provider, &[], RunOptions::new(2)));
+        fn assert_send(_: &impl Send) {}
+        assert_send(&run);
+        assert!(
+            run.as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        controls.set_chat_turn_paused(chat, id, true).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(3), run)
+            .await
+            .unwrap();
+        assert!(matches!(
+            result,
+            Err(RunError::Journal(JournalError::Paused))
+        ));
+        assert!(provider.dropped.load(Ordering::Relaxed));
+    }
+    let entries = journal.load_after(0).unwrap();
+    let RunEvent::StartupContext {
+        instructions,
+        run_details,
+    } = &entries[1].event
+    else {
+        panic!("missing saved conversation context");
+    };
+    let provider = ScriptedProvider::new([ScriptedTurn::new(
+        vec![
+            Message::Developer(instructions.clone()),
+            Message::User("Hello".into()),
+            Message::Developer(run_details.clone()),
+        ],
+        ModelResponse::Final("Resumed".into()),
+    )]);
+    controls.set_chat_turn_paused(chat, id, false).unwrap();
+    let report = journal
+        .run_or_resume("Hello", &provider, &[], RunOptions::new(2))
+        .await
+        .unwrap();
+    assert_eq!(report.answer, "Resumed");
+    assert_eq!(
+        journal
+            .load_after(0)
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e.event, RunEvent::ModelCallRequested))
+            .count(),
+        1
+    );
+}
+
 #[test]
 fn cancellation_drops_the_model_stream_and_suppresses_late_text() {
     let provider = StreamingProvider::default();

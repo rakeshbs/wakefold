@@ -54,6 +54,8 @@ pub struct Run {
     #[serde(default)]
     pub prompt_deleted: bool,
     #[serde(default)]
+    pub can_pause: bool,
+    #[serde(default)]
     pub activity: Vec<Activity>,
     #[serde(default)]
     pub ui_blocks: Vec<wakefold_chat_ui::Block>,
@@ -106,7 +108,7 @@ pub(crate) fn tool_name(call: &Value) -> Option<&str> {
 }
 impl Run {
     pub fn finished(&self) -> bool {
-        matches!(self.status.as_str(), "completed" | "failed")
+        matches!(self.status.as_str(), "completed" | "failed" | "stopped")
     }
 }
 #[derive(Deserialize)]
@@ -394,8 +396,12 @@ impl Daemon {
         key: Uuid,
         prompt: &str,
         model: Option<&str>,
+        replace_paused: Option<i64>,
     ) -> Result<i64> {
         let mut body = json!({"chat_id":chat,"run_key":key,"prompt":prompt});
+        if let Some(run) = replace_paused {
+            body["replace_paused"] = json!(run);
+        }
         if let Some(model) = model {
             body["model"] = json!(model);
         }
@@ -406,6 +412,15 @@ impl Daemon {
             .await?
             .run_id)
     }
+    pub async fn set_paused(&self, chat: Uuid, run: i64, paused: bool) -> Result<()> {
+        self.post(
+            self.url.join(&format!("chats/{chat}/runs/{run}/pause"))?,
+            json!({ "paused": paused }),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn answer_choice(
         &self,
         chat: Uuid,
@@ -680,7 +695,7 @@ impl Daemon {
                                 continue;
                             }
                             let sequence = event.sequence;
-                            let terminal = matches!(event.event.kind.as_str(), "run_finished" | "run_failed");
+                            let terminal = matches!(event.event.kind.as_str(), "run_finished" | "run_failed" | "run_stopped");
                             let child_launched = saved_sequence != 0 && sequence > saved_sequence
                                 && event.event.kind == "tool_call_completed"
                                 && event.event.data["value"]["run_id"].is_i64();

@@ -82,6 +82,8 @@ pub enum RunEvent {
     TranscriptCompacted(RunCheckpoint),
     /// The run returned its final answer.
     RunFinished(String),
+    /// The user replaced this paused turn with a new message.
+    RunStopped,
     /// The host ended the run after an execution failure.
     RunFailed(String),
 }
@@ -125,6 +127,9 @@ pub enum JournalError {
         /// ID of the completed or failed request.
         run_id: RunId,
     },
+    /// The user paused this turn before its next action.
+    #[error("agent run is paused")]
+    Paused,
     /// A live driver already owns this run.
     #[error("{agent_id} already has an active run")]
     AlreadyRunning {
@@ -187,6 +192,22 @@ impl<'a> RunJournal<'a> {
     #[cfg(feature = "test-util")]
     pub fn set_commit_hook(&mut self, hook: fn(u64, &[RunEvent])) {
         self.commit_hook = Some(hook);
+    }
+
+    pub(crate) fn check_pause(&self) -> Result<(), JournalError> {
+        let paused: bool = self
+            .connection
+            .prepare_cached("SELECT paused FROM agent_runs WHERE run_id=?1")?
+            .query_row([self.run_id], |row| row.get(0))?;
+        if paused {
+            Err(JournalError::Paused)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn ended(&self) -> Result<bool, JournalError> {
+        Ok(run_tail(self.connection, self.run_id)?.is_some_and(|(_, terminal)| terminal))
     }
 
     pub(crate) fn lock_driver(&self) -> Result<File, JournalError> {
@@ -514,7 +535,7 @@ pub(crate) fn tail(
 ) -> Result<Option<(u64, bool)>, JournalError> {
     Ok(connection
         .query_row(
-            "SELECT sequence, json_extract(event_json, '$.kind') IN ('run_finished', 'run_failed')
+            "SELECT sequence, json_extract(event_json, '$.kind') IN ('run_finished', 'run_failed','run_stopped')
          FROM run_events WHERE agent_id = ?1 ORDER BY sequence DESC LIMIT 1",
             [agent_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -525,7 +546,7 @@ pub(crate) fn tail(
 fn run_tail(connection: &Connection, run: RunId) -> Result<Option<(u64, bool)>, JournalError> {
     Ok(connection
         .query_row(
-            "SELECT sequence, json_extract(event_json, '$.kind') IN ('run_finished','run_failed')
+            "SELECT sequence, json_extract(event_json, '$.kind') IN ('run_finished','run_failed','run_stopped')
          FROM run_events WHERE run_id=?1 ORDER BY sequence DESC LIMIT 1",
             [run],
             |row| Ok((row.get(0)?, row.get(1)?)),

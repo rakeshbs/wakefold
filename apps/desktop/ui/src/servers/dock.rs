@@ -794,7 +794,7 @@ mod tests {
             let mut s=Servers::with_settings(Runtime::new().unwrap(),Some(directory.path().join("settings.json")),cx);
             s.load=None;
             s.chat=Some(Uuid::new_v4());
-            let run=Run{ run_id:1,model:None,agent_id:1,parent_agent_id:None,spawned_by_run_id:None,run_key:"first".into(),latest_event:"run_finished".into(),latest_sequence:0,ui_blocks:vec![],activity:vec![],outcome:Some("## Findings\n\n1. First point\n   - Nested **detail**\n\n```\n    source indentation\n```\n".repeat(12)),task:"Compare the two options.".into(),status:"completed".into(),prompt_deleted:false};
+            let run=Run{ run_id:1,model:None,can_pause:true,agent_id:1,parent_agent_id:None,spawned_by_run_id:None,run_key:"first".into(),latest_event:"run_finished".into(),latest_sequence:0,ui_blocks:vec![],activity:vec![],outcome:Some("## Findings\n\n1. First point\n   - Nested **detail**\n\n```\n    source indentation\n```\n".repeat(12)),task:"Compare the two options.".into(),status:"completed".into(),prompt_deleted:false};
             let mut child=run.clone();
             child.run_id=2;child.agent_id=2;child.parent_agent_id=Some(1);child.spawned_by_run_id=Some(1);
             s.apply(Update::Snapshot{ chats:vec![],runs:vec![run,child],approvals:vec![],artifacts:vec![] },cx);

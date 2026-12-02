@@ -84,11 +84,12 @@ pub(super) enum RunPhase {
     ToolApproved,
     Finished(String),
     Failed(String),
+    Stopped,
 }
 
 /// Fresh and resumed runs advance through the same event transitions.
 pub(super) struct RunDriver<'a, 'db, 'skills> {
-    journal: Option<&'a mut RunJournal<'db>>,
+    pub(super) journal: Option<&'a mut RunJournal<'db>>,
     tail: u64,
     options: &'a RunOptions,
     pub state: RunState,
@@ -134,14 +135,19 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
             run.apply(entry.event, Some(entry.run_id) != run_id)?;
             run.tail = entry.sequence;
         }
-        if let RunPhase::ToolPrepared { call, recovery, .. } = &run.phase
-            && (*recovery != ToolRecovery::RetryAfterCrash
-                || run.skills.recovery(call).ok() != Some(ToolRecovery::RetryAfterCrash))
-        {
-            return Err(RunError::ToolOutcomeUnknown {
-                id: call.id.clone(),
-                name: run.skills.target_name(call).to_owned(),
-            });
+        if let RunPhase::ToolPrepared { call, recovery, .. } = &run.phase {
+            // The scheduler may have read its ready list just before Stop.
+            if let Some(journal) = run.journal.as_deref() {
+                journal.check_pause()?;
+            }
+            if *recovery != ToolRecovery::RetryAfterCrash
+                || run.skills.recovery(call).ok() != Some(ToolRecovery::RetryAfterCrash)
+            {
+                return Err(RunError::ToolOutcomeUnknown {
+                    id: call.id.clone(),
+                    name: run.skills.target_name(call).to_owned(),
+                });
+            }
         }
         Ok(run)
     }
@@ -307,8 +313,11 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                 self.state.messages.push(Message::User(prompt));
                 RunPhase::Ready
             }
-            (RunPhase::Finished(_) | RunPhase::Failed(_), RunEvent::RunStarted(prompt)) => {
-                if matches!(self.phase, RunPhase::Failed(_))
+            (
+                RunPhase::Finished(_) | RunPhase::Failed(_) | RunPhase::Stopped,
+                RunEvent::RunStarted(prompt),
+            ) => {
+                if matches!(self.phase, RunPhase::Failed(_) | RunPhase::Stopped)
                     && matches!(action(), Some(Action::Finish(_) | Action::RunTool(_)))
                 {
                     // An unfinished model exchange stays in the audit journal.
@@ -491,10 +500,21 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
             (RunPhase::Ready, RunEvent::RunFinished(answer)) if matches!(action(), Some(Action::Finish(expected)) if expected == answer) => {
                 RunPhase::Finished(answer)
             }
+            (phase, RunEvent::RunStopped)
+                if !matches!(
+                    phase,
+                    RunPhase::Finished(_) | RunPhase::Failed(_) | RunPhase::Stopped
+                ) =>
+            {
+                RunPhase::Stopped
+            }
             (phase, RunEvent::RunFailed(error))
                 if !matches!(
                     phase,
-                    RunPhase::Finished(_) | RunPhase::Failed(_) | RunPhase::Waiting { .. }
+                    RunPhase::Finished(_)
+                        | RunPhase::Failed(_)
+                        | RunPhase::Stopped
+                        | RunPhase::Waiting { .. }
                 ) =>
             {
                 RunPhase::Failed(error)

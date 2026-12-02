@@ -99,6 +99,7 @@ pub(crate) fn router(
         .route("/runs/{run_id}/events", get(events))
         .route("/runs/{run_id}/messages", post(post_message).get(messages))
         .route("/chats/{chat_id}/runs", get(chat_runs))
+        .route("/chats/{chat_id}/runs/{run_id}/pause", post(set_paused))
         .route(
             "/chats/{chat_id}/runs/{run_id}/choices/{wait_id}",
             post(answer_choice),
@@ -484,6 +485,7 @@ struct StartRun {
     time_zone: Option<String>,
     prompt: String,
     model: Option<String>,
+    replace_paused: Option<RunId>,
 }
 
 async fn start_run(
@@ -511,13 +513,16 @@ async fn start_run(
     let (agent_id, run_id) = state
         .database(move |store| {
             store
-                .queue_chat_turn_with_model(
+                .queue_chat_turn_with_options(
                     request.chat_id,
                     &request.run_key,
                     &request.prompt,
                     &defaults,
                     zone,
-                    request.model.as_deref(),
+                    wakefold::ChatTurnOptions {
+                        model: request.model.as_deref(),
+                        replace_paused: request.replace_paused,
+                    },
                 )
                 .map_err(|error| match error {
                     QueueRunError::Conflict => ApiError(
@@ -528,6 +533,9 @@ async fn start_run(
                         StatusCode::CONFLICT,
                         "the conversation has an unfinished run",
                     ),
+                    QueueRunError::NotPaused => {
+                        ApiError(StatusCode::CONFLICT, "this turn is no longer paused")
+                    }
                     QueueRunError::Deleted => {
                         ApiError(StatusCode::GONE, "conversation was deleted")
                     }
@@ -539,6 +547,34 @@ async fn start_run(
         StatusCode::ACCEPTED,
         Json(json!({ "agent_id": agent_id, "run_id": run_id })),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PauseRequest {
+    paused: bool,
+}
+
+async fn set_paused(
+    State(state): State<AppState>,
+    Path((chat, run)): Path<(ChatId, RunId)>,
+    Json(request): Json<PauseRequest>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .database(move |store| {
+            if store
+                .set_chat_turn_paused(chat, run, request.paused)
+                .map_err(ApiError::internal)?
+            {
+                Ok(StatusCode::NO_CONTENT)
+            } else {
+                Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "this turn is no longer active",
+                ))
+            }
+        })
+        .await
 }
 
 async fn chat_runs(

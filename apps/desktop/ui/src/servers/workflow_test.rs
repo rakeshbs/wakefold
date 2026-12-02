@@ -260,6 +260,12 @@ fn chat_window(cx: &mut TestAppContext) {
             assert_eq!(ids(s), saved);
             s.approvals[0].wait["id"].as_str().unwrap().to_owned()
         });
+        click(cx, "stop");
+        wait(&v, cx, "chat to pause", |s| s.runs[0].status == "paused");
+        click(cx, "resume");
+        wait(&v, cx, "the same approval to resume", |s| {
+            s.runs[0].status == "waiting" && s.approvals[0].wait["id"] == wait_id
+        });
         click(cx, &format!("approve-{wait_id}"));
         wait(&v, cx, "root and both children to finish", |s| {
             s.runs.iter().all(Run::finished) && s.approvals.is_empty()
@@ -299,6 +305,7 @@ fn chat_window(cx: &mut TestAppContext) {
                         s.chat.unwrap(),
                         Uuid::parse_str(&follow_up.run_key).unwrap(),
                         SECOND,
+                        None,
                         None,
                     )
                     .await

@@ -70,6 +70,8 @@ pub(crate) fn record_transition(
             finish_run(tx, run_id, "completed")?;
             crate::dynamic::finish(tx, agent_id, Ok(answer))?;
         }
+        // The entire turn is retired together. No child outcome needs delivery.
+        RunEvent::RunStopped => finish_run(tx, run_id, "failed")?,
         RunEvent::RunFailed(error) => {
             finish_run(tx, run_id, "failed")?;
             crate::dynamic::finish(tx, agent_id, Err(error))?;

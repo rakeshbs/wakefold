@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::{AgentId, ChatId, RunId};
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 /// A failure to open workspace metadata or materialize a directory.
 #[derive(Debug, Error)]
@@ -110,7 +110,8 @@ impl WorkspaceStore {
                  WHERE e.agent_id=s.agent_id AND r.prompt_deleted=0
                  AND json_extract(e.event_json, '$.kind')='run_started'
                  ORDER BY e.sequence LIMIT 1)),
-                latest.run_id, COALESCE(latest.wait_kind, latest.status)
+                latest.run_id, CASE WHEN latest.paused AND latest.status IN ('runnable','waiting')
+                    THEN 'paused' ELSE COALESCE(latest.wait_kind, latest.status) END
              FROM agent_sessions s
              LEFT JOIN agent_runs latest ON latest.run_id=(
                  SELECT MAX(r.run_id) FROM agent_runs r WHERE r.agent_id=s.agent_id)
@@ -354,7 +355,7 @@ fn initialize_schema(db: &mut Connection, state: &Path) -> Result<(), WorkspaceE
     let version = schema_version(&tx)?;
     match version {
         SCHEMA_VERSION => {}
-        4 | 5 => {}
+        4..=6 => {}
         2 | 3 => {
             if version == 2 {
                 tx.execute_batch("ALTER TABLE agent_sessions ADD COLUMN title TEXT")?;
@@ -386,6 +387,9 @@ fn initialize_schema(db: &mut Connection, state: &Path) -> Result<(), WorkspaceE
     }
     if version < 6 {
         tx.execute_batch("ALTER TABLE agent_runs ADD COLUMN model_override TEXT")?;
+    }
+    if version < 7 {
+        tx.execute_batch("ALTER TABLE agent_runs ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0,1))")?;
     }
     let invalid: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",

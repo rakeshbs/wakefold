@@ -444,15 +444,20 @@ impl Servers {
                         run.latest_sequence = e.sequence;
                         run.latest_event.clone_from(&e.event.kind);
                         match e.event.kind.as_str() {
-                            "wait_started" => run.status = "waiting".into(),
-                            "woken" => run.status = "runnable".into(),
+                            "wait_started" if run.status != "paused" => {
+                                run.status = "waiting".into()
+                            }
+                            "woken" if run.status != "paused" => run.status = "runnable".into(),
                             _ => {}
                         }
-                        if matches!(e.event.kind.as_str(), "run_finished" | "run_failed") {
-                            run.status = if e.event.kind == "run_finished" {
-                                "completed"
-                            } else {
-                                "failed"
+                        if matches!(
+                            e.event.kind.as_str(),
+                            "run_finished" | "run_failed" | "run_stopped"
+                        ) {
+                            run.status = match e.event.kind.as_str() {
+                                "run_finished" => "completed",
+                                "run_stopped" => "stopped",
+                                _ => "failed",
                             }
                             .into();
                             run.outcome = e.event.data.as_str().map(str::to_owned);

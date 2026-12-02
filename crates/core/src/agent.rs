@@ -273,6 +273,10 @@ pub enum RunError {
         name: String,
     },
 
+    /// A new message replaced this turn.
+    #[error("agent run was stopped")]
+    Stopped,
+
     /// The run was cancelled.
     #[error("agent run was cancelled")]
     Cancelled,
@@ -547,8 +551,16 @@ async fn drive(
                 }));
             }
             RunPhase::Waiting { wait, .. } => return Ok(RunOutcome::Suspended(wait)),
+            RunPhase::Stopped => return Err(RunError::Stopped),
             RunPhase::Failed(error) => return Err(RunError::RunFailed(error)),
             _ => {}
+        }
+        // A prepared tool may have side effects. Finish that one call and record
+        // its result before yielding, so Resume never repeats it.
+        if !matches!(run.phase, RunPhase::ToolPrepared { .. })
+            && let Some(journal) = run.journal.as_deref()
+        {
+            journal.check_pause()?;
         }
         let action = next_action(
             &run.state.messages,
@@ -570,12 +582,15 @@ async fn drive(
                         limit,
                     )?
                 {
-                    let summary = crate::retry::stream_turn(
-                        provider,
-                        (compaction.request(), run.time_zone),
-                        &mut |_| {},
-                        options.model_retry_policy,
-                        cancellation,
+                    let summary = while_model_running(
+                        run.journal.as_deref_mut(),
+                        crate::retry::stream_turn(
+                            provider,
+                            (compaction.request(), run.time_zone),
+                            &mut |_| {},
+                            options.model_retry_policy,
+                            cancellation,
+                        ),
                     )
                     .await?;
                     run.compact(compaction, summary)?;
@@ -584,20 +599,23 @@ async fn drive(
                 if !matches!(run.phase, RunPhase::ModelRequested) {
                     run.commit([RunEvent::ModelCallRequested])?;
                 }
-                let turn = crate::retry::stream_turn(
-                    provider,
-                    (
-                        ModelRequest {
-                            messages: &run.state.messages,
-                            tools: &run.skills.built_in_tool_specs,
-                            assistant_replay_data: &run.state.assistant_replay_data,
-                            request_context: None,
-                        },
-                        run.time_zone,
+                let turn = while_model_running(
+                    run.journal.as_deref_mut(),
+                    crate::retry::stream_turn(
+                        provider,
+                        (
+                            ModelRequest {
+                                messages: &run.state.messages,
+                                tools: &run.skills.built_in_tool_specs,
+                                assistant_replay_data: &run.state.assistant_replay_data,
+                                request_context: None,
+                            },
+                            run.time_zone,
+                        ),
+                        &mut emit_text,
+                        options.model_retry_policy,
+                        cancellation,
                     ),
-                    &mut emit_text,
-                    options.model_retry_policy,
-                    cancellation,
                 )
                 .await?;
                 run.commit([RunEvent::ModelCallCompleted(turn)])?;
@@ -717,6 +735,25 @@ async fn drive(
             }
             Action::Finish(answer) => run.commit([RunEvent::RunFinished(answer.to_owned())])?,
         }
+    }
+}
+
+// Model requests can be dropped and retried from their saved checkpoint.
+async fn while_model_running<T>(
+    journal: Option<&mut RunJournal<'_>>,
+    request: impl Future<Output = Result<T, RunError>>,
+) -> Result<T, RunError> {
+    let Some(journal) = journal else {
+        return request.await;
+    };
+    let paused = async move {
+        loop {
+            futures_timer::Delay::new(std::time::Duration::from_millis(200)).await;
+            journal.check_pause()?;
+        }
+    };
+    match select(pin!(request), pin!(paused)).await {
+        Either::Left((result, _)) | Either::Right((result, _)) => result,
     }
 }
 

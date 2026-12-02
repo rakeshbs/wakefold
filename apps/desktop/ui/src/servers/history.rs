@@ -32,6 +32,7 @@ impl SavedChat {
             "approval" | "tool_approval" => Some("Needs approval"),
             "failed" => Some("Failed"),
             "completed" => Some("Completed"),
+            "paused" => Some("Paused"),
             "runnable" => Some("Working"),
             "reserved" => Some("Queued"),
             "timer" | "message" | "mailbox_message" | "webhook" => Some("Waiting"),

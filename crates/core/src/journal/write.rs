@@ -32,13 +32,26 @@ impl<'a> JournalTransaction<'a> {
         expected_last_sequence: u64,
         events: &[RunEvent],
     ) -> Result<u64, JournalError> {
-        let (agent_id, terminal): (AgentId, bool) = self.transaction.query_row(
-            "SELECT agent_id, status IN ('completed','failed') FROM agent_runs WHERE run_id=?1",
+        let (agent_id, terminal, paused): (AgentId, bool, bool) = self.transaction.query_row(
+            "SELECT agent_id, status IN ('completed','failed'), paused FROM agent_runs WHERE run_id=?1",
             [run_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
         if terminal && !events.is_empty() {
             return Err(JournalError::RunEnded { run_id });
+        }
+        // Serialize dispatch with Stop. A tool already prepared can still checkpoint its result.
+        if paused
+            && events.iter().any(|event| {
+                matches!(
+                    event,
+                    RunEvent::ToolCallPrepared { .. }
+                        | RunEvent::ModelCallRequested
+                        | RunEvent::RunFinished(_)
+                )
+            })
+        {
+            return Err(JournalError::Paused);
         }
         let mut sequence: u64 = self.transaction.query_row(
             "SELECT COALESCE(MAX(sequence), 0) FROM run_events WHERE agent_id = ?1",
@@ -161,6 +174,7 @@ impl EventTrace {
             }
             RunEvent::TranscriptCompacted(_) => "compacted",
             RunEvent::RunFinished(_) => "run_finished",
+            RunEvent::RunStopped => "run_stopped",
             RunEvent::RunFailed(_) => "run_failed",
         };
         Self {

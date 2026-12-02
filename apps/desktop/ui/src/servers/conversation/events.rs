@@ -114,6 +114,7 @@ pub(super) fn rows(events: &VecDeque<Event>) -> impl Iterator<Item = (&Event, En
             "run_finished" => format!("Finished run {}", event.run_id),
             "model_call_requested" => "Requested model response".into(),
             "startup_context" => format!("Initialized run {}", event.run_id),
+            "run_stopped" => "Stopped by user".into(),
             "run_failed" => with_value("Run failed", data.as_str()),
             kind => kind.replace('_', " "),
         };

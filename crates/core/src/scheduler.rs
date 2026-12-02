@@ -281,7 +281,7 @@ impl WorkspaceStore {
                     (SELECT event_json FROM run_events WHERE run_id=r.run_id ORDER BY sequence LIMIT 1),
                     s.settings_json, s.parent_agent_id, r.run_id, r.model_override
              FROM agent_runs r JOIN agent_sessions s USING(agent_id)
-             WHERE r.status='runnable' AND (NOT ?2 OR s.settings_json IS NOT NULL)
+             WHERE r.status='runnable' AND NOT r.paused AND (NOT ?2 OR s.settings_json IS NOT NULL)
              ORDER BY r.run_id LIMIT ?1",
         )?;
         let limit = i64::try_from(limit.get()).unwrap_or(i64::MAX);
@@ -333,6 +333,12 @@ async fn resume(
                 Delay::new(MAX_IDLE_DELAY).await;
                 Ok(None)
             }
+            Err(
+                RunError::Stopped
+                | RunError::Journal(JournalError::Paused | JournalError::RunEnded { .. }),
+            ) => Ok(None),
+            // An already-dispatched tool can fail after a new message retired its run.
+            Err(_) if journal.ended()? => Ok(None),
             Err(source) => Err(SchedulerError::Resume {
                 run: run.clone(),
                 source: Box::new(source),

@@ -92,7 +92,8 @@ impl Servers {
             return body.child(label("Closed", text::UI, colors.muted));
         }
         let sending = self.conversation.choice_submissions.get(wait_id);
-        let disabled = matches!(sending, Some(Submission::Sending))
+        let disabled = run.status == "paused"
+            || matches!(sending, Some(Submission::Sending))
             || !matches!(self.status, Status::Connected);
         let style = ButtonCustomVariant::new(cx)
             .color(rgb(colors.tint).into())

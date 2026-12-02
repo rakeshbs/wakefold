@@ -11,6 +11,7 @@ thread_local! { static TURNS_RENDERED: std::cell::Cell<usize> = const { std::cel
 pub(super) struct Draft {
     pub(super) input: Entity<TextInput>,
     sending: bool,
+    changing_pause: Option<bool>,
     error: Option<String>,
 }
 
@@ -155,11 +156,23 @@ impl Servers {
         if let Some(key) = self.draft_key() {
             self.conversation
                 .drafts
-                .entry(key)
-                .or_insert_with(|| Draft {
-                    input: cx.new(TextInput::new),
-                    sending: false,
-                    error: None,
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    let input = cx.new(TextInput::new);
+                    cx.observe(&input, move |s, _, cx| {
+                        if s.draft_key().as_ref() == Some(&key)
+                            && s.active_root().is_some_and(|run| run.status == "paused")
+                        {
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                    Draft {
+                        input,
+                        sending: false,
+                        changing_pause: None,
+                        error: None,
+                    }
                 });
         }
     }
@@ -305,15 +318,19 @@ impl Servers {
             .iter()
             .rfind(|r| Some(r.agent_id) == root && !r.finished())
     }
-    pub(super) fn can_send(&self) -> bool {
+    fn composer_ready(&self) -> bool {
         self.form.is_none()
             && matches!(self.status, Status::Connected)
             && self.conversation.loaded
-            && !self.busy()
-            && self.current_draft().is_some_and(|d| !d.sending)
+            && self
+                .current_draft()
+                .is_some_and(|d| !d.sending && d.changing_pause.is_none())
+    }
+    pub(super) fn can_send(&self) -> bool {
+        self.composer_ready() && self.active_root().is_none_or(|run| run.status == "paused")
     }
     pub(super) fn send_prompt(&mut self, cx: &mut Context<Self>) {
-        if !self.can_send() || self.reviewing_submission() {
+        if !self.can_send() {
             return;
         }
         let prompt = self
@@ -324,8 +341,54 @@ impl Servers {
             .text()
             .trim()
             .to_string();
-        self.submit_prompt(prompt, cx);
+        if prompt.is_empty()
+            && let Some(run) = self.active_root().filter(|r| r.status == "paused")
+        {
+            self.set_paused(run.run_id, false, cx);
+        } else if !self.reviewing_submission() {
+            self.submit_prompt(prompt, cx);
+        }
     }
+    fn set_paused(&mut self, run_id: i64, paused: bool, cx: &mut Context<Self>) {
+        if !self.composer_ready()
+            || !self.active_root().is_some_and(|r| {
+                r.run_id == run_id && r.can_pause && (r.status == "paused") != paused
+            })
+        {
+            return;
+        }
+        let Some(key) = self.draft_key() else { return };
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let draft = self
+            .conversation
+            .drafts
+            .get_mut(&key)
+            .expect("selected draft");
+        draft.changing_pause = Some(paused);
+        draft.error = None;
+        let chat = key.1;
+        let post = self
+            .runtime
+            .spawn(async move { client.set_paused(chat, run_id, paused).await });
+        cx.spawn(async move |view, cx| {
+            let result = post.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                if let Some(draft) = s.conversation.drafts.get_mut(&key) {
+                    draft.changing_pause = None;
+                    draft.error = result.err().map(|e| format!("{e:#}"));
+                }
+                if s.draft_key().as_ref() == Some(&key) {
+                    s.watch(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn submit_prompt(&mut self, prompt: String, cx: &mut Context<Self>) -> Option<Uuid> {
         if !self.can_send() || prompt.is_empty() {
             return None;
@@ -368,6 +431,10 @@ impl Servers {
                 request
             }
         };
+        let replace_paused = self
+            .active_root()
+            .filter(|r| r.status == "paused")
+            .map(|r| r.run_id);
         let inspected_at_send = self.run;
         let key = (url, chat);
         let draft = self
@@ -380,7 +447,7 @@ impl Servers {
         self.conversation.transcript.follow_latest();
         let post = self.runtime.spawn(async move {
             client
-                .send_prompt(chat, request, &prompt, model.as_deref())
+                .send_prompt(chat, request, &prompt, model.as_deref(), replace_paused)
                 .await
         });
         cx.spawn(async move |view, cx| {
@@ -411,7 +478,13 @@ impl Servers {
                         draft.error = Some(format!("{e:#}"));
                         if e.downcast_ref::<reqwest::Error>()
                             .and_then(reqwest::Error::status)
-                            == Some(reqwest::StatusCode::BAD_REQUEST)
+                            .is_some_and(|status| {
+                                matches!(
+                                    status,
+                                    reqwest::StatusCode::BAD_REQUEST
+                                        | reqwest::StatusCode::CONFLICT
+                                )
+                            })
                         {
                             s.clear_pending_request(&key.0, chat);
                         }
@@ -1257,10 +1330,13 @@ impl Servers {
     fn composer(&self, cx: &mut Context<Self>) -> Option<Div> {
         let draft = self.current_draft()?;
         let colors = crate::theme::palette(cx);
-        let status = if draft.sending {
+        let status = if let Some(paused) = draft.changing_pause {
+            if paused { "Stopping…" } else { "Resuming…" }
+        } else if draft.sending {
             "Sending…"
         } else if let Some(run) = self.active_root() {
             match self.phase(run) {
+                activity::Phase::Paused => "Chat paused",
                 activity::Phase::Choice => "Nori is waiting for your choice",
                 activity::Phase::Approval => "Nori is waiting for your approval",
                 activity::Phase::WaitingForMessage => "Nori is waiting for a message",
@@ -1291,17 +1367,37 @@ impl Servers {
             footer = footer.child(label(e.clone(), text::SMALL, colors.warning));
         }
         let can_send = self.can_send() && !self.reviewing_submission();
-        let mut send = hit("send")
+        let active = self.active_root().filter(|r| r.can_pause);
+        let resume = active.is_some_and(|r| r.status == "paused")
+            && draft.input.read(cx).text().trim().is_empty();
+        let stop = active.is_some_and(|r| r.status != "paused");
+        let (id, icon, title) = if stop {
+            ("stop", Icon::Stop, "Stop response")
+        } else if resume {
+            ("resume", Icon::Resume, "Resume response")
+        } else {
+            ("send", Icon::Arrow, "Send message")
+        };
+        let enabled = if stop || resume {
+            self.composer_ready()
+        } else {
+            can_send
+        };
+        let mut send = hit(id)
+            .role(gpui::Role::Button)
+            .aria_label(title)
+            .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(title).build(w, cx))
             .size(px(33.))
             .justify_center()
-            .bg(rgb(if can_send {
-                colors.accent
+            .bg(rgb(if enabled { colors.accent } else { colors.muted }))
+            .child(icon.draw(17., colors.on_accent));
+        if enabled {
+            if let Some(run) = active.filter(|_| stop || resume) {
+                let id = run.run_id;
+                send = send.on_click(cx.listener(move |s, _, _, cx| s.set_paused(id, stop, cx)));
             } else {
-                colors.muted
-            }))
-            .child(Icon::Arrow.draw(17., colors.on_accent));
-        if can_send {
-            send = send.on_click(cx.listener(|s, _, _, cx| s.send_prompt(cx)));
+                send = send.on_click(cx.listener(|s, _, _, cx| s.send_prompt(cx)));
+            }
         }
         let welcome = self.conversation.transcript.turns.is_empty();
         let controls = row()
@@ -1321,9 +1417,9 @@ impl Servers {
             ))
             .child(crate::motion::glowing(
                 send,
-                "send",
+                id,
                 2.,
-                if can_send {
+                if enabled {
                     Glow::new(colors.accent, colors.accent_hover)
                 } else {
                     Glow::new(colors.muted, colors.muted)
@@ -1370,7 +1466,15 @@ impl Servers {
                     )
                     .children(picker)
                     .when(can_send, |row| {
-                        row.child(label("Return to send", text::CAPTION, colors.secondary))
+                        row.child(label(
+                            if resume {
+                                "Return to resume"
+                            } else {
+                                "Return to send"
+                            },
+                            text::CAPTION,
+                            colors.secondary,
+                        ))
                     }),
             );
         }
@@ -1399,6 +1503,7 @@ mod tests {
         Run {
             run_id,
             model: None,
+            can_pause: true,
             agent_id: 1,
             parent_agent_id: None,
             spawned_by_run_id: None,
@@ -1459,6 +1564,49 @@ mod tests {
         cx.simulate_click(toggle.center(), Default::default());
         cx.run_until_parked();
         assert!(cx.debug_bounds("event-payload-1-1").is_none());
+    }
+
+    #[gpui::test]
+    fn paused_composer_switches_between_resume_and_send_while_editing(cx: &mut TestAppContext) {
+        cx.update(crate::input::bind);
+        let directory = tempfile::tempdir().unwrap();
+        let mut turn = run(1);
+        turn.status = "runnable".into();
+        turn.outcome = None;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut server = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
+            server.load = None;
+            server.chat = Some(Uuid::new_v4());
+            server.apply(snapshot(vec![turn.clone()]), cx);
+            server
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("stop").is_some());
+        turn.status = "paused".into();
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                s.apply(snapshot(vec![turn]), cx);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("resume").is_some());
+        let composer = cx.debug_bounds("composer").unwrap();
+        cx.simulate_click(composer.center(), Default::default());
+        cx.simulate_input(" ");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("resume").is_some());
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("send").is_some());
+        assert!(cx.debug_bounds("resume").is_none());
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("resume").is_some());
     }
 
     #[gpui::test]
