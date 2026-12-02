@@ -207,9 +207,68 @@ fn public_commentary_is_saved_apart_from_the_final_answer() {
         "completed",
         vec![commentary, output_message("Revenue rose.")],
     );
-    let turn = completed_turn(serde_json::from_value(event["response"].clone()).unwrap()).unwrap();
+    let turn = completed_turn(
+        serde_json::from_value(event["response"].clone()).unwrap(),
+        "gpt-6-luna",
+    )
+    .unwrap();
     assert_eq!(turn.progress.as_deref(), Some("I’ll compare the totals."));
     assert_eq!(turn.response, ModelResponse::Final("Revenue rose.".into()));
+}
+
+#[test]
+fn switching_models_keeps_the_transcript_and_scopes_encrypted_reasoning() {
+    let output = json!([
+        {"type":"reasoning","id":"rs_test","summary":[],"encrypted_content":"opaque"},
+        call()
+    ]);
+    let messages = [
+        Message::User(PROMPT.into()),
+        Message::Assistant(
+            crate::ToolCall::new(
+                "call_notebook",
+                "call_tool",
+                json!({"tool_name":"catalog.lookup_price","arguments":{"item":"notebook"}}),
+            )
+            .into(),
+        ),
+        Message::Tool(crate::ToolResult::new("call_notebook", json!(350))),
+        Message::User("What was the price?".into()),
+    ];
+    for (data, model, legacy, expect_reasoning) in [
+        (
+            json!({"model":"gpt-6-luna","output":output}),
+            "gpt-6-luna",
+            false,
+            true,
+        ),
+        (
+            json!({"model":"gpt-6-luna","output":output}),
+            "gpt-6.2-sol",
+            false,
+            false,
+        ),
+        (output.clone(), "gpt-6-luna", true, true),
+        (output, "gpt-6.2-sol", false, false),
+    ] {
+        let saved = [Some(data)];
+        let mut request = ModelRequest::new(&messages, &[]);
+        request.assistant_replay_data = &saved;
+        let items = serde_json::to_value(input_items(request, model, legacy).unwrap()).unwrap();
+        let items = items.as_array().unwrap();
+        assert_eq!(
+            items.iter().any(|i| i["encrypted_content"] == "opaque"),
+            expect_reasoning
+        );
+        assert_eq!(items[0], prompt());
+        let call = &items[items.len() - 3];
+        assert_eq!(call["type"], "function_call");
+        assert_eq!(call["name"], "call_tool");
+        assert_eq!(call["call_id"], "call_notebook");
+        assert_eq!(items[items.len() - 2]["call_id"], call["call_id"]);
+        assert_eq!(items[items.len() - 2]["output"], "350");
+        assert_eq!(items.last().unwrap()["content"], "What was the price?");
+    }
 }
 
 #[derive(Default)]

@@ -59,6 +59,9 @@ pub struct Profiles {
     pub selected: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub locations: BTreeMap<String, ChatLocation>,
+    /// Explicit model choices, scoped to a server and conversation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chat_models: BTreeMap<String, BTreeMap<Uuid, String>>,
     // Only retry identities go to disk. Prompts and answers belong to the daemon.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pending_requests: BTreeMap<String, BTreeMap<Uuid, Uuid>>,

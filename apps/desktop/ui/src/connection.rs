@@ -156,6 +156,7 @@ pub struct DashboardDraft {
 }
 
 pub enum Update {
+    Models(Vec<String>),
     Snapshot {
         chats: Vec<SavedChat>,
         runs: Vec<Run>,
@@ -386,12 +387,19 @@ impl Daemon {
         self.mutate(self.http.delete(self.url.join(&path)?)).await?;
         Ok(())
     }
-    pub async fn send_prompt(&self, chat: Uuid, key: Uuid, prompt: &str) -> Result<i64> {
+    pub async fn send_prompt(
+        &self,
+        chat: Uuid,
+        key: Uuid,
+        prompt: &str,
+        model: Option<&str>,
+    ) -> Result<i64> {
+        let mut body = json!({"chat_id":chat,"run_key":key,"prompt":prompt});
+        if let Some(model) = model {
+            body["model"] = json!(model);
+        }
         Ok(self
-            .post(
-                self.url.join("runs")?,
-                json!({"chat_id":chat,"run_key":key,"prompt":prompt}),
-            )
+            .post(self.url.join("runs")?, body)
             .await?
             .json::<AcceptedRun>()
             .await?
@@ -610,7 +618,27 @@ impl Daemon {
         complete: &mut bool,
         updates: &mpsc::Sender<Update>,
     ) -> Result<()> {
-        let snapshot = self.snapshot(chat).await?;
+        #[derive(Deserialize)]
+        struct Catalog {
+            models: Vec<String>,
+        }
+        // Earlier daemons can serve conversations without advertising a model list.
+        let (snapshot, catalog) = tokio::join!(
+            self.snapshot(chat),
+            time::timeout(Duration::from_secs(3), self.get::<Catalog>("models"))
+        );
+        let snapshot = snapshot?;
+        match catalog {
+            Ok(Ok(catalog)) => updates.send(Update::Models(catalog.models)).await?,
+            Ok(Err(e))
+                if e.downcast_ref::<reqwest::Error>()
+                    .and_then(reqwest::Error::status)
+                    == Some(reqwest::StatusCode::NOT_FOUND) =>
+            {
+                updates.send(Update::Models(vec![])).await?;
+            }
+            _ => {}
+        }
         let selected = match &snapshot {
             Update::Snapshot { runs, .. } => runs.iter().find(|r| Some(r.run_id) == run),
             _ => None,

@@ -50,6 +50,7 @@ mod tests;
 pub struct OpenAiProvider {
     client: Client<OpenAIConfig>,
     model: String,
+    replay_untagged: bool,
     reasoning_effort: Option<ReasoningEffort>,
 }
 
@@ -85,8 +86,20 @@ impl OpenAiProvider {
         Ok(Self {
             client: transport::client(config)?,
             model: model.into(),
+            replay_untagged: true,
             reasoning_effort: None,
         })
+    }
+
+    /// Use the same credentials and HTTP pool for an explicitly selected chat model.
+    /// Older, untagged turns are reconstructed from the conversation transcript.
+    #[must_use]
+    pub fn for_model(&self, model: &str) -> Self {
+        Self {
+            model: model.to_owned(),
+            replay_untagged: false,
+            ..self.clone()
+        }
     }
 
     /// Request a reasoning effort supported by the selected model.
@@ -129,7 +142,7 @@ impl Provider for OpenAiProvider {
             }),
             include: Some(vec![IncludeEnum::ReasoningEncryptedContent]),
             store: Some(false),
-            input: InputParam::Items(input_items(request)?),
+            input: InputParam::Items(input_items(request, &self.model, self.replay_untagged)?),
             tools: (!request.tools.is_empty()).then(|| response_tools(request.tools)),
             ..Default::default()
         };
@@ -151,7 +164,7 @@ impl Provider for OpenAiProvider {
                     on_text(&event.delta);
                 }
                 ResponseStreamEvent::ResponseCompleted(event) => {
-                    return completed_turn(event.response);
+                    return completed_turn(event.response, &self.model);
                 }
                 ResponseStreamEvent::ResponseFailed(event) => {
                     let message = event.response.error.map_or_else(
@@ -216,7 +229,11 @@ fn response_tools(specs: &[crate::ModelToolSpec]) -> Vec<Tool> {
     tools
 }
 
-fn input_items(request: ModelRequest<'_>) -> Result<Vec<InputItem>, ProviderError> {
+fn input_items(
+    request: ModelRequest<'_>,
+    model: &str,
+    replay_untagged: bool,
+) -> Result<Vec<InputItem>, ProviderError> {
     let mut items = Vec::new();
     let mut replay_data = request.assistant_replay_data.iter();
     for message in request.messages {
@@ -225,8 +242,18 @@ fn input_items(request: ModelRequest<'_>) -> Result<Vec<InputItem>, ProviderErro
             Message::User(prompt) => items.push(text_message(Role::User, prompt)),
             Message::Summary(summary) => items.push(text_message(Role::Assistant, summary)),
             Message::Assistant(response) => {
-                if let Some(Some(data)) = replay_data.next() {
-                    let output = Vec::<OutputItem>::deserialize(data).map_err(|source| {
+                // Encrypted reasoning belongs to the model that produced it. Another
+                // model receives the public assistant messages, calls, and results.
+                if let Some(Some(data)) = replay_data.next()
+                    && let Some(output) = if data.is_array() && replay_untagged {
+                        Some(data)
+                    } else if data["model"] == model {
+                        data.get("output")
+                    } else {
+                        None
+                    }
+                {
+                    let output = Vec::<OutputItem>::deserialize(output).map_err(|source| {
                         ProviderError::with_source("invalid Responses replay data", source)
                     })?;
                     items.extend(output.into_iter().map(InputItem::from));
@@ -282,7 +309,7 @@ fn text_message(role: Role, text: &str) -> InputItem {
     .into()
 }
 
-fn completed_turn(response: Response) -> Result<ModelTurn, ProviderError> {
+fn completed_turn(response: Response, model: &str) -> Result<ModelTurn, ProviderError> {
     let mut calls = Vec::new();
     let mut text = String::new();
     let mut progress = Vec::new();
@@ -350,8 +377,9 @@ fn completed_turn(response: Response) -> Result<ModelTurn, ProviderError> {
     });
     let mut turn = ModelTurn::new(result, usage);
     turn.progress = progress;
-    turn.replay_data = Some(serde_json::to_value(response.output).map_err(|source| {
+    let output = serde_json::to_value(response.output).map_err(|source| {
         ProviderError::with_source("could not preserve Responses replay data", source)
-    })?);
+    })?;
+    turn.replay_data = Some(serde_json::json!({"model": model, "output": output}));
     Ok(turn)
 }

@@ -33,6 +33,16 @@ use wakefold::{AgentId, CancellationToken, OpenAiProvider};
 use crate::config::{Config, Runtime};
 
 type DaemonError = Box<dyn Error + Send + Sync>;
+/// OpenAI Responses model aliases, ordered by family and release.
+const OPENAI_CHAT_MODELS: &[&str] = &[
+    "gpt-6.2-sol",
+    "gpt-6.1-sol",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-5.6-luna",
+    "gpt-6.2-astra",
+    "gpt-6-astra",
+];
 const USAGE: &str =
     "Usage: wakefold serve <config.json>\n       wakefold replay <state-directory> <agent-id>";
 
@@ -103,6 +113,12 @@ async fn main() -> Result<(), DaemonError> {
                 Ok(Box::new(OpenAiProvider::new(model, &key)?))
             })
             .await?;
+            let selectable = OpenAiProvider::new(&runtime.defaults.model, &key)?;
+            for &id in OPENAI_CHAT_MODELS {
+                runtime
+                    .chat_models
+                    .insert(id, Box::new(selectable.for_model(id)));
+            }
             let listener = match TcpListener::bind(runtime.bind).await {
                 Ok(listener) => listener,
                 Err(error) => {

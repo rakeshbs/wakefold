@@ -115,6 +115,7 @@ pub(crate) struct SharedProfile {
 }
 
 pub(crate) struct Runtime {
+    pub(crate) chat_models: BTreeMap<&'static str, Box<dyn Provider>>,
     pub(crate) remote: Option<crate::remote::Remote>,
     pub(crate) state_directory: PathBuf,
     pub(crate) bind: SocketAddr,
@@ -440,6 +441,7 @@ impl Runtime {
         }
         management.capture_tools(&mcp_servers);
         Ok(Self {
+            chat_models: BTreeMap::new(),
             management: Arc::new(management),
             remote,
             state_directory: config.state_directory,

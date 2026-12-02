@@ -31,6 +31,7 @@ struct AppState {
     store: Arc<Mutex<WorkspaceStore>>,
     workspace_root: std::path::PathBuf,
     defaults: Arc<wakefold::AgentSettings>,
+    chat_models: Arc<Vec<&'static str>>,
     ui: Arc<Mutex<crate::chat_ui::Cache>>,
     stop: CancellationToken,
     management: Arc<crate::config::management::McpManagement>,
@@ -74,14 +75,18 @@ impl IntoResponse for ApiError {
 pub(crate) fn router(
     store: WorkspaceStore,
     workspace_root: std::path::PathBuf,
-    defaults: wakefold::AgentSettings,
-    management: Arc<crate::config::management::McpManagement>,
-    connections: Option<Arc<connections::Manager>>,
+    runtime: &crate::config::Runtime,
     stop: CancellationToken,
     bearer: Option<Arc<str>>,
 ) -> Router {
     Router::new()
         .merge(connections::routes())
+        .route(
+            "/models",
+            get(|State(state): State<AppState>| async move {
+                Json(json!({"models":state.chat_models.as_ref()}))
+            }),
+        )
         .route("/mcp", get(mcp_inventory))
         .route("/mcp/discover", post(discover_mcp))
         .route("/mcp/servers/{name}", post(save_mcp))
@@ -128,10 +133,17 @@ pub(crate) fn router(
         .with_state(AppState {
             store: Arc::new(Mutex::new(store)),
             workspace_root,
-            defaults: Arc::new(defaults),
+            defaults: Arc::new(runtime.defaults.clone()),
+            chat_models: Arc::new(
+                crate::OPENAI_CHAT_MODELS
+                    .iter()
+                    .copied()
+                    .filter(|id| runtime.chat_models.contains_key(id))
+                    .collect(),
+            ),
             ui: Default::default(),
-            management,
-            connections,
+            management: runtime.management.clone(),
+            connections: runtime.connections.clone(),
             stop,
         })
 }
@@ -471,6 +483,7 @@ struct StartRun {
     run_key: String,
     time_zone: Option<String>,
     prompt: String,
+    model: Option<String>,
 }
 
 async fn start_run(
@@ -484,6 +497,11 @@ async fn start_run(
         ));
     }
     let defaults = state.defaults.clone();
+    if let Some(model) = &request.model
+        && !state.chat_models.contains(&model.as_str())
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "unknown chat model"));
+    }
     let zone = request
         .time_zone
         .as_deref()
@@ -493,12 +511,13 @@ async fn start_run(
     let (agent_id, run_id) = state
         .database(move |store| {
             store
-                .queue_chat_turn(
+                .queue_chat_turn_with_model(
                     request.chat_id,
                     &request.run_key,
                     &request.prompt,
                     &defaults,
                     zone,
+                    request.model.as_deref(),
                 )
                 .map_err(|error| match error {
                     QueueRunError::Conflict => ApiError(

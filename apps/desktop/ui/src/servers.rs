@@ -83,6 +83,7 @@ pub(crate) struct Servers {
     active: Profile,
     client: Option<Daemon>,
     status: Status,
+    chat_models: Vec<String>,
     form: Option<AddServer>,
     config_error: Option<String>,
     load: Option<Task<()>>,
@@ -181,6 +182,7 @@ impl Servers {
             html: html::HtmlSurface::default(),
             review: None,
             app_previews,
+            chat_models: Vec::new(),
             viewport: None,
             sidebar_expanded: None,
             history: None,
@@ -230,6 +232,7 @@ impl Servers {
         }
     }
     fn connect(&mut self, profile: Profile, cx: &mut Context<Self>) {
+        self.chat_models.clear();
         self.history = None;
         self.home.leave();
         self.stop_reader();
@@ -353,6 +356,7 @@ impl Servers {
     }
     fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
         match update {
+            Update::Models(models) => self.chat_models = models,
             Update::Snapshot {
                 chats,
                 runs,

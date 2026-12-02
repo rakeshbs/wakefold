@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::{AgentId, ChatId, RunId};
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 /// A failure to open workspace metadata or materialize a directory.
 #[derive(Debug, Error)]
@@ -326,7 +326,7 @@ impl WorkspaceStore {
             run
         } else {
             let agent_id = create_session(&tx, chat_id, false, None)?;
-            (insert_run(&tx, chat_id, agent_id, run_key)?, agent_id)
+            (insert_run(&tx, chat_id, agent_id, run_key, None)?, agent_id)
         };
         tx.commit()?;
         let workspace = RunWorkspace {
@@ -354,7 +354,7 @@ fn initialize_schema(db: &mut Connection, state: &Path) -> Result<(), WorkspaceE
     let version = schema_version(&tx)?;
     match version {
         SCHEMA_VERSION => {}
-        4 => {}
+        4 | 5 => {}
         2 | 3 => {
             if version == 2 {
                 tx.execute_batch("ALTER TABLE agent_sessions ADD COLUMN title TEXT")?;
@@ -381,8 +381,11 @@ fn initialize_schema(db: &mut Connection, state: &Path) -> Result<(), WorkspaceE
         }
         _ => return Err(WorkspaceError::IncompatibleDatabase(state.to_owned())),
     }
-    if version != SCHEMA_VERSION {
+    if version < 5 {
         tx.execute_batch(include_str!("workspace/delete_chats.sql"))?;
+    }
+    if version < 6 {
+        tx.execute_batch("ALTER TABLE agent_runs ADD COLUMN model_override TEXT")?;
     }
     let invalid: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
@@ -467,6 +470,7 @@ pub(crate) fn insert_run(
     chat: ChatId,
     agent: AgentId,
     key: &str,
+    model: Option<&str>,
 ) -> rusqlite::Result<RunId> {
     let has_run: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM agent_runs WHERE agent_id=?1 OR run_id=?1)",
@@ -479,8 +483,8 @@ pub(crate) fn insert_run(
         RunId::from(agent.get())
     };
     db.execute(
-        "INSERT INTO agent_runs(run_id,agent_id,chat_id,run_key) VALUES (?1,?2,?3,?4)",
-        params![run, agent, chat, key],
+        "INSERT INTO agent_runs(run_id,agent_id,chat_id,run_key,model_override) VALUES (?1,?2,?3,?4,?5)",
+        params![run, agent, chat, key, model],
     )?;
     Ok(run)
 }

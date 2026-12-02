@@ -299,6 +299,7 @@ fn chat_window(cx: &mut TestAppContext) {
                         s.chat.unwrap(),
                         Uuid::parse_str(&follow_up.run_key).unwrap(),
                         SECOND,
+                        None,
                     )
                     .await
                     .unwrap();

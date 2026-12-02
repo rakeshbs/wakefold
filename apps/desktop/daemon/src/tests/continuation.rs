@@ -7,7 +7,8 @@ const SECOND: &str = "Wait for my correction, then update the report.";
 const FIRST_ANSWER: &str = "I wrote the field report.";
 const SECOND_ANSWER: &str = "I updated the field report.";
 
-struct ReportProvider;
+const FOLLOW_UP_MODEL: &str = "gpt-6.2-sol";
+struct ReportProvider(&'static str);
 
 #[async_trait]
 impl Provider for ReportProvider {
@@ -24,6 +25,14 @@ impl Provider for ReportProvider {
             .messages
             .iter()
             .any(|message| matches!(message, Message::User(text) if text == SECOND));
+        assert_eq!(
+            self.0,
+            if follow_up {
+                FOLLOW_UP_MODEL
+            } else {
+                "report-test"
+            }
+        );
         if follow_up {
             assert!(request.messages.iter().any(|message|
                 matches!(message, Message::Assistant(ModelResponse::Final(text)) if text == FIRST_ANSWER)
@@ -118,9 +127,14 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
                 tools: vec![Box::new(SaveReport)],
             },
         )]);
-        let runtime = Runtime::build(config, skills, |_| Ok(Box::new(ReportProvider)))
-            .await
-            .unwrap();
+        let mut runtime = Runtime::build(config, skills, |_| {
+            Ok(Box::new(ReportProvider("report-test")))
+        })
+        .await
+        .unwrap();
+        runtime
+            .chat_models
+            .insert(FOLLOW_UP_MODEL, Box::new(ReportProvider(FOLLOW_UP_MODEL)));
         let listener = TcpListener::bind(runtime.bind).await.unwrap();
         std::fs::write(
             path.parent().unwrap().join("listen"),
@@ -147,6 +161,13 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
         let client = Client::builder().no_proxy().build().unwrap();
         let (daemon, address) = launch(&config, TEST).await;
         let chat = wakefold::ChatId::new_v4();
+        let catalog = client.get(format!("http://{address}/models")).send().await.unwrap()
+            .error_for_status().unwrap().json::<Value>().await.unwrap();
+        assert_eq!(catalog, json!({"models":[FOLLOW_UP_MODEL]}));
+        let invalid = client.post(format!("http://{address}/runs"))
+            .json(&json!({"chat_id":chat,"run_key":"write","prompt":FIRST,"model":"unknown"}))
+            .send().await.unwrap();
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
         let first =
             json!({"chat_id":chat,"run_key":"write","prompt":FIRST,"time_zone":"Asia/Kolkata"});
         let started = submit(&client, address, &first).await;
@@ -171,7 +192,7 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
         );
         let earlier = history(&client, address, chat).await;
 
-        let second = json!({"chat_id":chat,"run_key":"edit","prompt":SECOND});
+        let second = json!({"chat_id":chat,"run_key":"edit","prompt":SECOND,"model":FOLLOW_UP_MODEL});
         let continued = submit(&client, address, &second).await;
         assert_eq!(continued["agent_id"], started["agent_id"]);
         let second_id = continued["run_id"].as_i64().unwrap();
@@ -186,6 +207,10 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
             .await
             .unwrap();
         assert_eq!(busy.status(), StatusCode::CONFLICT);
+        let changed_retry = client.post(format!("http://{address}/runs"))
+            .json(&json!({"chat_id":chat,"run_key":"edit","prompt":SECOND}))
+            .send().await.unwrap();
+        assert_eq!(changed_retry.status(), StatusCode::CONFLICT);
         assert_eq!(submit(&client, address, &second).await, continued);
         drop(daemon);
 

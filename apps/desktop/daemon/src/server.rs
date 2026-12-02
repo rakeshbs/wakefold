@@ -36,9 +36,7 @@ async fn serve_runtime(
     let app = api::router(
         store,
         runtime.state_directory.join("workspaces"),
-        runtime.defaults.clone(),
-        runtime.management.clone(),
-        runtime.connections.clone(),
+        runtime,
         stop.clone(),
         remote.as_ref().map(|r| r.bearer.clone()),
     );
@@ -130,9 +128,13 @@ async fn drive(runtime: &Runtime, stop: &CancellationToken) -> Result<(), Daemon
                         chat_id = %run.chat_id, "dispatching ready run");
                     let settings = run.settings.as_deref()?;
                     let profile = runtime.profiles.get(settings)?;
+                    let provider = match run.model_override.as_deref() {
+                        Some(model) => runtime.chat_models.get(model)?.as_ref(),
+                        None => profile.provider.as_ref(),
+                    };
                     let (root, child) = shared_skills.get(settings)?;
                     Some(ScheduledRunConfig::new(
-                        profile.provider.as_ref(),
+                        provider,
                         if run.parent_agent_id.is_some() {
                             child
                         } else {

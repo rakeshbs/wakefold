@@ -84,6 +84,20 @@ impl WorkspaceStore {
         settings: &AgentSettings,
         time_zone: Option<chrono_tz::Tz>,
     ) -> Result<(AgentId, RunId), QueueRunError> {
+        self.queue_chat_turn_with_model(chat_id, run_key, task, settings, time_zone, None)
+    }
+
+    /// Admit a turn with an optional model override, saved with its retry key.
+    /// The chat's instructions, grants and ongoing runs keep their original settings.
+    pub fn queue_chat_turn_with_model(
+        &mut self,
+        chat_id: ChatId,
+        run_key: &str,
+        task: &str,
+        settings: &AgentSettings,
+        time_zone: Option<chrono_tz::Tz>,
+        model: Option<&str>,
+    ) -> Result<(AgentId, RunId), QueueRunError> {
         let tx = JournalTransaction::begin(&mut self.connection)?;
         if crate::workspace::chat_deleted(tx.sql(), chat_id)? {
             return Err(QueueRunError::Deleted);
@@ -93,13 +107,13 @@ impl WorkspaceStore {
         if let Some((run, agent)) = existing {
             let saved = crate::journal::run_prompt(tx.sql(), run)?;
             // Migrated requests may belong to a previously independent root.
-            let was_root: bool = tx.sql().query_row(
-                "SELECT parent_agent_id IS NULL AND settings_json IS NOT NULL
-                 FROM agent_sessions WHERE agent_id=?1",
-                [agent],
-                |row| row.get(0),
+            let (was_root, saved_model): (bool, Option<String>) = tx.sql().query_row(
+                "SELECT s.parent_agent_id IS NULL AND s.settings_json IS NOT NULL, r.model_override
+                 FROM agent_runs r JOIN agent_sessions s USING(agent_id) WHERE r.run_id=?1",
+                [run],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            if !was_root || saved.as_deref() != Some(task) {
+            if !was_root || saved.as_deref() != Some(task) || saved_model.as_deref() != model {
                 return Err(QueueRunError::Conflict);
             }
             if let Some(requested) = time_zone
@@ -130,7 +144,7 @@ impl WorkspaceStore {
         if time_zone.is_some() && time_zone != Some(zone_for_chat(&tx, chat_id)?) {
             return Err(QueueRunError::Conflict);
         }
-        let run = crate::workspace::insert_run(tx.sql(), chat_id, root, run_key)?;
+        let run = crate::workspace::insert_run(tx.sql(), chat_id, root, run_key, model)?;
         admit(&tx, run, root, None, task, settings)?;
         tx.commit()?;
         Ok((root, run))
@@ -265,20 +279,20 @@ pub(crate) fn spawn(
     key: &str,
     task: &str,
 ) -> Result<JsonValue, JournalError> {
-    let (chat, parent_run, saved): (ChatId, RunId, String) = tx
+    let (chat, parent_run, saved, model): (ChatId, RunId, String, Option<String>) = tx
         .sql()
         .query_row(
-            "SELECT s.chat_id, r.run_id, s.settings_json FROM agent_sessions s
+            "SELECT s.chat_id, r.run_id, s.settings_json, r.model_override FROM agent_sessions s
          JOIN agent_runs r USING(agent_id) WHERE s.agent_id=?1 AND s.settings_json IS NOT NULL
          AND s.parent_agent_id IS NULL AND r.status='runnable'",
             [parent],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()?
         .ok_or(JournalError::InvalidWait("only a root agent can spawn"))?;
     let child =
         crate::workspace::create_session(tx.sql(), chat, false, Some((parent, parent_run)))?;
-    let run = crate::workspace::insert_run(tx.sql(), chat, child, key)?;
+    let run = crate::workspace::insert_run(tx.sql(), chat, child, key, model.as_deref())?;
     tx.sql().execute(
         "UPDATE agent_sessions SET settings_json=?2 WHERE agent_id=?1",
         params![child, saved],
@@ -376,7 +390,7 @@ mod tests {
         }))
         .unwrap();
         store
-            .queue_root(chat, "root", "delegate", &settings, None)
+            .queue_chat_turn_with_model(chat, "root", "delegate", &settings, None, Some("selected"))
             .unwrap();
         let mut journal = store.open_journal(chat, "root").unwrap();
         let effect =
@@ -396,6 +410,15 @@ mod tests {
         };
         let child: AgentId = serde_json::from_value(result.value["agent_id"].clone()).unwrap();
         let tx = JournalTransaction::begin(&mut store.connection).unwrap();
+        let child_model: String = tx
+            .sql()
+            .query_row(
+                "SELECT model_override FROM agent_runs WHERE agent_id=?1",
+                [child],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(child_model, "selected");
         assert!(matches!(
             spawn(&tx, child, "nested", "grandchild"),
             Err(JournalError::InvalidWait("only a root agent can spawn"))

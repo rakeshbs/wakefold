@@ -40,6 +40,8 @@ pub struct ScheduledRun {
     pub parent_agent_id: Option<AgentId>,
     /// Settings saved at admission. Direct SDK runs supply their configuration through the host.
     pub settings: Option<Box<crate::AgentSettings>>,
+    /// Model selected for this turn, inherited by children it spawns.
+    pub model_override: Option<String>,
 }
 
 /// Configuration the host supplies when the scheduler resumes a run.
@@ -277,7 +279,7 @@ impl WorkspaceStore {
         let mut query = self.connection.prepare_cached(
             "SELECT r.agent_id, r.chat_id, r.run_key,
                     (SELECT event_json FROM run_events WHERE run_id=r.run_id ORDER BY sequence LIMIT 1),
-                    s.settings_json, s.parent_agent_id, r.run_id
+                    s.settings_json, s.parent_agent_id, r.run_id, r.model_override
              FROM agent_runs r JOIN agent_sessions s USING(agent_id)
              WHERE r.status='runnable' AND (NOT ?2 OR s.settings_json IS NOT NULL)
              ORDER BY r.run_id LIMIT ?1",
@@ -299,6 +301,7 @@ impl WorkspaceStore {
                     chat_id: row.get(1)?,
                     run_key: row.get(2)?,
                     parent_agent_id: row.get(5)?,
+                    model_override: row.get(7)?,
                     settings: row
                         .get::<_, Option<String>>(4)?
                         .map(|json| serde_json::from_str(&json))
