@@ -85,7 +85,7 @@ impl Activity {
                 })?;
                 entry.text = Some(update.to_owned());
             }
-            "tool_call_started" => entry.tool = Some(tool_name(data)?.to_owned()),
+            "tool_call_started" => entry.tool = Some(tool_name(&data["call"])?.to_owned()),
             "tool_call_completed" => entry.child_run = Some(data["value"]["run_id"].as_i64()?),
             _ => return None,
         }
@@ -93,8 +93,7 @@ impl Activity {
     }
 }
 
-pub(crate) fn tool_name(data: &Value) -> Option<&str> {
-    let call = &data["call"];
+pub(crate) fn tool_name(call: &Value) -> Option<&str> {
     let name = call["name"].as_str()?;
     if name == "call_tool" {
         return call["arguments"]["tool_name"]

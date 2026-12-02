@@ -2,6 +2,7 @@
 use super::{activity, *};
 use gpui::{PromptButton, PromptLevel};
 use std::collections::{BTreeMap, BTreeSet};
+mod events;
 
 #[cfg(test)]
 thread_local! { static TURNS_RENDERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
@@ -28,6 +29,7 @@ pub(super) struct Conversation {
     activity_expanded: BTreeMap<(i64, bool), bool>,
     tool_history: BTreeSet<i64>,
     show_events: bool,
+    event_detail: Option<(i64, u64)>,
     tool_detail: Option<(i64, u64)>,
     loaded: bool,
     /// When each turn, reply and file first appeared, so arrivals animate
@@ -55,6 +57,7 @@ impl Conversation {
         self.activity_expanded.clear();
         self.tool_history.clear();
         self.show_events = false;
+        self.event_detail = None;
         self.tool_detail = None;
         self.loaded = false;
         self.revealed.get_mut().clear();
@@ -583,12 +586,71 @@ impl Servers {
             .gap_1()
             .rounded_md()
             .bg(rgb(colors.sidebar));
-        for e in self.events.iter().rev() {
-            entries = entries.child(label(
-                format!("{}  ·  {}", e.sequence, e.event.kind.replace('_', " ")),
-                text::SMALL,
-                colors.muted,
-            ));
+        for (event, entry) in events::rows(&self.events) {
+            let key = (event.run_id, event.sequence);
+            let expanded = self.conversation.event_detail == Some(key);
+            let title = gpui::SharedString::from(entry.title);
+            let line = row()
+                .min_w_0()
+                .gap_2()
+                .child(label(event.sequence.to_string(), text::SMALL, colors.secondary).flex_none())
+                .child(
+                    label(title.clone(), text::SMALL, colors.text)
+                        .min_w_0()
+                        .flex_1(),
+                );
+            if let Some((name, value)) = entry.detail {
+                let toggle = hit(format!("event-detail-{}-{}", key.0, key.1))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("{title}, {name}"))
+                    .aria_expanded(expanded)
+                    .w_full()
+                    .gap_1()
+                    .py_1()
+                    .hover(move |row| row.bg(rgb(colors.tint)))
+                    .child(line.flex_1())
+                    .child(if expanded { Icon::Down } else { Icon::Right }.draw(12., colors.muted))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.conversation.event_detail = (!expanded).then_some(key);
+                        cx.notify();
+                    }));
+                entries = entries.child(toggle);
+                if expanded {
+                    let data = &event.event.data;
+                    let call_id = data
+                        .pointer("/call/id")
+                        .or_else(|| data.get("call_id"))
+                        .and_then(|id| id.as_str());
+                    entries = entries.child(
+                        column()
+                            .pl_4()
+                            .gap_1()
+                            .child(
+                                row()
+                                    .gap_2()
+                                    .child(heading(colors, name, text::SMALL))
+                                    .when_some(call_id, |row, id| {
+                                        row.child(
+                                            label(id.to_owned(), text::CAPTION, colors.secondary)
+                                                .truncate(),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                label(events::detail_text(value), text::SMALL, colors.text)
+                                    .font_family("monospace")
+                                    .id(format!("event-content-{}-{}", key.0, key.1))
+                                    .max_h(px(240.))
+                                    .overflow_y_scroll()
+                                    .debug_selector(move || {
+                                        format!("event-payload-{}-{}", key.0, key.1)
+                                    }),
+                            ),
+                    );
+                }
+            } else {
+                entries = entries.child(line.py_1());
+            }
         }
         entries
     }
@@ -597,6 +659,9 @@ impl Servers {
         let active = self.events_open(run);
         let list = column().gap_1().child(
             hit(format!("events-{run}"))
+                .role(gpui::Role::Button)
+                .aria_label("Run events")
+                .aria_expanded(active)
                 .py_1()
                 .gap_2()
                 .child(crate::motion::chevron(
@@ -875,9 +940,7 @@ impl Servers {
                                         .draw(12., colors.muted),
                                 )
                                 .child(label(
-                                    activity::tool_label(
-                                        crate::connection::tool_name(data).unwrap_or("tool"),
-                                    ),
+                                    events::call_label(&data["call"]),
                                     text::SMALL,
                                     colors.text,
                                 ))
@@ -892,7 +955,7 @@ impl Servers {
                                 .and_then(|id| id.as_str())
                                 .and_then(|id| results.get(id).copied());
                             for (name, value) in [
-                                ("Input", data.pointer("/call/arguments")),
+                                ("Input", events::arguments(&data["call"])),
                                 ("Result", result),
                             ] {
                                 if let Some(value) = value {
@@ -1272,6 +1335,41 @@ mod tests {
             approvals: vec![],
             artifacts: vec![],
         }
+    }
+
+    #[gpui::test]
+    fn run_event_payload_opens_and_closes_from_the_transcript(cx: &mut TestAppContext) {
+        cx.update(|app| app.set_reduce_motion(true));
+        let directory = tempfile::tempdir().unwrap();
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut server = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
+            server.load = None;
+            server.select_chat(Uuid::new_v4(), cx);
+            server.apply(snapshot(vec![run(1)]), cx);
+            server.follow_run(Some(1), cx);
+            let call =
+                serde_json::json!({"id":"load-1","name":"load_skill","arguments":{"name":"web"}});
+            server.apply(Update::Event(serde_json::from_value(serde_json::json!({
+                "run_id":1,"sequence":1,"event":{"kind":"tool_call_started","data":{"call":call}}
+            })).unwrap()),cx);
+            server
+        });
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        cx.run_until_parked();
+        for id in ["activity-1", "events-1", "event-detail-1-1"] {
+            let toggle = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(toggle.center(), Default::default());
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("event-payload-1-1").is_some());
+        let toggle = cx.debug_bounds("event-detail-1-1").unwrap();
+        cx.simulate_click(toggle.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("event-payload-1-1").is_none());
     }
 
     #[gpui::test]
