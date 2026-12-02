@@ -251,11 +251,7 @@ mod tests {
         };
         let mut ui = RunUi::default();
         ui.apply(
-            prepare(
-                "create",
-                "googledocs.create_document",
-                json!({"title":"Notes"}),
-            ),
+            prepare("create", "create_document", json!({"title":"Notes"})),
             1,
         );
         assert!(ui.google_docs.is_empty(), "a prepared call may still fail");
@@ -264,12 +260,29 @@ mod tests {
                 "create",
                 json!({
                     "ok":true, "data":{"documentId":"doc-1","title":"Notes"},
+                    "connection":{"service":"googledocs"},
                 }),
             )),
             2,
         );
         let created =
             json!([{"account":"local-account","document":"doc-1","title":"Notes","sequence":2}]);
+        assert_eq!(json!(ui.google_docs), created);
+
+        ui.apply(
+            prepare("other", "create_document", json!({"title":"Other"})),
+            3,
+        );
+        ui.apply(
+            RunEvent::ToolCallCompleted(ToolResult::new(
+                "other",
+                json!({
+                    "ok":true, "data":{"documentId":"other","title":"Other"},
+                    "connection":{"service":"other"},
+                }),
+            )),
+            4,
+        );
         assert_eq!(json!(ui.google_docs), created);
 
         let edit = |id| {
@@ -279,7 +292,7 @@ mod tests {
                 json!({"document_id":"doc-1"}),
             )
         };
-        ui.apply(edit("failed"), 3);
+        ui.apply(edit("failed"), 5);
         ui.apply(
             RunEvent::ToolCallCompleted(ToolResult::new(
                 "failed",
@@ -287,11 +300,11 @@ mod tests {
                     "ok":false, "error":{"message":"Permission denied"},
                 }),
             )),
-            4,
+            6,
         );
         assert_eq!(json!(ui.google_docs), created);
 
-        ui.apply(edit("edit"), 5);
+        ui.apply(edit("edit"), 7);
         ui.apply(
             RunEvent::ToolCallCompleted(ToolResult::new(
                 "edit",
@@ -299,12 +312,12 @@ mod tests {
                     "ok":true, "data":{"documentId":"doc-1","replies":[{}]},
                 }),
             )),
-            6,
+            8,
         );
         assert_eq!(
             json!(ui.google_docs),
             json!([{
-                "account":"local-account","document":"doc-1","title":"Notes","sequence":6,
+                "account":"local-account","document":"doc-1","title":"Notes","sequence":8,
             }])
         );
     }

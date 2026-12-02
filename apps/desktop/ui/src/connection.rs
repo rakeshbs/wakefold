@@ -718,7 +718,7 @@ impl Daemon {
                                 google_doc_call = call["id"].as_str().filter(|_| {
                                     tool_name(call) == Some("openconnector.execute_action")
                                         && call.pointer("/arguments/arguments/action").and_then(Value::as_str)
-                                            .is_some_and(|action| action.starts_with("googledocs."))
+                                            .is_some_and(|action| action.starts_with("googledocs.") || !action.contains('.'))
                                 }).map(str::to_owned);
                             }
                             let google_doc_changed = sequence > saved_sequence

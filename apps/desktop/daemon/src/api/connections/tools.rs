@@ -112,20 +112,29 @@ struct ProviderActions {
     actions: Vec<Action>,
 }
 
+struct ActionAccess {
+    account: Account,
+    action: String,
+    token: String,
+}
+
 impl Manager {
     async fn action_access(
         &self,
         account_id: &str,
-        action: &str,
-    ) -> Result<(Account, String), ApiError> {
+        mut action: String,
+    ) -> Result<ActionAccess, ApiError> {
         let account = self.account(account_id).await?;
+        if !action.contains('.') {
+            action = format!("{}.{action}", account.service);
+        }
         let token = self
             .grants
             .records
             .lock()
             .await
             .get(&account.id)
-            .and_then(|record| record.token_for(action))
+            .and_then(|record| record.token_for(&action))
             .map(str::to_owned)
             .ok_or(ApiError(
                 StatusCode::FORBIDDEN,
@@ -140,7 +149,11 @@ impl Manager {
         if account.auth_type == "oauth2" {
             self.verify_local_account(&account).await?;
         }
-        Ok((account, token))
+        Ok(ActionAccess {
+            account,
+            action,
+            token,
+        })
     }
 
     async fn available_actions(&self, service: &str) -> Result<Vec<Action>, ApiError> {
@@ -445,8 +458,8 @@ pub(super) async fn google_doc_preview(
             "Invalid Google document ID.",
         ));
     }
-    let (account, token) = manager
-        .action_access(&id, READ_ACTION)
+    let access = manager
+        .action_access(&id, READ_ACTION.to_owned())
         .await
         .map_err(|error| {
             if error.0 == StatusCode::FORBIDDEN {
@@ -460,8 +473,8 @@ pub(super) async fn google_doc_preview(
         })?;
     let result = crate::mcp::call_openconnector(
         &manager.origin,
-        token,
-        json!({"actionId": READ_ACTION, "connectionName": account.alias,
+        access.token,
+        json!({"actionId": access.action, "connectionName": access.account.alias,
                "input": {"id": document, "include_tabs_content": true}}),
     )
     .await
@@ -501,7 +514,7 @@ impl Tool for Execute {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             EXECUTE,
-            "Execute an action on a granted account using its provider schema. For gmail.send_email, use artifact_attachments to attach published revisions from this conversation without copying file contents into the chat.",
+            "Execute an action on a granted account using its provider schema. Use the action ID from list_actions, such as googledocs.create_document. A short ID is resolved within the selected account's service. For gmail.send_email, use artifact_attachments to attach published revisions from this conversation without copying file contents into the chat.",
             json!({
                 "type": "object",
                 "properties": {
@@ -534,12 +547,12 @@ impl Tool for Execute {
             ToolError::new("Enter the account, action and input from the Connections tool catalog.")
         })?;
         let manager = &self.0;
-        let (account, token) = manager
-            .action_access(&execution.account, &execution.action)
+        let access = manager
+            .action_access(&execution.account, execution.action)
             .await
             .map_err(tool_error)?;
         if !execution.artifact_attachments.is_empty() {
-            if execution.action != "gmail.send_email" || execution.artifact_attachments.len() > 10 {
+            if access.action != "gmail.send_email" || execution.artifact_attachments.len() > 10 {
                 return Err(ToolError::new(
                     "Published artifact attachments are available for Gmail sending, up to ten per message.",
                 ));
@@ -563,8 +576,8 @@ impl Tool for Execute {
                 .ok_or_else(|| ToolError::new("Gmail attachments must be an array."))?
                 .extend(attachments);
         }
-        let params = json!({ "actionId": execution.action, "connectionName": account.alias, "input": execution.input });
-        crate::mcp::call_openconnector(&manager.origin, token, params).await
+        let params = json!({ "actionId": access.action, "connectionName": access.account.alias, "input": execution.input });
+        crate::mcp::call_openconnector(&manager.origin, access.token, params).await
     }
 }
 
@@ -706,7 +719,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn google_doc_preview_reads_fresh_content_with_the_accounts_read_grant() {
+    async fn google_docs_resolves_granted_short_actions_and_reads_fresh_previews() {
         use axum::response::{IntoResponse, Response};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::net::TcpListener;
@@ -734,9 +747,21 @@ mod tests {
                 Some("notifications/initialized") => return StatusCode::ACCEPTED.into_response(),
                 Some("tools/call") => {
                     assert_eq!(request["params"]["name"], "execute_action");
+                    let arguments = &request["params"]["arguments"];
+                    if arguments["actionId"] == "googledocs.create_document" {
+                        assert_eq!(arguments["connectionName"], "work");
+                        assert_eq!(arguments["input"], json!({"title":"Notes"}));
+                        return Json(json!({"jsonrpc":"2.0","id":id,"result":{
+                            "content":[], "structuredContent":{"ok":true,
+                                "data":{"documentId":"doc-1","title":"Notes"},
+                                "connection":{"service":"googledocs"},
+                            },
+                        }}))
+                        .into_response();
+                    }
                     assert_eq!(
-                        request["params"]["arguments"],
-                        json!({
+                        arguments,
+                        &json!({
                             "actionId":"googledocs.get_document_by_id", "connectionName":"work",
                             "input":{"id":"doc-1","include_tabs_content":true},
                         })
@@ -817,7 +842,10 @@ mod tests {
                 first: Grant {
                     id: "grant".into(),
                     token: "account-read-token".into(),
-                    actions: BTreeSet::from([crate::google_docs::READ_ACTION.to_owned()]),
+                    actions: BTreeSet::from([
+                        crate::google_docs::READ_ACTION.to_owned(),
+                        "googledocs.create_document".to_owned(),
+                    ]),
                 },
                 additional: vec![],
             },
@@ -837,6 +865,20 @@ mod tests {
                     .as_str()
                     .unwrap()
                     .contains(&format!("<p>Draft {revision}</p>"))
+            );
+        }
+        let execute = Execute(manager.clone());
+        let args = |action: &str| {
+            json!({
+                "account":"account", "action":action, "input":{"title":"Notes"},
+            })
+        };
+        let created = execute.call(&args("create_document")).await.unwrap();
+        assert_eq!(created["data"]["documentId"], "doc-1");
+        for action in ["update_document_batch", "arxiv.create_document"] {
+            assert_eq!(
+                execute.call(&args(action)).await.unwrap_err().to_string(),
+                "This account action has not been granted in Paperwing Connections."
             );
         }
         server.abort();

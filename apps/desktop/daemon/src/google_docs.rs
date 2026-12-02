@@ -19,6 +19,7 @@ pub(crate) struct Reference {
 pub(crate) struct Action {
     account: String,
     target: Target,
+    unqualified: bool,
 }
 
 enum Target {
@@ -34,7 +35,12 @@ impl Action {
         }
         let arguments = call.arguments.get("arguments")?;
         let account = arguments["account"].as_str()?.to_owned();
-        let action = arguments["action"].as_str()?.strip_prefix("googledocs.")?;
+        let action = arguments["action"].as_str()?;
+        let (action, unqualified) = match action.split_once('.') {
+            Some(("googledocs", action)) => (action, false),
+            Some(_) => return None,
+            None => (action, true),
+        };
         let input = &arguments["input"];
         let target = match action {
             "create_document" | "create_document2" => Target::Created,
@@ -48,11 +54,18 @@ impl Action {
             // same document even for mutations that return no document metadata.
             _ => Target::Existing(input["document_id"].as_str()?.to_owned()),
         };
-        Some(Self { account, target })
+        Some(Self {
+            account,
+            target,
+            unqualified,
+        })
     }
 
     pub(crate) fn complete(self, result: &Value, sequence: u64) -> Option<Reference> {
         let data = result_data(result)?;
+        if self.unqualified && result["connection"]["service"] != "googledocs" {
+            return None;
+        }
         let document = match self.target {
             Target::Created => data["documentId"].as_str()?.to_owned(),
             Target::Copied => data["id"].as_str()?.to_owned(),
