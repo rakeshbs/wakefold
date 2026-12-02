@@ -241,6 +241,10 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
             SECOND_ANSWER
         );
 
+        let runs: Vec<Value> = client.get(format!("http://{address}/chats/{chat}/runs"))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(runs[0]["model"], "report-test");
+        assert_eq!(runs[1]["model"], FOLLOW_UP_MODEL);
         let events = history(&client, address, chat).await;
         assert_eq!(&events[..earlier.len()], earlier.as_slice());
         for (index, event) in events.iter().enumerate() {

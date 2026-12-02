@@ -5,7 +5,7 @@ use gpui::component::{
     menu::{DropdownMenu, PopupMenuItem},
 };
 
-fn model_label(id: &str) -> String {
+pub(super) fn model_label(id: &str) -> String {
     let Some((version, family)) = id.strip_prefix("gpt-").and_then(|id| id.rsplit_once('-')) else {
         return id.to_owned();
     };

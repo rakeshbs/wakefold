@@ -194,7 +194,7 @@ impl WorkspaceStore {
                             COALESCE(json_extract(event_json, '$.data.progress'),
                                      json_extract(event_json, '$.data.response.Progress'),
                                      json_extract(event_json, '$.data.response.ToolCalls.text')) <> '')
-                     )), last.sequence
+                     )), last.sequence, COALESCE(r.model_override, json_extract(s.settings_json, '$.model'))
              FROM agent_runs r JOIN agent_sessions s USING(agent_id)
              JOIN run_events last ON last.run_id=r.run_id AND last.sequence=(
                  SELECT MAX(sequence) FROM run_events WHERE run_id=r.run_id)
@@ -218,6 +218,7 @@ impl WorkspaceStore {
                 "reply_deleted": row.get::<_, bool>(10)?,
                 "activity": activity,
                 "latest_sequence": row.get::<_, u64>(12)?,
+                "model": row.get::<_, Option<String>>(13)?,
             }));
         }
         Ok(runs)

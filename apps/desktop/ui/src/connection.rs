@@ -48,6 +48,7 @@ pub struct Run {
     #[serde(default)]
     pub latest_sequence: u64,
     pub outcome: Option<String>,
+    pub model: Option<String>,
     pub task: String,
     pub status: String,
     #[serde(default)]

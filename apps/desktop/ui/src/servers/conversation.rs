@@ -41,6 +41,36 @@ pub(super) struct Conversation {
 /// Turns and the composer share a readable line length on wide windows.
 const CHAT_WIDTH: f32 = 760.;
 
+fn copy_message(id: String, title: &'static str, message: &str) -> Div {
+    use gpui::component::{Sizable, clipboard::Clipboard};
+    let button = Clipboard::new(gpui::SharedString::from(id.clone()))
+        .small()
+        .accessibility_label(title)
+        .tooltip(title)
+        .value(message.to_owned());
+    row().debug_selector(move || id.clone()).child(button)
+}
+
+fn reply_actions(run: &Run, outcome: &str, colors: crate::theme::Palette) -> Div {
+    row()
+        .gap_2()
+        .child(copy_message(
+            format!("copy-reply-{}", run.run_id),
+            "Copy reply",
+            outcome,
+        ))
+        .when_some(
+            run.model.as_deref().filter(|_| run.status == "completed"),
+            |row, model| {
+                row.child(label(
+                    models::model_label(model),
+                    text::CAPTION,
+                    colors.muted,
+                ))
+            },
+        )
+}
+
 pub(super) fn follow_if_near_bottom(scroll: &gpui::ScrollHandle) {
     if scroll.max_offset().y + scroll.offset().y < px(100.) {
         scroll.scroll_to_bottom();
@@ -795,23 +825,25 @@ impl Servers {
             }
             let view = cx.weak_entity();
             let chat = self.chat;
-            body = body.child(crate::motion::pop_in(
-                crate::markdown::markdown_with_artifact_links(
-                    colors,
-                    format!("reply-{id}"),
-                    outcome,
-                    move |artifact_id, app| {
-                        let _ = view.update(app, |server, cx| {
-                            if server.chat == chat {
-                                server.open_artifact_link(artifact_id, id, cx);
-                            }
-                        });
-                    },
-                ),
-                format!("reply-pop-{id}"),
-                self.conversation.arriving(format!("reply-{id}")),
-                12.,
-            ));
+            body = body
+                .child(crate::motion::pop_in(
+                    crate::markdown::markdown_with_artifact_links(
+                        colors,
+                        format!("reply-{id}"),
+                        outcome,
+                        move |artifact_id, app| {
+                            let _ = view.update(app, |server, cx| {
+                                if server.chat == chat {
+                                    server.open_artifact_link(artifact_id, id, cx);
+                                }
+                            });
+                        },
+                    ),
+                    format!("reply-pop-{id}"),
+                    self.conversation.arriving(format!("reply-{id}")),
+                    12.,
+                ))
+                .child(reply_actions(root, outcome, colors));
         }
         for a in &self.approvals {
             if let Some(requester) = std::iter::once(root)
@@ -851,10 +883,19 @@ impl Servers {
                 .into_any_element()
         };
         let arriving = self.conversation.arriving(format!("turn-{id}"));
-        let prompt = user_message(
-            crate::markdown::markdown(colors, format!("prompt-{id}"), &root.task),
-            colors,
-        );
+        let prompt = column()
+            .w_full()
+            .min_w_0()
+            .items_end()
+            .child(user_message(
+                crate::markdown::markdown(colors, format!("prompt-{id}"), &root.task),
+                colors,
+            ))
+            .child(row().pr(px(32. + space::MD)).child(copy_message(
+                format!("copy-prompt-{id}"),
+                "Copy message",
+                &root.task,
+            )));
         let answer = row()
             .w_full()
             .min_w_0()
@@ -922,7 +963,14 @@ impl Servers {
                         colors,
                         format!("assignment-{}", child.run_id),
                         &child.task,
-                    )),
+                    ))
+                    .when(!child.prompt_deleted, |col| {
+                        col.child(row().child(copy_message(
+                            format!("copy-prompt-{}", child.run_id),
+                            "Copy assignment",
+                            &child.task,
+                        )))
+                    }),
             );
         let id = child.run_id;
         if let Some(events) = self.dock.child_events(id) {
@@ -1029,7 +1077,8 @@ impl Servers {
                     colors,
                     format!("child-reply-{}", child.run_id),
                     outcome,
-                ));
+                ))
+                .child(reply_actions(child, outcome, colors));
         }
         for file in self
             .artifacts
@@ -1342,6 +1391,7 @@ mod tests {
     fn run(run_id: i64) -> Run {
         Run {
             run_id,
+            model: None,
             agent_id: 1,
             parent_agent_id: None,
             spawned_by_run_id: None,
@@ -1635,6 +1685,18 @@ mod tests {
         let from = point(code.left() + px(13.), code.center().y);
         let to = point(code.right() - px(8.), code.center().y);
         assert_eq!(copy_drag(&mut view, from, to), "    return value;");
+        for (button, original) in [
+            ("copy-prompt-1", "Compare two options"),
+            ("copy-reply-1", REPLY),
+            ("copy-prompt-2", "Independent assignment"),
+            ("copy-reply-2", "```\n    return value;\n```"),
+        ] {
+            let bounds = view.debug_bounds(button).unwrap();
+            view.simulate_click(bounds.center(), Modifiers::default());
+            let copied =
+                view.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()));
+            assert_eq!(copied.as_deref(), Some(original), "{button}");
+        }
     }
 
     #[gpui::test]
