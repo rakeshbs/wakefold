@@ -72,6 +72,7 @@ impl Provider for Forecast {
                     "explanations",
                     "scenarios",
                     "calculations",
+                    "Include an inline SVG on the first reply",
                 ] {
                     assert!(
                         dispatcher.description.contains(expected),

@@ -8,6 +8,8 @@ Verify the facts, units, and calculations before rendering. Include key assumpti
 
 ## SVG diagrams in Markdown
 
+Include an inline SVG on the first reply when the explanation depends on spatial arrangement, geometry, direction of movement, or the layout of a system. Do this without waiting for a request for an illustration. Examples include the Sun, Earth, and Moon positions that explain lunar phases, and the path water takes from a plant’s roots to its leaves. An OpenUI card can organize the explanation while the SVG shows the spatial relationship.
+
 Use a static SVG in the Markdown reply when a picture can explain something more clearly, such as a process, relationship, geometry, or system. Give the Markdown code fence the info string `svg diagram`. Put a complete SVG inside, with the SVG namespace, a viewBox, and a short title or description. Use self-contained shapes, text, and local markers with contrasting colors and readable labels. Explain the key takeaway in nearby prose. When the user asks for an SVG illustration, render the diagram inline. Use a regular `svg` fence when the user asks to see SVG source.
 
 When combining an OpenUI card and SVG illustrations, put the `svg diagram` blocks in the final Markdown message with their captions. Keep the card's fallback useful as text and describe the illustrations briefly there. Put each diagram in its own top-level code fence and include every illustration you refer to in the final message.
@@ -16,7 +18,7 @@ To place a card beside the prose or SVG it explains, put a standalone Markdown l
 
 ## OpenUI Lang
 
-For a progressive preview, write `tool_name` before `arguments` and put `id` and `program` before the fallback. In the program, define the header or main takeaway early, then define the remaining sections and data.
+The dispatcher takes `{"tool_name":"openui.render","arguments":{"id":"forecast","program":"…","fallback":"…"}}` for a progressive preview. Put all three card fields inside `arguments`, in the order shown. In the program, define the header or main takeaway early, then define the remaining sections and data.
 
 Write one assignment per line without fences. Start with `root = Card([child1, child2])`. References can be defined on subsequent lines. Strings and arrays use JSON syntax. Use these component signatures:
 
