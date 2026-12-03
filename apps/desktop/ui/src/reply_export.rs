@@ -58,4 +58,31 @@ mod tests {
         assert_eq!(std::fs::read(path)?, b"<svg><title>Diagram</title></svg>");
         Ok(())
     }
+
+    #[gpui::test]
+    fn reply_exports_write_the_native_picker_destination(cx: &mut gpui::TestAppContext) {
+        struct Preview;
+        impl gpui::Render for Preview {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::div()
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| Preview);
+        let directory = tempfile::tempdir().unwrap();
+        for (name, content) in [
+            ("diagram.svg", "<svg><title>Diagram</title></svg>"),
+            ("chart.csv", "\"Month\",\"Conservative\"\r\n\"Nov\",3\r\n"),
+        ] {
+            let path = directory.path().join(name);
+            cx.update(|window, app| save(name, content.as_bytes().to_vec(), window, app));
+            assert!(cx.did_prompt_for_new_path());
+            cx.simulate_new_path_selection(|_| Some(path.clone()));
+            cx.run_until_parked();
+            assert_eq!(std::fs::read_to_string(path).unwrap(), content);
+        }
+    }
 }
