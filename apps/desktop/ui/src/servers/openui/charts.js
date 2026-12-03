@@ -1,6 +1,6 @@
 (() => {
   const { React, openuiChatLibrary } = window.__OpenUI;
-  const { createElement: h, Fragment, useContext } = React;
+  const { createElement: h, Fragment, useContext, useState } = React;
   const ChartActions = React.createContext(null);
   const chartNames = [
     "BarChart", "HorizontalBarChart", "LineChart", "AreaChart", "RadarChart",
@@ -68,8 +68,51 @@
     return [data.headers, ...data.rows].map(row => row.map(escape).join(",")).join("\r\n") + "\r\n";
   }
 
+  function pointAtMark(name, variant, data, event) {
+    const selector = {
+      BarChart: ".openui-bar-chart-bar",
+      HorizontalBarChart: ".openui-horizontal-bar-chart-bar",
+      LineChart: ".openui-line-chart-dot",
+    }[name];
+    if (!selector || name === "HorizontalBarChart" && variant === "stacked") return null;
+    const marks = [...event.currentTarget.querySelectorAll(selector)];
+    const seriesCount = data.headers.length - 1;
+    if (marks.length !== data.rows.length * seriesCount) return null;
+    const direct = event.target.closest?.(selector);
+    const index = marks.indexOf(direct);
+    const matched = index >= 0 ? index : marks.findIndex(mark => {
+      const bounds = mark.getBoundingClientRect();
+      return bounds.width > 0 && bounds.height > 0 &&
+        event.clientX >= bounds.left && event.clientX <= bounds.right &&
+        event.clientY >= bounds.top && event.clientY <= bounds.bottom;
+    });
+    if (matched < 0) return null;
+    // Grouped bars follow category order. Stacks and lines follow series order.
+    const bySeries = name === "LineChart" || variant === "stacked" && name === "BarChart";
+    return bySeries
+      ? [matched % data.rows.length, 1 + Math.floor(matched / data.rows.length)]
+      : [Math.floor(matched / seriesCount), 1 + matched % seriesCount];
+  }
+
+  function chartPoint(name, props, data, selected) {
+    if (!selected) return null;
+    const [row, column] = selected;
+    const values = data.rows[row];
+    const value = values?.[column];
+    if (!Number.isFinite(value)) return null;
+    return {
+      chart: name,
+      label: name === "ScatterChart" ? String(values[1]) : String(values[0]),
+      series: name === "ScatterChart" ? values[0] : data.headers[column],
+      value,
+      x_label: props.xLabel,
+      y_label: name === "ScatterChart" ? data.headers[column] : props.yLabel,
+    };
+  }
+
   function ChartWithData({ name, original, args }) {
     const actions = useContext(ChartActions);
+    const [picked, setPicked] = useState(null);
     const chart = h(original, args);
     if (!actions || actions.streaming) return chart;
 
@@ -79,7 +122,16 @@
     if (data.headers.length < 2 || !data.rows.some(row => row.slice(1).some(Number.isFinite))) {
       return chart;
     }
-    return h(Fragment, null, chart,
+    const point = chartPoint(name, args.props, data, picked);
+    return h(Fragment, null,
+      h("div", { className: "reply-chart", onClick: event => {
+        const position = pointAtMark(name, args.props.variant, data, event);
+        if (position) setPicked(position);
+      } }, chart),
+      point && h("div", { className: "reply-chart-selection" },
+        h("span", { role: "status" }, [point.label, point.series, point.value].filter(v => v !== "").join(" · ")),
+        h("button", { type: "button", onClick: () => actions.ask(point) }, "Ask about this"),
+      ),
       h("details", { className: "reply-chart-data" },
         h("summary", null, "View data"),
         h("div", { className: "reply-chart-data-scroll" },
@@ -91,7 +143,13 @@
               h("tr", { key: index },
                 h("th", { scope: "row" }, row[0]),
                 ...row.slice(1).map((value, column) =>
-                  h("td", { key: column, tabIndex: 0 }, value ?? "—")
+                  h("td", { key: column }, value == null ? "—" :
+                    h("button", {
+                      type: "button", className: "reply-chart-value",
+                      "aria-label": [row[0], data.headers[column + 1], value].join(", "),
+                      "aria-pressed": picked?.[0] === index && picked?.[1] === column + 1,
+                      onClick: () => setPicked([index, column + 1]),
+                    }, value))
                 )
               )
             ))
@@ -102,13 +160,21 @@
     );
   }
 
+  function lineWithSelectablePoints(original) {
+    return function LineWithSelectablePoints(args) {
+      const line = original(args);
+      return line && React.cloneElement(line, { showDots: true });
+    };
+  }
+
   const components = { ...openuiChatLibrary.components };
   for (const name of chartNames) {
     const chart = components[name];
     if (chart) {
+      const original = name === "LineChart" ? lineWithSelectablePoints(chart.component) : chart.component;
       components[name] = {
         ...chart,
-        component: args => h(ChartWithData, { name, original: chart.component, args }),
+        component: args => h(ChartWithData, { name, original, args }),
       };
     }
   }

@@ -32,7 +32,51 @@ enum Message {
     Unavailable { revision: u32 },
     FollowUp { revision: u32, message: String },
     ExportCsv { revision: u32, csv: String },
+    AskAboutPoint { revision: u32, point: ChartPoint },
     Scroll { delta: f32 },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChartPoint {
+    chart: String,
+    label: String,
+    series: String,
+    value: f64,
+    x_label: Option<String>,
+    y_label: Option<String>,
+}
+
+impl ChartPoint {
+    fn question(&self, card: &str) -> Option<(String, String)> {
+        let label = self.label.trim();
+        if label.is_empty()
+            || !self.value.is_finite()
+            || [&*self.chart, label, &*self.series]
+                .into_iter()
+                .chain(self.x_label.as_deref())
+                .chain(self.y_label.as_deref())
+                .any(|text| text.len() > 512)
+        {
+            return None;
+        }
+        let suggested = format!("What explains the value for {label}?");
+        let mut details = vec![
+            format!("Chart point from {card} ({})", self.chart),
+            format!("Selected label: {label}"),
+            format!("Value: {}", self.value),
+        ];
+        for (field, value) in [
+            ("Series or scenario", Some(self.series.as_str())),
+            ("Category axis and period", self.x_label.as_deref()),
+            ("Metric and units", self.y_label.as_deref()),
+        ] {
+            if let Some(value) = value.filter(|value| !value.trim().is_empty()) {
+                details.push(format!("{field}: {value}"));
+            }
+        }
+        Some((suggested, details.join("\n")))
+    }
 }
 
 enum Display {
@@ -452,6 +496,15 @@ impl Servers {
             {
                 crate::reply_export::save("chart.csv", csv.into_bytes(), window, cx);
             }
+            Message::AskAboutPoint { revision, point }
+                if revision == view.revision
+                    && !view.streaming
+                    && matches!(view.display, Display::Visible(_)) =>
+            {
+                if let Some((question, details)) = point.question(&key.1) {
+                    self.compose_openui_question(&question, &details, window, cx);
+                }
+            }
             Message::Scroll { delta } if delta.is_finite() => {
                 self.conversation
                     .transcript
@@ -460,6 +513,32 @@ impl Servers {
                 cx.notify();
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chart_question_uses_the_selected_value_and_its_axis_context() {
+        let point: ChartPoint = serde_json::from_value(serde_json::json!({
+            "chart":"BarChart", "label":"Delhi", "series":"Annual average",
+            "value":62.4, "x_label":"Indian states, 2024", "y_label":"PM2.5 (µg/m³)",
+        }))
+        .unwrap();
+        let (question, details) = point.question("pollution").unwrap();
+        assert_eq!(question, "What explains the value for Delhi?");
+        for expected in [
+            "pollution",
+            "Delhi",
+            "Annual average",
+            "62.4",
+            "2024",
+            "PM2.5 (µg/m³)",
+        ] {
+            assert!(details.contains(expected), "{expected}");
         }
     }
 }

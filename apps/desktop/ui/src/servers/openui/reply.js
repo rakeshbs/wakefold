@@ -102,6 +102,7 @@
     const chartActions = {
       streaming,
       exportCsv: csv => post({ type: "export_csv", revision: currentRevision, csv }),
+      ask: point => post({ type: "ask_about_point", revision: currentRevision, point }),
     };
     return React.createElement(ChartActions.Provider, { value: chartActions }, React.createElement(Renderer, {
       library,

@@ -496,6 +496,30 @@ impl Servers {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn compose_openui_question(
+        &mut self,
+        question: &str,
+        details: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.chat_visible() {
+            return;
+        }
+        let Some(draft) = self.current_draft() else {
+            return;
+        };
+        draft.input.update(cx, |input, cx| {
+            let text = if input.text().trim().is_empty() {
+                format!("{question}\n\n{details}")
+            } else {
+                details.to_owned()
+            };
+            input.append_reference(&text, window, cx);
+        });
+    }
+
     fn set_paused(&mut self, run_id: i64, paused: bool, cx: &mut Context<Self>) {
         if !self.composer_ready()
             || !self.active_root().is_some_and(|r| {
@@ -1893,6 +1917,41 @@ mod tests {
         let after = cx.debug_bounds("reply-1-part-1").unwrap();
         assert!(before.bottom() <= card.top());
         assert!(card.bottom() <= after.top());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn a_chart_followup_stays_editable_in_the_current_composer(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let chat = Uuid::new_v4();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut server = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
+            server.load = None;
+            server.select_chat(chat, cx);
+            server.apply(snapshot(vec![run(1)]), cx);
+            server
+        });
+        cx.update(|window, app| {
+            view.update(app, |server, cx| {
+                server.compose_openui_question(
+                    "Why is Delhi higher?",
+                    "Selected label: Delhi\nValue: 62.4",
+                    window,
+                    cx,
+                );
+                let draft = server.current_draft().unwrap();
+                assert_eq!(
+                    draft.input.read(cx).text().trim(),
+                    "Why is Delhi higher?\n\nSelected label: Delhi\nValue: 62.4"
+                );
+                assert!(!draft.sending);
+                assert_eq!(server.chat, Some(chat));
+            })
+        });
     }
 
     #[gpui::test]
