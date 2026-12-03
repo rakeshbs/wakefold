@@ -13,11 +13,25 @@
     text-shadow: none;
     text-decoration-color: transparent;
   }
+  .reply-chart-data { font: inherit; margin: 0 0 4px; }
+  .reply-chart-data > summary { cursor: pointer; width: fit-content; }
+  .reply-chart-data-scroll { overflow: auto; max-height: 280px; margin: 8px 0; }
+  .reply-chart-data table { border-collapse: collapse; width: 100%; text-align: left; }
+  .reply-chart-data th, .reply-chart-data td {
+    border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+    padding: 5px 8px;
+  }
+  .reply-chart-data button {
+    color: inherit; font: inherit; background: transparent; cursor: pointer;
+    border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+    border-radius: 5px; padding: 3px 9px;
+  }
 </style>
 </head>
 <body>
 <main id="reply"></main>
 <script nonce="__NONCE__">__OPENUI_RUNTIME__</script>
+<script nonce="__NONCE__">__CHART_SCRIPT__</script>
 <script nonce="__NONCE__">__REPLY_SCRIPT__</script>
 </body>
 </html>

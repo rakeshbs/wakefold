@@ -1,5 +1,6 @@
 (() => {
-  const { React, createRoot, Renderer, openuiChatLibrary } = window.__OpenUI;
+  const { React, createRoot, Renderer } = window.__OpenUI;
+  const { ChartActions, library } = window.PaperwingCharts;
   const reply = document.getElementById("reply");
   const root = createRoot(reply);
   const post = (message) => window.ipc.postMessage(JSON.stringify(message));
@@ -15,6 +16,9 @@
   window.addEventListener("wheel", (event) => {
     if (event.ctrlKey || Math.abs(event.deltaY) < Math.abs(event.deltaX)) return;
     if (event.target instanceof Element && event.target.closest("select, input[type=range]")) return;
+    const scroll = event.target instanceof Element && event.target.closest(".reply-chart-data-scroll");
+    if (scroll && (event.deltaY < 0 ? scroll.scrollTop > 0 :
+      scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight)) return;
     event.preventDefault();
     const factor = event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? innerHeight : 1;
     post({ type: "scroll", delta: event.deltaY * factor });
@@ -95,8 +99,12 @@
 
   function Reply({ program, currentRevision, animate, streaming }) {
     React.useLayoutEffect(() => animate ? typeSections() : undefined, [animate]);
-    return React.createElement(Renderer, {
-      library: openuiChatLibrary,
+    const chartActions = {
+      streaming,
+      exportCsv: csv => post({ type: "export_csv", revision: currentRevision, csv }),
+    };
+    return React.createElement(ChartActions.Provider, { value: chartActions }, React.createElement(Renderer, {
+      library,
       response: program,
       isStreaming: streaming,
       onAction: streaming ? undefined : followUp,
@@ -105,7 +113,7 @@
           post({ type: "unavailable", revision: currentRevision });
         }
       },
-    });
+    }));
   }
 
   window.setPaperwingTheme = (theme) => { document.documentElement.dataset.openuiTheme = theme; };

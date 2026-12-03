@@ -12,6 +12,7 @@ use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
 type Key = (i64, String);
 
 const MAX_HEIGHT: f32 = 4000.;
+const MAX_CSV_BYTES: usize = 192 * 1024;
 
 pub(super) fn arrival_key(run: i64, reply: &str) -> String {
     format!("openui-{run}-{reply}")
@@ -30,6 +31,7 @@ enum Message {
     Height { revision: u32, height: f32 },
     Unavailable { revision: u32 },
     FollowUp { revision: u32, message: String },
+    ExportCsv { revision: u32, csv: String },
     Scroll { delta: f32 },
 }
 
@@ -68,6 +70,7 @@ impl ReplyView {
         let page = include_str!("openui/reply.html")
             .replace("__NONCE__", &Uuid::new_v4().simple().to_string())
             .replace("__REPLY_SCRIPT__", include_str!("openui/reply.js"))
+            .replace("__CHART_SCRIPT__", include_str!("openui/charts.js"))
             .replace(
                 "__OPENUI_STYLES__",
                 include_str!("openui/vendor/openui-styles.css"),
@@ -83,7 +86,7 @@ impl ReplyView {
             .with_navigation_handler(|url| matches!(url.as_str(), "about:blank" | "about:srcdoc"))
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
             .with_ipc_handler(move |request| {
-                if request.body().len() <= 16_384
+                if request.body().len() <= 256 * 1024
                     && let Ok(message) = serde_json::from_str(request.body())
                 {
                     let _ = tx.try_send(message);
@@ -440,6 +443,14 @@ impl Servers {
                     && (1..=8192).contains(&message.trim().len()) =>
             {
                 self.send_openui_followup(&message, window, cx);
+            }
+            Message::ExportCsv { revision, csv }
+                if revision == view.revision
+                    && !view.streaming
+                    && matches!(view.display, Display::Visible(_))
+                    && (1..=MAX_CSV_BYTES).contains(&csv.len()) =>
+            {
+                crate::reply_export::save("chart.csv", csv.into_bytes(), window, cx);
             }
             Message::Scroll { delta } if delta.is_finite() => {
                 self.conversation
