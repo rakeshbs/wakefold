@@ -9792,6 +9792,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "percent-encoding",
  "reqwest",
+ "roxmltree 0.21.2",
  "rustls",
  "rustls-platform-verifier",
  "serde",

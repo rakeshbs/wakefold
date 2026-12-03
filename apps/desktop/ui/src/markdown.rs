@@ -1,4 +1,6 @@
 //! Render chat and artifact Markdown as selectable, read-only documents.
+mod svg;
+
 use crate::theme::Palette;
 use gpui::base::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView,
@@ -33,6 +35,7 @@ static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
     MarkdownExtensions::default()
         .raw_html(false)
         .plugin(ImageDescription)
+        .plugin(svg::SvgDiagram)
 });
 
 pub(crate) fn markdown(colors: Palette, id: impl Into<SharedString>, source: &str) -> Div {
