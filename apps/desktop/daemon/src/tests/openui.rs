@@ -16,6 +16,12 @@ base = Button("Base case", @Set($scenario, "base"), "secondary")
 conservative = Button("Conservative", @Set($scenario, "conservative"), "secondary")
 explain = Button("Explain assumptions", @ToAssistant("Explain the assumptions behind the selected forecast.", $scenario), "primary")"#;
 
+const EXPLANATION: &str = r#"root = Card([heading, steps])
+heading = CardHeader("How a library hold works")
+steps = Steps([queue, notice])
+queue = StepsItem("Join the queue", "Request a copy of the book.")
+notice = StepsItem("Get notified", "Pick up the book once a copy becomes available.")"#;
+
 struct Forecast;
 
 #[async_trait]
@@ -24,24 +30,68 @@ impl Provider for Forecast {
         &self,
         request: ModelRequest<'_>,
     ) -> Result<ModelResponse, ProviderError> {
+        let prompt = request.messages.iter().rev().find_map(|message| {
+            if let Message::User(text) = message {
+                Some(text.as_str())
+            } else {
+                None
+            }
+        });
+        let explanation = prompt == Some("How does a library hold work?");
+        let (id, program, fallback) = if explanation {
+            (
+                "library",
+                EXPLANATION,
+                "Place a hold and pick it up after the library notifies you.",
+            )
+        } else {
+            (
+                "forecast",
+                PROGRAM,
+                "December growth reaches 8% in the base case and 3% in the conservative case.",
+            )
+        };
         Ok(match request.messages.last() {
             Some(Message::User(message)) if message.contains("Explain the assumptions") => {
-                let scenario = if message.contains("conservative") { "conservative" } else { "base" };
+                let scenario = if message.contains("conservative") {
+                    "conservative"
+                } else {
+                    "base"
+                };
                 ModelResponse::Final(format!("Here are the {scenario} forecast assumptions."))
             }
             Some(Message::Developer(_)) | Some(Message::User(_)) => {
-                ToolCall::new("load", "load_skill", json!({"name": "ui"})).into()
+                let dispatcher = request
+                    .tools
+                    .iter()
+                    .find(|tool| tool.name == "call_tool")
+                    .expect("the built-in OpenUI tool is advertised through call_tool");
+                for expected in [
+                    "openui.render",
+                    "Use OpenUI whenever",
+                    "explanations",
+                    "scenarios",
+                    "calculations",
+                ] {
+                    assert!(
+                        dispatcher.description.contains(expected),
+                        "the initial model request must include {expected}"
+                    );
+                }
+                dispatch(
+                    "present",
+                    "openui.render",
+                    json!({
+                        "id": id,
+                        "program": program,
+                        "fallback": fallback
+                    }),
+                )
+                .into()
             }
-            Some(Message::Tool(result)) if result.call_id.as_str() == "load" => dispatch(
-                "present", "ui.openui", json!({
-                    "id": "forecast",
-                    "program": PROGRAM,
-                    "fallback": "December growth reaches 8% in the base case and 3% in the conservative case."
-                }),
-            ).into(),
             Some(Message::Tool(result)) if result.call_id.as_str() == "present" => {
-                assert_eq!(result.value, json!({"kind": "ui_openui", "id": "forecast"}));
-                ModelResponse::Final("The chart shows both revenue scenarios.".into())
+                assert_eq!(result.value, json!({"kind": "ui_openui", "id": id}));
+                ModelResponse::Final(fallback.into())
             }
             message => panic!("Unexpected forecast model turn: {message:?}"),
         })
@@ -86,7 +136,38 @@ async fn rich_reply_survives_restart() -> Result<(), DaemonError> {
         )?;
         let client = Client::builder().no_proxy().build()?;
         let chat = wakefold::ChatId::new_v4();
+        let legacy_chat = wakefold::ChatId::new_v4();
+        let directory = state.path().join("state");
+        std::fs::create_dir_all(&directory)?;
+        let legacy_settings = serde_json::from_value(json!({
+            "model": "forecast",
+            "max_model_turns": 10,
+            "token_budget": 100,
+            "catalog": {"ui": "Present native comparisons and choices."},
+            "tool_grants": {"ui.openui": "allow"}
+        }))?;
+        let (_, legacy_run) = wakefold::WorkspaceStore::open(directory)?.queue_chat_turn(
+            legacy_chat,
+            "library",
+            "How does a library hold work?",
+            &legacy_settings,
+            None,
+        )?;
         let (daemon, addr) = launch(&config, TEST).await;
+        until_event(addr, legacy_run.get(), "run_finished").await;
+        let legacy_reply: Value = client
+            .get(format!(
+                "http://{addr}/chats/{legacy_chat}/runs?openui=true"
+            ))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(
+            legacy_reply[0]["ui_blocks"][0]["reply"]["program"],
+            EXPLANATION
+        );
         let started = submit(
             &client,
             addr,

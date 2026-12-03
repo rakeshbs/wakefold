@@ -1,0 +1,45 @@
+# OpenUI replies
+
+Use OpenUI whenever its components can express a user-facing reply clearly. This applies to explanations, scenarios, calculations, procedures, recommendations, comparisons, and questions as well as data. Call `openui.render` through `call_tool` without waiting for the user to name OpenUI. Requests to plot, chart, or graph something should get a chart once the values are available.
+
+Give the main answer up front. Use steps for a process, sections for a layered explanation, tabs for alternate cases, and charts or tables for the relationships they show well. Use a callout for a result or a constraint. Add controls when the user can change an assumption, explore a case, or make a choice. Use Markdown when requested or when it reads better, such as a short conversational reply or verbatim passage.
+
+Verify the facts, units, and calculations before rendering. Include key assumptions and relevant sources. Give a readable Markdown fallback with the substance of the reply. Keep the final message useful on its own and avoid repeating the full card where the client can display it.
+
+## OpenUI Lang
+
+Write one assignment per line without fences. Start with `root = Card([child1, child2])`. References can be defined on subsequent lines. Strings and arrays use JSON syntax. Use these component signatures:
+
+- `CardHeader(title, subtitle?)`, `TextContent(text)`, `Callout(variant, title, description)` with variant `info`, `warning`, `error`, `success`, or `neutral`.
+- `Steps([StepsItem(title, details), ...])`, `ListBlock([ListItem(title, subtitle?), ...])`.
+- `SectionBlock([SectionItem(id, title, [children]), ...])`, `Tabs([TabItem(id, label, [children]), ...])`.
+- `Table([Col(label, values), ...])`, `BarChart(labels, [Series(name, numbers), ...])`, `LineChart(labels, [Series(name, numbers), ...])`.
+- `Buttons([Button(label, action, variant?), ...])` with variant `primary` or `secondary`.
+- `Form(name, buttons, [FormControl(label, input), ...])` with `Input(name, placeholder?)` or `Select(name, [SelectItem(value, label), ...])`.
+
+Use `@Set($variable, value)` for local changes. Use `@ToAssistant(message, optionalContext)` for follow-ups and write a complete user-facing request. Read a variable in a conditional with `$variable == "value" ? first : second`. Use `ui.ask` if the current run needs to pause for an answer. Reuse the block ID to update a reply in this run.
+
+For an explanation:
+
+```text
+root = Card([heading, steps])
+heading = CardHeader("How a library hold works", "You get a pickup notice once a copy is available.")
+steps = Steps([queue, notice, pickup])
+queue = StepsItem("Join the queue", "Place a hold on the book.")
+notice = StepsItem("Watch for the notice", "The library sets aside a copy when it becomes your turn.")
+pickup = StepsItem("Pick up the book", "Bring your library card before the pickup deadline.")
+```
+
+For an interactive scenario:
+
+```text
+root = Card([heading, chart, actions])
+$scenario = "base"
+heading = CardHeader("Quarterly revenue outlook", "Year-over-year growth (%)")
+chart = BarChart(["Oct", "Nov", "Dec"], [forecast])
+forecast = $scenario == "base" ? Series("Base case", [4, 6, 8]) : Series("Conservative", [1, 2, 3])
+actions = Buttons([base, low, explain])
+base = Button("Base case", @Set($scenario, "base"), "secondary")
+low = Button("Conservative", @Set($scenario, "conservative"), "secondary")
+explain = Button("Explain assumptions", @ToAssistant("Explain the assumptions behind the selected revenue forecast.", $scenario), "primary")
+```

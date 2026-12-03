@@ -10,9 +10,9 @@ use crate::{
     ToolError, ToolOutput, ToolRecovery, ToolResult, ToolSpec, WaitOn,
 };
 
-/// A named group of tools the agent can load together.
+/// A named group of tools the host can expose on demand or from the first model turn.
 ///
-/// The loader shows the model the skill's name and short description at startup.
+/// The loader describes on-demand skills, and the dispatcher describes built-in skills.
 /// Tool names are local to their skill. Skill and local tool names may contain
 /// ASCII letters, digits, underscores, and hyphens.
 #[derive(Clone, Copy)]
@@ -21,6 +21,7 @@ pub struct Skill<'a> {
     description: &'a str,
     tools: &'a [&'a dyn Tool],
     instructions: Option<&'a str>,
+    built_in: bool,
 }
 
 impl<'a> Skill<'a> {
@@ -36,6 +37,7 @@ impl<'a> Skill<'a> {
             description,
             tools,
             instructions: None,
+            built_in: false,
         }
     }
 
@@ -46,6 +48,23 @@ impl<'a> Skill<'a> {
             description,
             tools: &[],
             instructions: Some(instructions),
+            built_in: false,
+        }
+    }
+
+    /// Expose granted tools and their instructions from the first model turn.
+    pub fn built_in(
+        name: &'a str,
+        description: &'a str,
+        instructions: &'a str,
+        tools: &'a [&'a dyn Tool],
+    ) -> Self {
+        Self {
+            name,
+            description,
+            tools,
+            instructions: Some(instructions),
+            built_in: true,
         }
     }
 }
@@ -56,6 +75,7 @@ impl fmt::Debug for Skill<'_> {
             .field("name", &self.name)
             .field("description", &self.description)
             .field("tool_count", &self.tools.len())
+            .field("built_in", &self.built_in)
             .finish()
     }
 }
@@ -84,6 +104,7 @@ pub(crate) enum ToolExecution {
 struct AvailableSkill<'a> {
     tools: Vec<(ToolSpec, &'a dyn Tool)>,
     instructions: Option<&'a str>,
+    built_in: bool,
 }
 
 pub(crate) struct RunSkills<'a> {
@@ -96,6 +117,10 @@ pub(crate) struct RunSkills<'a> {
 impl<'a> RunSkills<'a> {
     pub(crate) fn new(skills: &[Skill<'a>], options: &RunOptions) -> Result<Self, RunError> {
         let mut available = BTreeMap::new();
+        let mut handlers = BTreeMap::new();
+        let mut dispatcher_description = String::from(
+            "Execute an available skill tool. Supply its qualified name as tool_name and arguments matching its schema.",
+        );
         let mut description = String::from(
             "Load a skill by name to receive its instructions or tool definitions. Use call_tool with a returned name as tool_name and the tool arguments on subsequent turns. Available skills:",
         );
@@ -112,7 +137,27 @@ impl<'a> RunSkills<'a> {
                 }
                 tools.push((spec, tool));
             }
-            if skill.instructions.is_some()
+            if skill.built_in {
+                let granted: Vec<_> = tools
+                    .iter()
+                    .filter(|(spec, _)| options.tool_grant(&spec.name).is_some())
+                    .map(|(spec, tool)| {
+                        handlers.insert(spec.name.clone(), (spec.recovery, *tool));
+                        spec
+                    })
+                    .collect();
+                if !granted.is_empty() {
+                    write!(
+                        dispatcher_description,
+                        "\n\nBuilt-in skill {} is already available. {}\n{}\nTool definitions: {}",
+                        skill.name,
+                        skill.description,
+                        skill.instructions.unwrap_or_default(),
+                        json!(granted),
+                    )
+                    .expect("writing a skill description into a String succeeds");
+                }
+            } else if skill.instructions.is_some()
                 || !options.has_tool_allowlist()
                 || tools
                     .iter()
@@ -135,6 +180,7 @@ impl<'a> RunSkills<'a> {
                     AvailableSkill {
                         tools,
                         instructions: skill.instructions,
+                        built_in: skill.built_in,
                     },
                 )
                 .is_some()
@@ -157,7 +203,11 @@ impl<'a> RunSkills<'a> {
         };
         let dispatcher = ModelToolSpec {
             name: DISPATCHER.into(),
-            description: "Execute a tool from a loaded skill. Supply its qualified name as tool_name and arguments matching the schema returned by load_skill.".into(),
+            description: if handlers.is_empty() {
+                "Execute a tool from a loaded skill. Supply its qualified name as tool_name and arguments matching the schema returned by load_skill.".into()
+            } else {
+                dispatcher_description
+            },
             argument_schema: json!({
                 "type": "object",
                 "properties": {
@@ -173,7 +223,7 @@ impl<'a> RunSkills<'a> {
             available,
             loaded: Vec::new(),
             built_in_tool_specs: vec![loader, dispatcher],
-            handlers: BTreeMap::new(),
+            handlers,
         })
     }
 
@@ -191,10 +241,14 @@ impl<'a> RunSkills<'a> {
         }
         let (name, _) = self.dispatch_arguments(call)?;
         let skill_visible = name.split_once('.').is_some_and(|(skill, _)| {
-            self.loaded
-                .iter()
-                .take(loaded_at_request)
-                .any(|loaded| loaded == skill)
+            self.available
+                .get(skill)
+                .is_some_and(|entry| entry.built_in)
+                || self
+                    .loaded
+                    .iter()
+                    .take(loaded_at_request)
+                    .any(|loaded| loaded == skill)
         });
         if !skill_visible || !self.handlers.contains_key(name) {
             return Err(ToolError::new(format!(
@@ -209,21 +263,25 @@ impl<'a> RunSkills<'a> {
             .available
             .get(name)
             .ok_or_else(|| ToolError::new(format!("skill {name} is unavailable to this agent")))?;
-        if let Some(instructions) = skill.instructions {
-            return Ok(json!({"loaded": name, "instructions": instructions, "tools": []}));
-        }
         let granted = skill
             .tools
             .iter()
             .map(|(spec, _)| spec)
             .filter(|spec| options.tool_grant(&spec.name).is_some())
             .collect::<Vec<_>>();
-        if options.has_tool_allowlist() && granted.is_empty() {
+        if options.has_tool_allowlist()
+            && granted.is_empty()
+            && (skill.built_in || skill.instructions.is_none())
+        {
             return Err(ToolError::new(format!(
                 "skill {name} is unavailable to this agent"
             )));
         }
-        Ok(json!({ "loaded": name, "tools": granted }))
+        let mut definitions = json!({ "loaded": name, "tools": granted });
+        if let Some(instructions) = skill.instructions {
+            definitions["instructions"] = json!(instructions);
+        }
+        Ok(definitions)
     }
 
     pub(crate) fn recovery(&self, call: &ToolCall) -> Result<ToolRecovery, ToolError> {
@@ -398,5 +456,35 @@ mod tests {
         );
         skills.activate("reports").unwrap();
         assert!(skills.handlers.is_empty());
+    }
+
+    #[test]
+    fn a_built_in_skill_advertises_only_granted_tools_and_is_immediately_callable() {
+        let tool = crate::TimerWait;
+        let tools: [&dyn Tool; 1] = [&tool];
+        let skill = Skill::built_in("clock", "Use timers", "Use a timer for a delay.", &tools);
+        let name = format!("clock.{}", tool.spec().name);
+        let call = ToolCall::new(
+            "first",
+            DISPATCHER,
+            json!({"tool_name": name, "arguments": {}}),
+        );
+
+        let allowed = RunOptions::new(3);
+        let skills = RunSkills::new(&[skill], &allowed).unwrap();
+        let dispatch = &skills.built_in_tool_specs[1].description;
+        assert!(dispatch.contains("Use a timer for a delay."));
+        assert!(dispatch.contains(&name));
+        skills.validate_call(&call, 0).unwrap();
+
+        let denied = allowed.with_tool_grants([]);
+        let skills = RunSkills::new(&[skill], &denied).unwrap();
+        assert!(
+            !skills.built_in_tool_specs[1]
+                .description
+                .contains("Use a timer")
+        );
+        assert!(skills.validate_call(&call, 0).is_err());
+        assert!(skills.definitions("clock", &denied).is_err());
     }
 }

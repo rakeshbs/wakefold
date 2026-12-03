@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use wakefold::{Provider, RunOptions, SendMessage, TimerWait, Tool, ToolGrant, WaitForMessage};
 
 use crate::DaemonError;
+use crate::chat_ui::{OPENUI_LEGACY_TOOL, OPENUI_SKILL, OPENUI_TOOL};
 use crate::mcp::{McpServer, ServerConfig};
 use crate::openconnector;
 #[cfg(feature = "sandbox")]
@@ -128,6 +129,7 @@ pub(crate) struct Runtime {
     openconnector: Option<openconnector::Companion>,
     pub(crate) connections: Option<Arc<crate::api::connections::Manager>>,
     pub(crate) managed_openconnector: bool,
+    pub(crate) built_in_openui: bool,
     pub(crate) chat_titles: bool,
     #[cfg(feature = "sandbox")]
     pub(crate) sandbox: Option<Arc<Sandbox>>,
@@ -309,6 +311,12 @@ impl Runtime {
         skills
             .entry("artifacts".into())
             .or_insert_with(|| crate::files::skill(publish));
+        let built_in_openui = if let Entry::Vacant(slot) = skills.entry(OPENUI_SKILL.into()) {
+            slot.insert(crate::chat_ui::openui_skill());
+            true
+        } else {
+            false
+        };
         let managed_openconnector = if let (Some(manager), Entry::Vacant(slot)) =
             (connections.as_ref(), skills.entry(tools::SKILL.into()))
         {
@@ -360,6 +368,14 @@ impl Runtime {
             .iter()
             .map(|(name, s)| (name.clone(), s.description.clone()))
             .collect();
+        if built_in_openui
+            && let Some(previous) = defaults.tool_grants.get(OPENUI_LEGACY_TOOL).copied()
+        {
+            defaults
+                .tool_grants
+                .entry(OPENUI_TOOL.into())
+                .or_insert(previous);
+        }
         let mut grants = BTreeMap::new();
         for (name, skill) in &skills {
             for tool in &skill.tools {
@@ -430,7 +446,28 @@ impl Runtime {
                                 } else {
                                     None
                                 }
-                            })),
+                            }))
+                            .chain(
+                                defaults
+                                    .tool_grants
+                                    .get(OPENUI_TOOL)
+                                    .filter(|_| {
+                                        built_in_openui
+                                            && !settings.tool_grants.contains_key(OPENUI_TOOL)
+                                    })
+                                    .map(|current| {
+                                        let grant = if *current == ToolGrant::RequireApproval {
+                                            *current
+                                        } else {
+                                            settings
+                                                .tool_grants
+                                                .get(OPENUI_LEGACY_TOOL)
+                                                .copied()
+                                                .unwrap_or(*current)
+                                        };
+                                        (OPENUI_TOOL, grant)
+                                    }),
+                            ),
                     );
                 if let Some(limit) = settings.context_byte_budget {
                     options = options.with_context_byte_budget(limit.get());
@@ -455,6 +492,7 @@ impl Runtime {
             openconnector: None,
             connections,
             managed_openconnector,
+            built_in_openui,
             chat_titles: config.chat_titles,
             #[cfg(feature = "sandbox")]
             sandbox,

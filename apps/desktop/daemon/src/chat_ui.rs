@@ -11,10 +11,22 @@ use wakefold::{
 };
 use wakefold_chat_ui::{Block, Choice, Comparison, OpenUi};
 
+pub(crate) const OPENUI_SKILL: &str = "openui";
+pub(crate) const OPENUI_TOOL: &str = "openui.render";
+pub(crate) const OPENUI_LEGACY_TOOL: &str = "ui.openui";
+pub(crate) const OPENUI_INSTRUCTIONS: &str = include_str!("../skills/openui/SKILL.md");
+
+pub(crate) fn openui_skill() -> RegisteredSkill {
+    RegisteredSkill {
+        description: "Present answers using OpenUI components in Paperwing.".into(),
+        tools: vec![Box::new(PresentOpenUi("render"))],
+    }
+}
+
 pub(crate) fn skill() -> RegisteredSkill {
     RegisteredSkill {
-        description: "Display interactive charts, forms and cards with OpenUI, show native comparisons, and ask the user to choose in desktop chat. Present a comparison early and revise it as information arrives. Ask when the user's selection is needed to continue.".into(),
-        tools: vec![Box::new(Present), Box::new(Ask), Box::new(PresentOpenUi)],
+        description: "Show native comparisons and ask the user to choose when the current run needs their answer.".into(),
+        tools: vec![Box::new(Present), Box::new(Ask), Box::new(PresentOpenUi("openui"))],
     }
 }
 fn comparison(args: &Value) -> Result<Comparison, String> {
@@ -78,14 +90,14 @@ fn openui(args: &Value) -> Result<OpenUi, String> {
     Ok(value)
 }
 
-struct PresentOpenUi;
+struct PresentOpenUi(&'static str);
 
 #[async_trait]
 impl Tool for PresentOpenUi {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
-            "openui",
-            include_str!("openui_prompt.txt"),
+            self.0,
+            "Present a complete OpenUI Lang reply with a readable Markdown fallback. Reuse the block ID to update it.",
             schema_for!(OpenUi).to_value(),
         )
         .with_recovery(ToolRecovery::RetryAfterCrash)
@@ -130,7 +142,7 @@ impl RunUi {
                     ("call_tool", Some("ui.present")) => comparison(args)
                         .ok()
                         .map(|c| Pending::Comparison(call.id, c)),
-                    ("call_tool", Some("ui.openui")) => openui(args)
+                    ("call_tool", Some(OPENUI_TOOL | OPENUI_LEGACY_TOOL)) => openui(args)
                         .ok()
                         .map(|reply| Pending::OpenUi(call.id, reply)),
                     ("call_tool", Some("ui.ask")) => {
@@ -240,7 +252,13 @@ impl Cache {
             .find(|a| {
                 matches!(
                     a["tool"].as_str(),
-                    Some("ui.present" | "ui.ask" | "ui.openui" | "openconnector.execute_action")
+                    Some(
+                        "ui.present"
+                            | "ui.ask"
+                            | OPENUI_TOOL
+                            | OPENUI_LEGACY_TOOL
+                            | "openconnector.execute_action"
+                    )
                 )
             })
             .and_then(|a| a["sequence"].as_u64())

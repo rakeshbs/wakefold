@@ -375,9 +375,9 @@ pub enum RunError {
 
 /// Run a single agent until it returns a final answer or reaches a limit.
 ///
-/// The model sees the fixed `load_skill` and `call_tool` functions. It calls `load_skill`
-/// to receive its tool definitions, then passes a qualified `tool_name` and
-/// the tool's arguments to `call_tool`.
+/// The model sees the fixed `load_skill` and `call_tool` functions. It calls
+/// `load_skill` to receive on-demand definitions. The `call_tool` function also
+/// advertises granted built-in skill tools from the start of a run.
 ///
 /// If the last allowed model turn requests tools, the run stops before
 /// executing them because no follow-up turn remains.
