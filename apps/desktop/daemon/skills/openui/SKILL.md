@@ -12,6 +12,8 @@ Use a static SVG in the Markdown reply when a picture can explain something more
 
 When combining an OpenUI card and SVG illustrations, put the `svg diagram` blocks in the final Markdown message with their captions. Keep the card's fallback useful as text and describe the illustrations briefly there. Put each diagram in its own top-level code fence and include every illustration you refer to in the final message.
 
+To place a card beside the prose or SVG it explains, put a standalone Markdown link such as `[Forecast](openui:forecast)` where the card belongs in the reply. Use the exact ID passed to `openui.render`. Add a blank line before and after the link and use it once. Write the surrounding Markdown so the answer also reads clearly as text.
+
 ## OpenUI Lang
 
 For a progressive preview, write `tool_name` before `arguments` and put `id` and `program` before the fallback. In the program, define the header or main takeaway early, then define the remaining sections and data.

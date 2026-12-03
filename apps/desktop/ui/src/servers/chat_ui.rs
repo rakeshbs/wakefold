@@ -46,6 +46,21 @@ fn comparison_view(comparison: &Comparison, colors: crate::theme::Palette) -> Di
 }
 
 impl Servers {
+    pub(super) fn inline_openui_preview(
+        &self,
+        run: i64,
+        draft: &wakefold_chat_ui::OpenUiDraft,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        #[cfg(target_os = "macos")]
+        return self.openui_preview(run, draft, cx);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (run, draft);
+            label("Building reply…", text::UI, crate::theme::palette(cx).muted)
+        }
+    }
+
     pub(super) fn inline_block(&self, run: &Run, block: &Block, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
         let content = match block {

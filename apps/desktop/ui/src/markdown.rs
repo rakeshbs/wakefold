@@ -13,7 +13,7 @@ use gpui::{
     App, Div, FontWeight, HighlightStyle, SharedString, StyleRefinement, div, prelude::*, px, rems,
     rgb, rgba,
 };
-use std::sync::LazyLock;
+use std::{ops::Range, sync::LazyLock};
 
 // Display image descriptions without fetching resources named in a message.
 struct ImageDescription;
@@ -36,6 +36,41 @@ impl MarkdownPlugin for ImageDescription {
 
 static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| extensions(false));
 static STREAMING_EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| extensions(true));
+
+/// A standalone Markdown link assigning an OpenUI card to a reply position.
+pub(crate) struct CardPlacement {
+    pub(crate) id: String,
+    pub(crate) range: Range<usize>,
+}
+
+pub(crate) fn card_placements(source: &str) -> Vec<CardPlacement> {
+    if !source.contains("openui:") {
+        return Vec::new();
+    }
+    let Ok(Node::Root(root)) = markdown::to_mdast(source, &markdown::ParseOptions::gfm()) else {
+        return Vec::new();
+    };
+    root.children
+        .into_iter()
+        .filter_map(|node| {
+            let Node::Paragraph(paragraph) = node else {
+                return None;
+            };
+            let [Node::Link(link)] = paragraph.children.as_slice() else {
+                return None;
+            };
+            let id = link
+                .url
+                .strip_prefix("openui:")
+                .filter(|id| wakefold_chat_ui::OpenUi::valid_id(id))?;
+            let position = paragraph.position?;
+            Some(CardPlacement {
+                id: id.to_owned(),
+                range: position.start.offset..position.end.offset,
+            })
+        })
+        .collect()
+}
 
 fn extensions(streaming: bool) -> MarkdownExtensions {
     MarkdownExtensions::default()
@@ -131,4 +166,26 @@ pub(crate) fn reply_markdown(
             }
         })
         .child(view)
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    #[test]
+    fn card_anchors_only_match_standalone_top_level_links() {
+        let source = "Étape 1\n\n[Forecast](openui:forecast)\n\nSee [story](openui:example) for background.\n\n> [Quote](openui:quoted)\n\n```text\n[Code](openui:code)\n```\n\n[Steps](openui:steps)";
+        let placements = card_placements(source);
+        let anchors = placements
+            .iter()
+            .map(|item| (item.id.as_str(), &source[item.range.clone()]))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            anchors,
+            [
+                ("forecast", "[Forecast](openui:forecast)"),
+                ("steps", "[Steps](openui:steps)")
+            ]
+        );
+    }
 }

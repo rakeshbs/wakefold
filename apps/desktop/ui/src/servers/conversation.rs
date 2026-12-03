@@ -1,7 +1,9 @@
 //! Chat commands and presentation for the selected daemon.
 use super::{activity, *};
+use crate::markdown::CardPlacement;
 use gpui::{PromptButton, PromptLevel};
 use std::collections::{BTreeMap, BTreeSet};
+use wakefold_chat_ui::Block;
 mod events;
 mod models;
 
@@ -969,6 +971,124 @@ impl Servers {
             self.conversation.just_opened(&key),
         )
     }
+    fn reply_blocks(
+        &self,
+        mut body: Div,
+        run: &Run,
+        placements: &[CardPlacement],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let previews = self
+            .conversation
+            .live_reply(run)
+            .map(|draft| draft.openui.as_slice())
+            .unwrap_or_default();
+        let placed = |id: &str| placements.iter().any(|placement| placement.id == id);
+        for block in &run.ui_blocks {
+            if let Block::OpenUi { reply } = block {
+                if placed(&reply.id) {
+                    continue;
+                }
+                if let Some(preview) = previews.iter().rfind(|preview| preview.id == reply.id) {
+                    body = body.child(self.inline_openui_preview(run.run_id, preview, cx));
+                    continue;
+                }
+            }
+            body = body.child(self.inline_block(run, block, cx));
+        }
+        for (index, preview) in previews.iter().enumerate() {
+            if !placed(&preview.id)
+                && !previews[index + 1..]
+                    .iter()
+                    .any(|newer| newer.id == preview.id)
+                && !run
+                    .ui_blocks
+                    .iter()
+                    .any(|block| matches!(block, Block::OpenUi { reply } if reply.id == preview.id))
+            {
+                body = body.child(self.inline_openui_preview(run.run_id, preview, cx));
+            }
+        }
+        body
+    }
+
+    fn reply_content(
+        &self,
+        root: &Run,
+        source: &str,
+        placements: &[CardPlacement],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = root.run_id;
+        let colors = crate::theme::palette(cx);
+        let view = cx.weak_entity();
+        let chat = self.chat;
+        let streaming = root.outcome.is_none();
+        let prose = |key, text: &str| {
+            let view = view.clone();
+            crate::markdown::reply_markdown(
+                colors,
+                key,
+                text,
+                streaming,
+                move |artifact_id, app| {
+                    let _ = view.update(app, |server, cx| {
+                        if server.chat == chat {
+                            server.open_artifact_link(artifact_id, id, cx);
+                        }
+                    });
+                },
+            )
+        };
+        if placements.is_empty() {
+            return prose(format!("reply-{id}"), source);
+        }
+
+        let mut reply = column()
+            .gap_3()
+            .debug_selector(move || format!("reply-{id}"));
+        let mut seen = BTreeSet::new();
+        let mut offset = 0;
+        for (index, placement) in placements.iter().enumerate() {
+            let preceding = &source[offset..placement.range.start];
+            if !preceding.trim().is_empty() {
+                reply = reply.child(prose(format!("reply-{id}-part-{index}"), preceding));
+            }
+            offset = placement.range.end;
+            if !seen.insert(&placement.id) {
+                continue;
+            }
+            if let Some(preview) = self.conversation.live_reply(root).and_then(|draft| {
+                draft
+                    .openui
+                    .iter()
+                    .rfind(|preview| preview.id == placement.id)
+            }) {
+                reply = reply.child(self.inline_openui_preview(id, preview, cx));
+            } else if let Some(block) = root
+                .ui_blocks
+                .iter()
+                .find(|block| matches!(block, Block::OpenUi { reply } if reply.id == placement.id))
+            {
+                reply = reply.child(self.inline_block(root, block, cx));
+            } else if streaming {
+                reply = reply.child(label("Building reply…", text::UI, colors.muted));
+            } else {
+                reply = reply.child(prose(
+                    format!("reply-{id}-link-{index}"),
+                    &source[placement.range.clone()],
+                ));
+            }
+        }
+        let still_to_show = &source[offset..];
+        reply.when(!still_to_show.trim().is_empty(), |reply| {
+            reply.child(prose(
+                format!("reply-{id}-part-{}", placements.len()),
+                still_to_show,
+            ))
+        })
+    }
+
     fn turn(
         &self,
         root: &Run,
@@ -1046,61 +1166,24 @@ impl Servers {
                 self.conversation.just_opened(&key),
             ));
         }
-        for run in std::iter::once(root).chain(children.iter().copied()) {
-            #[cfg(target_os = "macos")]
-            let previews = self
-                .conversation
-                .live_reply(run)
-                .map(|draft| draft.openui.as_slice())
-                .unwrap_or_default();
-            for block in &run.ui_blocks {
-                #[cfg(target_os = "macos")]
-                if let wakefold_chat_ui::Block::OpenUi { reply } = block
-                    && let Some(preview) = previews.iter().rfind(|preview| preview.id == reply.id)
-                {
-                    body = body.child(self.openui_preview(run.run_id, preview, cx));
-                    continue;
-                }
-                body = body.child(self.inline_block(run, block, cx));
-            }
-            #[cfg(target_os = "macos")]
-            for (index, preview) in previews.iter().enumerate() {
-                if !previews[index + 1..]
-                    .iter()
-                    .any(|newer| newer.id == preview.id)
-                    && !run.ui_blocks.iter().any(|block| {
-                        matches!(block,
-                        wakefold_chat_ui::Block::OpenUi { reply } if reply.id == preview.id)
-                    })
-                {
-                    body = body.child(self.openui_preview(run.run_id, preview, cx));
-                }
-            }
-        }
         let draft_text = live
             .map(|draft| draft.text.as_str())
             .filter(|text| !text.trim().is_empty());
-        if let Some(outcome) = root.outcome.as_deref().or(draft_text) {
+        let outcome = root.outcome.as_deref().or(draft_text);
+        let placements = outcome
+            .map(crate::markdown::card_placements)
+            .unwrap_or_default();
+        body = self.reply_blocks(body, root, &placements, cx);
+        for child in children {
+            body = self.reply_blocks(body, child, &[], cx);
+        }
+        if let Some(outcome) = outcome {
             if root.status == "failed" {
                 body = body.child(heading(colors, "Run failed", text::UI));
             }
-            let view = cx.weak_entity();
-            let chat = self.chat;
             body = body
                 .child(crate::motion::pop_in(
-                    crate::markdown::reply_markdown(
-                        colors,
-                        format!("reply-{id}"),
-                        outcome,
-                        root.outcome.is_none(),
-                        move |artifact_id, app| {
-                            let _ = view.update(app, |server, cx| {
-                                if server.chat == chat {
-                                    server.open_artifact_link(artifact_id, id, cx);
-                                }
-                            });
-                        },
-                    ),
+                    self.reply_content(root, outcome, &placements, cx),
                     format!("reply-pop-{id}"),
                     self.conversation.arriving(format!("reply-{id}")),
                     12.,
@@ -1774,6 +1857,42 @@ mod tests {
         });
         conversation.prune_live_reply(std::slice::from_ref(&turn));
         assert!(conversation.live_reply(&turn).unwrap().openui.is_empty());
+    }
+
+    #[gpui::test]
+    fn a_saved_reply_places_a_card_between_two_markdown_sections(cx: &mut TestAppContext) {
+        cx.update(|app| app.set_reduce_motion(true));
+        let directory = tempfile::tempdir().unwrap();
+        let mut turn = run(1);
+        let diagram = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 20"><title>A small diagram</title><rect width="120" height="20" fill="blue"/></svg>"#;
+        turn.outcome = Some(format!(
+            "First, read the inputs.\n\n```svg diagram\n{diagram}\n```\n\n[Forecast](openui:forecast)\n\nThen check the loss.\n\n```svg diagram\n{diagram}\n```"
+        ));
+        turn.ui_blocks.push(Block::OpenUi {
+            reply: wakefold_chat_ui::OpenUi {
+                id: "forecast".into(),
+                program: "root = Card([])".into(),
+                fallback: "Forecast goes here.".into(),
+            },
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut server = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
+            server.load = None;
+            server.chat = Some(Uuid::new_v4());
+            server.apply(snapshot(vec![turn]), cx);
+            server
+        });
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        cx.run_until_parked();
+        let before = cx.debug_bounds("reply-1-part-0").unwrap();
+        let card = cx.debug_bounds("openui-fallback-1-forecast").unwrap();
+        let after = cx.debug_bounds("reply-1-part-1").unwrap();
+        assert!(before.bottom() <= card.top());
+        assert!(card.bottom() <= after.top());
     }
 
     #[gpui::test]
