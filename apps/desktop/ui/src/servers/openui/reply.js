@@ -33,12 +33,67 @@
     post({ type: "follow_up", revision, message: details.join("\n\n") });
   }
 
-  window.setPaperwingTheme = (theme) => { document.documentElement.dataset.openuiTheme = theme; };
-  window.setPaperwingReply = (program, nextRevision) => {
-    revision = nextRevision;
-    const currentRevision = revision;
-    root.render(React.createElement(Renderer, {
-      key: currentRevision,
+  function typeSections() {
+    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+    if (reducedMotion.matches || !window.Highlight || !CSS.highlights || !Intl.Segmenter) return;
+
+    const selectors = [
+      ".openui-header",
+      ".openui-text-content-markdown",
+      ".openui-step-content",
+      ".openui-callout",
+      ".openui-section-v2-header-trigger",
+    ].join(", ");
+    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    const hidden = new Highlight();
+    const sections = [];
+    for (const element of reply.querySelectorAll(selectors)) {
+      if (!element.getClientRects().length || element.parentElement?.closest(selectors)) continue;
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const points = [];
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        for (const { index } of segmenter.segment(node.data)) points.push([node, index]);
+      }
+      if (!points.length) continue;
+
+      // Hide only the text's paint. Layout, formatting, and accessibility stay intact.
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      hidden.add(range);
+      sections.push({ range, points, duration: Math.min(380, 100 + points.length * 3) });
+    }
+    if (!sections.length) return;
+
+    CSS.highlights.set("paperwing-typing", hidden);
+    const stagger = Math.min(55, 300 / Math.max(1, sections.length - 1));
+    const start = performance.now();
+    let frame;
+    const clear = () => {
+      cancelAnimationFrame(frame);
+      CSS.highlights.delete("paperwing-typing");
+    };
+    const draw = (now) => {
+      if (reducedMotion.matches) return clear();
+      sections.forEach(({ range, points, duration }, index) => {
+        if (!hidden.has(range)) return;
+        const progress = Math.max(0, (now - start - index * stagger) / duration);
+        if (progress >= 1) {
+          hidden.delete(range);
+        } else {
+          const position = Math.floor(points.length * (1 - (1 - progress) ** 2));
+          range.setStart(...points[Math.min(position, points.length - 1)]);
+        }
+      });
+      if (hidden.size) frame = requestAnimationFrame(draw);
+      else clear();
+    };
+    frame = requestAnimationFrame(draw);
+    return clear;
+  }
+
+  function Reply({ program, currentRevision, animate }) {
+    React.useLayoutEffect(() => animate ? typeSections() : undefined, [animate]);
+    return React.createElement(Renderer, {
       library: openuiChatLibrary,
       response: program,
       onAction: followUp,
@@ -47,6 +102,18 @@
           post({ type: "unavailable", revision: currentRevision });
         }
       },
+    });
+  }
+
+  window.setPaperwingTheme = (theme) => { document.documentElement.dataset.openuiTheme = theme; };
+  window.setPaperwingReply = (program, nextRevision, animate = false) => {
+    revision = nextRevision;
+    const currentRevision = revision;
+    root.render(React.createElement(Reply, {
+      key: currentRevision,
+      program,
+      currentRevision,
+      animate,
     }));
     // A replacement can have the same height as the previous document.
     requestAnimationFrame(() => {

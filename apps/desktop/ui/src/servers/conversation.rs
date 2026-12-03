@@ -253,6 +253,15 @@ impl Servers {
                 .chain(self.approvals.iter().filter_map(approval_key))
                 .collect::<Vec<_>>();
             self.conversation.settle(keys);
+            #[cfg(target_os = "macos")]
+            self.conversation.settle(self.runs.iter().flat_map(|run| {
+                run.ui_blocks.iter().filter_map(move |block| {
+                    let wakefold_chat_ui::Block::OpenUi { reply } = block else {
+                        return None;
+                    };
+                    Some(super::openui::arrival_key(run.run_id, &reply.id))
+                })
+            }));
         }
         self.conversation.loaded = true;
         if let Some(key) = self.pending_request(&server, chat).map(|id| id.to_string())

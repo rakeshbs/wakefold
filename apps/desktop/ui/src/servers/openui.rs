@@ -5,7 +5,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSClipView, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use wakefold_chat_ui::OpenUi;
 use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
 
@@ -13,9 +13,14 @@ type Key = (i64, String);
 
 const MAX_HEIGHT: f32 = 4000.;
 
+pub(super) fn arrival_key(run: i64, reply: &str) -> String {
+    format!("openui-{run}-{reply}")
+}
+
 #[derive(Default)]
 pub(super) struct Replies {
     views: HashMap<Key, ReplyView>,
+    unavailable: HashSet<Key>,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +44,7 @@ struct ReplyView {
     program: String,
     theme: crate::theme::Theme,
     revision: u32,
+    animate_entrance: bool,
     loaded: bool,
     display: Display,
     in_frame: bool,
@@ -52,6 +58,7 @@ impl ReplyView {
         token: Uuid,
         program: String,
         theme: crate::theme::Theme,
+        animate_entrance: bool,
         canvas_window: &Window,
         tx: mpsc::Sender<Message>,
     ) -> Result<Self> {
@@ -96,6 +103,7 @@ impl ReplyView {
             program,
             theme,
             revision: 1,
+            animate_entrance,
             loaded: false,
             display: Display::Loading,
             in_frame: false,
@@ -116,8 +124,11 @@ impl ReplyView {
 
     fn send_program(&self) -> Result<()> {
         let program = serde_json::to_string(&self.program)?;
-        self.webview
-            .evaluate_script(&format!("setPaperwingReply({program}, {})", self.revision))?;
+        let revision = self.revision;
+        let animate = revision == 1 && self.animate_entrance;
+        self.webview.evaluate_script(&format!(
+            "setPaperwingReply({program}, {revision}, {animate})"
+        ))?;
         Ok(())
     }
 
@@ -164,6 +175,7 @@ fn native_rect(bounds: Bounds<Pixels>, parent: &NSView) -> NSRect {
 impl Replies {
     pub(super) fn clear(&mut self) {
         self.views.clear();
+        self.unavailable.clear();
     }
 
     fn finish_frame(&mut self) {
@@ -179,7 +191,9 @@ impl Servers {
     pub(super) fn openui_block(&self, run: i64, reply: &OpenUi, cx: &mut Context<Self>) -> Div {
         let key = (run, reply.id.clone());
         let colors = crate::theme::palette(cx);
-        let height = self.conversation.openui.views.get(&key).and_then(|view| {
+        let replies = &self.conversation.openui;
+        let view = replies.views.get(&key);
+        let height = view.and_then(|view| {
             if view.program == reply.program
                 && let Display::Visible(height) = view.display
             {
@@ -188,6 +202,10 @@ impl Servers {
                 None
             }
         });
+        let loading = !cfg!(test)
+            && !replies.unavailable.contains(&key)
+            && view.is_none_or(|view| matches!(view.display, Display::Loading))
+            && self.conversation.arriving(arrival_key(run, &reply.id));
         let owner = cx.weak_entity();
         let program = reply.program.clone();
         let layout = canvas(
@@ -208,27 +226,31 @@ impl Servers {
             .relative()
             .w_full()
             .when_some(height, |row, height| row.h(height))
-            .when(height.is_none(), |row| {
-                row.min_h(px(48.))
-                    .p(px(space::MD))
-                    .child(crate::markdown::markdown(
-                        colors,
-                        format!("openui-fallback-{run}-{}", reply.id),
-                        &reply.fallback,
-                    ))
+            .when(height.is_none(), |row| row.min_h(px(48.)))
+            .when(height.is_none() && !loading, |row| {
+                row.p(px(space::MD)).child(crate::markdown::markdown(
+                    colors,
+                    format!("openui-fallback-{run}-{}", reply.id),
+                    &reply.fallback,
+                ))
             })
             .child(layout);
 
-        column().w_full().child(card).when_some(
-            height.and_then(|_| crate::markdown::diagram_blocks(&reply.fallback)),
-            |column, diagrams| {
+        let diagrams = if height.is_some() || loading {
+            crate::markdown::diagram_blocks(&reply.fallback)
+        } else {
+            None
+        };
+        column()
+            .w_full()
+            .child(card)
+            .when_some(diagrams, |column, diagrams| {
                 column.child(crate::markdown::markdown(
                     colors,
                     format!("openui-diagrams-{run}-{}", reply.id),
                     &diagrams,
                 ))
-            },
-        )
+            })
     }
 
     pub(super) fn openui_end_frame(cx: &mut Context<Self>) -> impl IntoElement {
@@ -255,6 +277,10 @@ impl Servers {
         if cfg!(test) {
             return;
         }
+        if self.conversation.openui.unavailable.contains(key) {
+            return;
+        }
+        let animate = self.conversation.arriving(arrival_key(key.0, &key.1));
         let theme = crate::theme::current(cx);
         let views = &mut self.conversation.openui.views;
         let view = match views.entry(key.clone()) {
@@ -262,7 +288,12 @@ impl Servers {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let (tx, mut rx) = mpsc::channel(64);
                 let token = Uuid::new_v4();
-                let Ok(view) = ReplyView::new(token, program.to_owned(), theme, window, tx) else {
+                let Ok(view) =
+                    ReplyView::new(token, program.to_owned(), theme, animate, window, tx)
+                else {
+                    self.conversation.openui.unavailable.insert(key.clone());
+                    self.conversation.transcript.list.remeasure();
+                    cx.notify();
                     return;
                 };
                 let key = key.clone();

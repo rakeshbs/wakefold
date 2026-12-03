@@ -726,7 +726,10 @@ impl Daemon {
                                 && google_doc_call.as_deref().is_some_and(|id| event.event.data["call_id"] == id);
                             let published = sequence > saved_sequence && event.event.kind == "artifact_published";
                             let ui_changed = sequence > saved_sequence && match event.event.kind.as_str() {
-                                "tool_call_completed" => event.event.data["value"]["kind"] == "ui_comparison",
+                                "tool_call_completed" => matches!(
+                                    event.event.data["value"]["kind"].as_str(),
+                                    Some("ui_comparison" | "ui_openui")
+                                ),
                                 "wait_started" => event.event.data["on"] == "Message",
                                 "woken" => event.event.data["payload"]["option_id"].is_string(),
                                 _ => false,
