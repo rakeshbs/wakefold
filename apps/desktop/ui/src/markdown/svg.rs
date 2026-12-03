@@ -2,8 +2,12 @@
 
 use gpui::base::text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast::Node};
 use gpui::{
-    App, IntoElement, RenderImage, Styled, SvgRenderer, SvgSize, Window, div, img, prelude::*, px,
-    rgb, size,
+    App, Bounds, Context, IntoElement, RenderImage, Styled, SvgRenderer, SvgSize, TitlebarOptions,
+    Window, WindowBounds, WindowOptions,
+    component::{Sizable, button::Button},
+    div, img,
+    prelude::*,
+    px, rgb, size,
 };
 use roxmltree::{Document, ParsingOptions};
 use std::sync::{Arc, LazyLock};
@@ -19,8 +23,11 @@ pub(super) struct SvgDiagram {
     pub(super) streaming: bool,
 }
 
+#[derive(Clone)]
 struct Diagram {
     image: Arc<RenderImage>,
+    title: Arc<str>,
+    source: Arc<str>,
     width: f32,
     aspect_ratio: f32,
 }
@@ -106,13 +113,156 @@ impl MarkdownPlugin for SvgDiagram {
                 .text_color(rgb(crate::theme::palette(app).muted))
                 .child("Drawing diagram…");
         };
-        div()
-            .debug_selector(|| "markdown-svg-diagram".to_string())
-            .relative()
-            .w(px(diagram.width))
-            .max_w_full()
-            .aspect_ratio(diagram.aspect_ratio)
-            .child(img(diagram.image.clone()).absolute().inset_0().size_full())
+        let to_open = diagram.clone();
+        crate::style::column()
+            .gap_1()
+            .child(
+                div()
+                    .debug_selector(|| "markdown-svg-diagram".to_string())
+                    .relative()
+                    .w(px(diagram.width))
+                    .max_w_full()
+                    .aspect_ratio(diagram.aspect_ratio)
+                    .child(img(diagram.image.clone()).absolute().inset_0().size_full()),
+            )
+            .child(
+                Button::new("expand-diagram")
+                    .small()
+                    .label("Expand diagram")
+                    .on_click(move |_, window, app| open_diagram(to_open.clone(), window, app)),
+            )
+    }
+}
+
+fn open_diagram(diagram: Diagram, origin: &Window, app: &mut App) {
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some(diagram.title.to_string().into()),
+            ..Default::default()
+        }),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(920.), px(640.)),
+            app,
+        ))),
+        window_min_size: Some(size(px(500.), px(340.))),
+        ..Default::default()
+    };
+    if let Err(error) = gpui::open_window(options, app, |_, cx| {
+        cx.new(|_| ExpandedDiagram { diagram, zoom: 1. })
+    }) {
+        let _ = origin.window_handle().update(app, |_, window, cx| {
+            window.prompt(
+                gpui::PromptLevel::Warning,
+                "Couldn’t open the diagram",
+                Some(&error.to_string()),
+                &[gpui::PromptButton::new("OK")],
+                cx,
+            )
+        });
+    }
+}
+
+struct ExpandedDiagram {
+    diagram: Diagram,
+    zoom: f32,
+}
+
+impl gpui::Render for ExpandedDiagram {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = crate::theme::palette(cx);
+        let viewport = window.viewport_size();
+        let height = self.diagram.width / self.diagram.aspect_ratio;
+        let fit = ((f32::from(viewport.width) - 32.) / self.diagram.width)
+            .min((f32::from(viewport.height) - 88.) / height)
+            .clamp(0.1, 2.);
+        let width = self.diagram.width * fit * self.zoom;
+        let height = height * fit * self.zoom;
+        let source = self.diagram.source.clone();
+        crate::style::column()
+            .size_full()
+            .bg(rgb(colors.surface))
+            .child(
+                crate::style::row()
+                    .gap_2()
+                    .p_3()
+                    .child(
+                        div().debug_selector(|| "diagram-zoom-out".into()).child(
+                            Button::new("zoom-out").small().label("Zoom out").on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.zoom = (view.zoom / 1.25).max(0.5);
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                    )
+                    .child(
+                        div().debug_selector(|| "diagram-zoom-in".into()).child(
+                            Button::new("zoom-in")
+                                .small()
+                                .label("Zoom in")
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.zoom = (view.zoom * 1.25).min(3.);
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(
+                        div().debug_selector(|| "diagram-fit".into()).child(
+                            Button::new("fit-diagram")
+                                .small()
+                                .label("Fit")
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.zoom = 1.;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(crate::style::label(
+                        format!("{:.0}%", self.zoom * 100.),
+                        crate::style::text::SMALL,
+                        colors.muted,
+                    ))
+                    .child(div().flex_1())
+                    .child(Button::new("save-svg").small().label("Save SVG").on_click(
+                        move |_, window, cx| {
+                            crate::reply_export::save(
+                                "diagram.svg",
+                                source.as_bytes().to_vec(),
+                                window,
+                                cx,
+                            );
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .id("diagram-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_scroll()
+                    .child(
+                        crate::style::row()
+                            .justify_center()
+                            .items_center()
+                            .min_w_full()
+                            .min_h_full()
+                            .w(px(width + 32.))
+                            .h(px(height + 32.))
+                            .child(
+                                div()
+                                    .id("expanded-svg")
+                                    .debug_selector(|| "expanded-svg".into())
+                                    .flex_none()
+                                    .role(gpui::Role::Image)
+                                    .aria_label(self.diagram.title.to_string())
+                                    .w(px(width))
+                                    .h(px(height))
+                                    .child(img(self.diagram.image.clone()).size_full()),
+                            ),
+                    ),
+            )
     }
 }
 
@@ -181,6 +331,8 @@ fn render_svg(source: &str) -> Option<(Diagram, String)> {
     Some((
         Diagram {
             image,
+            title: Arc::from(caption("title").unwrap_or("SVG diagram")),
+            source: Arc::from(source),
             width: width as f32,
             aspect_ratio: (width / height) as f32,
         },
@@ -270,6 +422,25 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("markdown-svg-loading").is_none());
         assert!(cx.debug_bounds("markdown-svg-diagram").is_some());
+    }
+
+    #[gpui::test]
+    fn expanded_svg_zooms_and_fits_again(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui::init);
+        let (diagram, _) = render_svg(DIAGRAM).unwrap();
+        let (_, cx) = cx.add_window_view(|_, _| ExpandedDiagram { diagram, zoom: 1. });
+        cx.simulate_resize(size(px(900.), px(640.)));
+        cx.run_until_parked();
+        let fitted = cx.debug_bounds("expanded-svg").unwrap().size;
+        let zoom = cx.debug_bounds("diagram-zoom-in").unwrap().center();
+        cx.simulate_click(zoom, Default::default());
+        cx.run_until_parked();
+        let zoomed = cx.debug_bounds("expanded-svg").unwrap().size;
+        assert!(zoomed.width > fitted.width && zoomed.height > fitted.height);
+        let fit = cx.debug_bounds("diagram-fit").unwrap().center();
+        cx.simulate_click(fit, Default::default());
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("expanded-svg").unwrap().size, fitted);
     }
 
     #[test]
