@@ -97,7 +97,7 @@ pub(super) enum RunPhase {
 /// Fresh and resumed runs advance through the same event transitions.
 pub(super) struct RunDriver<'a, 'db, 'skills> {
     pub(super) journal: Option<&'a mut RunJournal<'db>>,
-    tail: u64,
+    pub(super) tail: u64,
     options: &'a RunOptions,
     pub state: RunState,
     pub skills: RunSkills<'skills>,

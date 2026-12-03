@@ -14,6 +14,7 @@ mod preview;
 mod private_workspace;
 mod remote;
 mod replay;
+mod reply_stream;
 #[cfg(feature = "sandbox")]
 mod sandbox;
 mod server;

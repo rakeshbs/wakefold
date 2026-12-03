@@ -234,6 +234,24 @@ impl<'a> ModelRequest<'a> {
     }
 }
 
+/// Visible output from an in-flight model turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ModelUpdate<'a> {
+    /// Assistant reply text, appended to the current answer.
+    Text(&'a str),
+    /// Public commentary, displayed alongside tool activity.
+    Commentary(&'a str),
+}
+
+impl<'a> ModelUpdate<'a> {
+    pub(crate) fn text(self) -> &'a str {
+        match self {
+            Self::Text(text) | Self::Commentary(text) => text,
+        }
+    }
+}
+
 /// Supplies model turns to the agent loop.
 #[async_trait]
 pub trait Provider: Send + Sync {
@@ -281,6 +299,20 @@ pub trait Provider: Send + Sync {
     ) -> Result<ModelTurn, ProviderError> {
         let response = self.stream_response(request, on_text).await?;
         Ok(ModelTurn::new(response, None))
+    }
+
+    /// Return a completed turn and stream visible updates. Providers whose
+    /// streams do not distinguish commentary report all text as reply text.
+    ///
+    /// # Errors
+    /// Returns a [`ProviderError`] if the provider cannot complete the turn.
+    async fn stream_turn_with_updates(
+        &self,
+        request: ModelRequest<'_>,
+        on_update: &mut (dyn for<'chunk> FnMut(ModelUpdate<'chunk>) + Send),
+    ) -> Result<ModelTurn, ProviderError> {
+        self.stream_turn(request, &mut |text| on_update(ModelUpdate::Text(text)))
+            .await
     }
 }
 

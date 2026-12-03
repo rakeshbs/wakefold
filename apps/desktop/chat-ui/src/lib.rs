@@ -3,6 +3,21 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// Current unsaved output for the model request at this journal sequence.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyDraft {
+    pub request_sequence: u64,
+    pub text: String,
+    pub commentary: String,
+}
+
+/// Optional live frame on a run's event socket. An empty draft clears the preview.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveReply {
+    pub run_id: i64,
+    pub live_reply: Option<ReplyDraft>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Comparison {

@@ -35,7 +35,7 @@ impl Script {
                 ModelRequest::new(&[Message::User(String::from("Hello"))], &[]),
                 chrono_tz::UTC,
             ),
-            on_text,
+            &mut |update| on_text(update.text()),
             policy,
             cancellation,
             || TestInstant::now().into_std(),

@@ -36,6 +36,7 @@ pub(super) struct Conversation {
     event_detail: Option<(i64, u64)>,
     tool_detail: Option<(i64, u64)>,
     loaded: bool,
+    live_reply: Option<(i64, wakefold_chat_ui::ReplyDraft)>,
     /// When each turn, reply and file first appeared, so arrivals animate
     /// once instead of every time they scroll back into view.
     revealed: std::cell::RefCell<BTreeMap<String, std::time::Instant>>,
@@ -96,6 +97,7 @@ impl Conversation {
         self.event_detail = None;
         self.tool_detail = None;
         self.loaded = false;
+        self.live_reply = None;
         self.revealed.get_mut().clear();
         self.transcript = Default::default();
     }
@@ -138,6 +140,50 @@ impl Conversation {
         for key in keys {
             revealed.entry(key).or_insert(long_ago);
         }
+    }
+
+    pub(super) fn set_live_reply(
+        &mut self,
+        run: i64,
+        draft: Option<wakefold_chat_ui::ReplyDraft>,
+    ) -> bool {
+        let reply = draft.map(|draft| (run, draft));
+        if reply == self.live_reply
+            || (reply.is_none()
+                && self
+                    .live_reply
+                    .as_ref()
+                    .is_none_or(|(previous, _)| *previous != run))
+        {
+            return false;
+        }
+        if reply.is_some() {
+            self.settle([format!("reply-{run}")]);
+        }
+        self.live_reply = reply;
+        true
+    }
+
+    pub(super) fn prune_live_reply(&mut self, runs: &[Run]) {
+        if self.live_reply.as_ref().is_some_and(|(id, _)| {
+            !runs.iter().any(|run| {
+                run.run_id == *id
+                    && run.status == "runnable"
+                    && matches!(
+                        run.latest_event.as_str(),
+                        "model_call_requested" | "model_call_completed"
+                    )
+            })
+        }) {
+            self.live_reply = None;
+        }
+    }
+
+    fn live_reply(&self, run: &Run) -> Option<&wakefold_chat_ui::ReplyDraft> {
+        self.live_reply
+            .as_ref()
+            .filter(|(id, _)| *id == run.run_id && run.status == "runnable")
+            .map(|(_, draft)| draft)
     }
 }
 
@@ -873,6 +919,7 @@ impl Servers {
         #[cfg(test)]
         TURNS_RENDERED.with(|count| count.set(count.get() + 1));
         let id = root.run_id;
+        let live = self.conversation.live_reply(root);
         let key = (id, root.finished());
         let expanded = self
             .conversation
@@ -925,6 +972,12 @@ impl Servers {
                     }
                 };
             }
+            if let Some(commentary) = live
+                .map(|draft| draft.commentary.as_str())
+                .filter(|text| !text.trim().is_empty())
+            {
+                timeline = timeline.child(label(commentary.to_owned(), text::UI, colors.muted));
+            }
             let key = format!("activity-{id}");
             body = body.child(crate::motion::slide_open(
                 timeline.child(self.event_list(id, cx)),
@@ -937,7 +990,10 @@ impl Servers {
                 body = body.child(self.inline_block(run, block, cx));
             }
         }
-        if let Some(outcome) = &root.outcome {
+        let draft_text = live
+            .map(|draft| draft.text.as_str())
+            .filter(|text| !text.trim().is_empty());
+        if let Some(outcome) = root.outcome.as_deref().or(draft_text) {
             if root.status == "failed" {
                 body = body.child(heading(colors, "Run failed", text::UI));
             }
@@ -961,7 +1017,9 @@ impl Servers {
                     self.conversation.arriving(format!("reply-{id}")),
                     12.,
                 ))
-                .child(reply_actions(root, outcome, colors));
+                .when(root.outcome.is_some(), |body| {
+                    body.child(reply_actions(root, outcome, colors))
+                });
         }
         for a in &self.approvals {
             if let Some(requester) = std::iter::once(root)
@@ -1567,6 +1625,67 @@ mod tests {
             approvals: vec![],
             artifacts: vec![],
         }
+    }
+
+    #[gpui::test]
+    fn reply_bubble_switches_from_live_text_to_the_saved_answer(cx: &mut TestAppContext) {
+        cx.update(|app| app.set_reduce_motion(true));
+        let directory = tempfile::tempdir().unwrap();
+        let mut turn = run(1);
+        turn.status = "runnable".into();
+        turn.outcome = None;
+        turn.latest_event = "model_call_requested".into();
+        turn.latest_sequence = 2;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut server = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
+            server.load = None;
+            server.chat = Some(Uuid::new_v4());
+            server.apply(snapshot(vec![turn]), cx);
+            server.follow_run(Some(1), cx);
+            server
+        });
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        let draft = |request_sequence| {
+            Update::LiveReply(wakefold_chat_ui::LiveReply {
+                run_id: 1,
+                live_reply: Some(wakefold_chat_ui::ReplyDraft {
+                    request_sequence,
+                    text: "A **partial** answer.".into(),
+                    commentary: "Here’s an outline.".into(),
+                }),
+            })
+        };
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                s.apply(draft(1), cx);
+                assert!(s.conversation.live_reply.is_none());
+                s.apply(draft(2), cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("reply-1").is_some());
+        assert!(cx.debug_bounds("copy-reply-1").is_none());
+
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                let event = serde_json::from_value(serde_json::json!({
+                    "run_id":1, "sequence":3, "event":{"kind":"run_finished","data":"The final answer."}
+                })).unwrap();
+                s.apply(Update::Event(event), cx);
+                s.apply(draft(2), cx);
+                assert!(s.conversation.live_reply.is_none());
+                assert_eq!(s.runs[0].outcome.as_deref(), Some("The final answer."));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("reply-1").is_some());
+        assert!(cx.debug_bounds("copy-reply-1").is_some());
     }
 
     #[gpui::test]

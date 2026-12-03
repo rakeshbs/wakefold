@@ -14,7 +14,7 @@ use thiserror::Error;
 
 use crate::skill::{LOADER, RunSkills, ToolExecution};
 use crate::{
-    CancellationToken, Message, ModelRequest, ModelRetryPolicy, PendingWait, Provider,
+    CancellationToken, Message, ModelRequest, ModelRetryPolicy, ModelUpdate, PendingWait, Provider,
     ProviderError, RunEvent, RunJournal, RunWorkspace, Skill, TokenUsage, ToolCall, ToolCallId,
     ToolContext, ToolError, ToolGrant,
 };
@@ -445,11 +445,18 @@ pub async fn run_streaming_with_options(
     provider: &dyn Provider,
     skills: &[Skill<'_>],
     options: RunOptions,
-    on_text: impl FnMut(&str) + Send,
+    mut on_text: impl FnMut(&str) + Send,
 ) -> Result<RunReport, RunError> {
-    drive(prompt.into(), provider, skills, options, on_text, None)
-        .await?
-        .into_report()
+    drive(
+        prompt.into(),
+        provider,
+        skills,
+        options,
+        |_, update| on_text(update.text()),
+        None,
+    )
+    .await?
+    .into_report()
 }
 
 impl RunJournal<'_> {
@@ -513,6 +520,23 @@ impl RunJournal<'_> {
         skills: &[Skill<'_>],
         options: RunOptions,
     ) -> Result<RunOutcome, RunError> {
+        self.run_until_blocked_with_updates(prompt, provider, skills, options, |_, _| {})
+            .await
+    }
+
+    /// Drive a durable run and report visible in-flight output. Each update is
+    /// associated with the sequence number of its saved model request.
+    ///
+    /// # Errors
+    /// Returns the same failures as [`Self::run_until_blocked`].
+    pub async fn run_until_blocked_with_updates(
+        &mut self,
+        prompt: impl Into<String> + Send,
+        provider: &dyn Provider,
+        skills: &[Skill<'_>],
+        options: RunOptions,
+        on_update: impl FnMut(u64, ModelUpdate<'_>) + Send,
+    ) -> Result<RunOutcome, RunError> {
         if options
             .workspace
             .as_ref()
@@ -522,7 +546,15 @@ impl RunJournal<'_> {
         }
         let _driver_lock = self.lock_driver()?;
         let options = options.with_workspace(self.workspace.clone());
-        drive(prompt.into(), provider, skills, options, |_| {}, Some(self)).await
+        drive(
+            prompt.into(),
+            provider,
+            skills,
+            options,
+            on_update,
+            Some(self),
+        )
+        .await
     }
 }
 
@@ -531,16 +563,11 @@ async fn drive(
     provider: &dyn Provider,
     skills: &[Skill<'_>],
     options: RunOptions,
-    mut on_text: impl FnMut(&str) + Send,
+    mut on_update: impl FnMut(u64, ModelUpdate<'_>) + Send,
     journal: Option<&mut RunJournal<'_>>,
 ) -> Result<RunOutcome, RunError> {
     let cancellation = options.cancellation.as_ref();
     check_cancelled(cancellation)?;
-    let mut emit_text = |chunk: &str| {
-        if check_cancelled(cancellation).is_ok() {
-            on_text(chunk);
-        }
-    };
 
     let durable = journal.is_some();
     let mut run = RunDriver::open(prompt, journal, RunSkills::new(skills, &options)?, &options)?;
@@ -607,6 +634,12 @@ async fn drive(
                 if !matches!(run.phase, RunPhase::ModelRequested) {
                     run.commit([RunEvent::ModelCallRequested])?;
                 }
+                let sequence = run.tail;
+                let mut emit_update = |update: ModelUpdate<'_>| {
+                    if check_cancelled(cancellation).is_ok() {
+                        on_update(sequence, update);
+                    }
+                };
                 let turn = while_model_running(
                     run.journal.as_deref_mut(),
                     crate::retry::stream_turn(
@@ -620,7 +653,7 @@ async fn drive(
                             },
                             run.time_zone,
                         ),
-                        &mut emit_text,
+                        &mut emit_update,
                         options.model_retry_policy,
                         cancellation,
                     ),

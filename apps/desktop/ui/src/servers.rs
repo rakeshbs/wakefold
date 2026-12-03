@@ -389,6 +389,7 @@ impl Servers {
                 self.chats
                     .sort_by_key(|c| std::cmp::Reverse(c.latest_run_id));
                 self.runs = runs;
+                self.conversation.prune_live_reply(&self.runs);
                 self.approvals = approvals;
                 self.artifacts.revisions = artifacts;
                 let reconnected = !matches!(self.status, Status::Connected);
@@ -421,6 +422,31 @@ impl Servers {
             }
             Update::ChatDeleted(chat) => {
                 self.remove_deleted_chat(&self.active.url.clone(), chat, cx)
+            }
+            Update::LiveReply(reply) => {
+                if self.run != Some(reply.run_id) {
+                    return;
+                }
+                let Some(run) = self.runs.iter().find(|run| run.run_id == reply.run_id) else {
+                    return;
+                };
+                if reply.live_reply.as_ref().is_some_and(|draft| {
+                    run.status != "runnable"
+                        || run.latest_event != "model_call_requested"
+                        || run.latest_sequence != draft.request_sequence
+                }) {
+                    return;
+                }
+                if self
+                    .conversation
+                    .set_live_reply(reply.run_id, reply.live_reply)
+                {
+                    self.conversation.follow_if_near_bottom();
+                    self.conversation.transcript.invalidate_hidden_turn(
+                        &self.runs,
+                        run.spawned_by_run_id.unwrap_or(run.run_id),
+                    );
+                }
             }
             Update::Event(e) => {
                 // An explicit refresh can replay events already drawn for this run.
@@ -456,6 +482,12 @@ impl Servers {
                             }
                             "woken" if run.status != "paused" => run.status = "runnable".into(),
                             _ => {}
+                        }
+                        if e.event.kind != "model_call_requested"
+                            && !(e.event.kind == "model_call_completed"
+                                && e.event.data.pointer("/response/Final").is_some())
+                        {
+                            self.conversation.set_live_reply(run.run_id, None);
                         }
                         if matches!(
                             e.event.kind.as_str(),

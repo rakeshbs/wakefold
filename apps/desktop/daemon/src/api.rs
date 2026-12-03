@@ -25,6 +25,7 @@ use wakefold::{
 
 const PAGE_SIZE: NonZeroUsize = NonZeroUsize::new(128).expect("page size is nonzero");
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
+const DRAFT_INTERVAL: Duration = Duration::from_millis(40);
 
 #[derive(Clone)]
 struct AppState {
@@ -33,6 +34,7 @@ struct AppState {
     defaults: Arc<wakefold::AgentSettings>,
     chat_models: Arc<Vec<&'static str>>,
     ui: Arc<Mutex<crate::chat_ui::Cache>>,
+    replies: crate::reply_stream::ReplyStreams,
     stop: CancellationToken,
     management: Arc<crate::config::management::McpManagement>,
     connections: Option<Arc<connections::Manager>>,
@@ -78,6 +80,7 @@ pub(crate) fn router(
     runtime: &crate::config::Runtime,
     stop: CancellationToken,
     bearer: Option<Arc<str>>,
+    replies: crate::reply_stream::ReplyStreams,
 ) -> Router {
     Router::new()
         .merge(connections::routes())
@@ -143,6 +146,7 @@ pub(crate) fn router(
                     .collect(),
             ),
             ui: Default::default(),
+            replies,
             management: runtime.management.clone(),
             connections: runtime.connections.clone(),
             stop,
@@ -797,6 +801,8 @@ async fn resolve_approval(
 struct EventCursor {
     #[serde(default)]
     after: u64,
+    #[serde(default)]
+    live: bool,
 }
 
 async fn page(state: &AppState, run_id: RunId, after: u64) -> Result<RunEventPage, ApiError> {
@@ -819,7 +825,7 @@ async fn events(
     let first = page(&state, run_id, cursor.after).await?;
     Ok(upgrade
         .max_message_size(1024)
-        .on_upgrade(move |socket| stream_events(socket, state, run_id, cursor.after, first)))
+        .on_upgrade(move |socket| stream_events(socket, state, run_id, cursor, first)))
 }
 
 #[derive(Serialize)]
@@ -833,26 +839,27 @@ async fn stream_events(
     mut socket: WebSocket,
     state: AppState,
     run_id: RunId,
-    mut after: u64,
+    cursor: EventCursor,
     mut batch: RunEventPage,
 ) {
+    let mut after = cursor.after;
+    let mut last_draft = None;
+    let mut sent_draft = false;
+    let mut draft_tick = tokio::time::interval(DRAFT_INTERVAL);
+    draft_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let full = batch.entries.len() == PAGE_SIZE.get();
         for entry in batch.entries {
             after = entry.sequence;
-            let Ok(event) = serde_json::to_string(&StreamEvent {
-                sequence: after,
-                run_id: entry.run_id,
-                event: entry.event,
-            }) else {
-                return;
-            };
-            if !tokio::time::timeout(
-                Duration::from_secs(5),
-                socket.send(Message::Text(event.into())),
+            if !send_frame(
+                &mut socket,
+                &StreamEvent {
+                    sequence: after,
+                    run_id: entry.run_id,
+                    event: entry.event,
+                },
             )
             .await
-            .is_ok_and(|result| result.is_ok())
             {
                 return;
             }
@@ -868,6 +875,20 @@ async fn stream_events(
                 tokio::select! {
                     _ = state.stop.cancelled() => return,
                     _ = &mut delay => break,
+                    _ = draft_tick.tick(), if cursor.live => {
+                        let live_reply = state.replies.draft(run_id, after);
+                        if !sent_draft || live_reply.as_ref().is_some_and(|draft| last_draft.as_ref() != Some(draft)) {
+                            let frame = wakefold_chat_ui::LiveReply {
+                                run_id: run_id.get(),
+                                live_reply,
+                            };
+                            if !send_frame(&mut socket, &frame).await {
+                                return;
+                            }
+                            sent_draft = true;
+                            last_draft = frame.live_reply;
+                        }
+                    }
                     message = socket.recv() => match message {
                         None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
                         _ => {}
@@ -888,4 +909,16 @@ async fn stream_events(
             }
         }
     }
+}
+
+async fn send_frame(socket: &mut WebSocket, frame: &impl Serialize) -> bool {
+    let Ok(text) = serde_json::to_string(frame) else {
+        return false;
+    };
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        socket.send(Message::Text(text.into())),
+    )
+    .await
+    .is_ok_and(|result| result.is_ok())
 }

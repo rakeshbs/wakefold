@@ -1,6 +1,9 @@
 //! Streaming Responses API adapter with stateless reasoning replay.
 
-use std::{collections::BTreeMap, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use async_openai::Client;
 use async_openai::config::{OPENAI_API_BASE, OpenAIConfig};
@@ -15,7 +18,8 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 
 use crate::{
-    Message, ModelRequest, ModelResponse, ModelTurn, Provider, ProviderError, TokenUsage, ToolCall,
+    Message, ModelRequest, ModelResponse, ModelTurn, ModelUpdate, Provider, ProviderError,
+    TokenUsage, ToolCall,
 };
 
 pub use async_openai::types::responses::ReasoningEffort;
@@ -134,6 +138,15 @@ impl Provider for OpenAiProvider {
         request: ModelRequest<'_>,
         on_text: &mut (dyn for<'chunk> FnMut(&'chunk str) + Send),
     ) -> Result<ModelTurn, ProviderError> {
+        self.stream_turn_with_updates(request, &mut |update| on_text(update.text()))
+            .await
+    }
+
+    async fn stream_turn_with_updates(
+        &self,
+        request: ModelRequest<'_>,
+        on_update: &mut (dyn for<'chunk> FnMut(ModelUpdate<'chunk>) + Send),
+    ) -> Result<ModelTurn, ProviderError> {
         let request = CreateResponse {
             model: Some(self.model.clone()),
             reasoning: self.reasoning_effort.clone().map(|effort| Reasoning {
@@ -153,15 +166,27 @@ impl Provider for OpenAiProvider {
             .create_stream(request)
             .await
             .map_err(transport::opening_error)?;
+        let mut commentary = BTreeSet::new();
         while let Some(event) = stream.next().await {
             match event
                 .map_err(|source| ProviderError::with_source("Responses stream failed", source))?
             {
+                ResponseStreamEvent::ResponseOutputItemAdded(event) => {
+                    if matches!(event.item, OutputItem::Message(message)
+                        if message.phase == Some(MessagePhase::Commentary))
+                    {
+                        commentary.insert(event.output_index);
+                    }
+                }
                 ResponseStreamEvent::ResponseOutputTextDelta(event) if !event.delta.is_empty() => {
-                    on_text(&event.delta);
+                    on_update(if commentary.contains(&event.output_index) {
+                        ModelUpdate::Commentary(&event.delta)
+                    } else {
+                        ModelUpdate::Text(&event.delta)
+                    });
                 }
                 ResponseStreamEvent::ResponseRefusalDelta(event) if !event.delta.is_empty() => {
-                    on_text(&event.delta);
+                    on_update(ModelUpdate::Text(&event.delta));
                 }
                 ResponseStreamEvent::ResponseCompleted(event) => {
                     return completed_turn(event.response, &self.model);

@@ -26,6 +26,7 @@ use tokio_tungstenite::{
     tungstenite::{self, Message, client::IntoClientRequest},
 };
 use uuid::Uuid;
+use wakefold_chat_ui::LiveReply;
 
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 pub struct SavedChat {
@@ -143,6 +144,13 @@ pub struct EventBody {
     pub data: Value,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum EventFrame {
+    Journal(Event),
+    Live(LiveReply),
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ArtifactRevision {
     pub artifact_id: i64,
@@ -182,6 +190,7 @@ pub enum Update {
     },
     ChatDeleted(Uuid),
     Event(Event),
+    LiveReply(LiveReply),
     Reconnecting(String),
     Attention(String),
 }
@@ -582,7 +591,9 @@ impl Daemon {
         Ok(format!("chats/{chat}/dashboards/{}/{id}", draft.agent_id))
     }
     async fn socket(&self, run: i64, after: u64) -> Result<Socket> {
-        let mut url = self.url.join(&format!("runs/{run}/events?after={after}"))?;
+        let mut url = self
+            .url
+            .join(&format!("runs/{run}/events?after={after}&live=true"))?;
         url.set_scheme(if self.tls.is_some() { "wss" } else { "ws" })
             .map_err(|_| anyhow::anyhow!("Invalid WebSocket URL"))?;
         let mut request = url.as_str().into_client_request()?;
@@ -700,7 +711,14 @@ impl Daemon {
                     last_frame = Instant::now();
                     match message.transpose()? {
                         Some(Message::Text(text)) => {
-                            let event: Event = serde_json::from_str(&text)?;
+                            let event = match serde_json::from_str::<EventFrame>(&text)? {
+                                EventFrame::Journal(event) => event,
+                                EventFrame::Live(reply) => {
+                                    ensure!(Some(reply.run_id) == run, "Unexpected run in live reply");
+                                    updates.send(Update::LiveReply(reply)).await?;
+                                    continue;
+                                }
+                            };
                             ensure!(Some(event.run_id) == run, "Unexpected run in event stream");
                             if event.sequence <= *after {
                                 continue;

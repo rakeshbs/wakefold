@@ -16,8 +16,8 @@ use thiserror::Error;
 
 use crate::wait::current_millis;
 use crate::{
-    AgentId, CancellationToken, ChatId, JournalError, Provider, RunError, RunId, RunOptions,
-    RunOutcome, Skill, WorkspaceError, WorkspaceStore,
+    AgentId, CancellationToken, ChatId, JournalError, ModelUpdate, Provider, RunError, RunId,
+    RunOptions, RunOutcome, Skill, WorkspaceError, WorkspaceStore,
 };
 
 // Independent store handles and wall-clock adjustments can change the next wake time.
@@ -44,12 +44,15 @@ pub struct ScheduledRun {
     pub model_override: Option<String>,
 }
 
+type ModelObserver<'a> = Box<dyn FnMut(u64, ModelUpdate<'_>) + Send + 'a>;
+
 /// Configuration the host supplies when the scheduler resumes a run.
 #[non_exhaustive]
 pub struct ScheduledRunConfig<'a> {
     provider: &'a dyn Provider,
     skills: &'a [Skill<'a>],
     options: RunOptions,
+    on_model_update: Option<ModelObserver<'a>>,
 }
 
 impl<'a> ScheduledRunConfig<'a> {
@@ -59,7 +62,18 @@ impl<'a> ScheduledRunConfig<'a> {
             provider,
             skills,
             options,
+            on_model_update: None,
         }
+    }
+
+    /// Observe visible output from each in-flight model turn in this run.
+    #[must_use]
+    pub fn with_model_updates(
+        mut self,
+        observe: impl FnMut(u64, ModelUpdate<'_>) + Send + 'a,
+    ) -> Self {
+        self.on_model_update = Some(Box::new(observe));
+        self
     }
 }
 
@@ -317,14 +331,24 @@ impl WorkspaceStore {
 async fn resume(
     state: &Path,
     ready: ReadyRun,
-    config: ScheduledRunConfig<'_>,
+    mut config: ScheduledRunConfig<'_>,
 ) -> (ScheduledRun, Result<Option<RunOutcome>, SchedulerError>) {
     let ReadyRun { run, prompt } = ready;
     let result = async {
         let mut store = WorkspaceStore::open(state)?;
         let mut journal = store.open_journal(run.chat_id, &run.run_key)?;
         let outcome = journal
-            .run_until_blocked(prompt, config.provider, config.skills, config.options)
+            .run_until_blocked_with_updates(
+                prompt,
+                config.provider,
+                config.skills,
+                config.options,
+                |sequence, update| {
+                    if let Some(observe) = &mut config.on_model_update {
+                        observe(sequence, update);
+                    }
+                },
+            )
             .await;
         match outcome {
             Ok(outcome) => Ok(Some(outcome)),

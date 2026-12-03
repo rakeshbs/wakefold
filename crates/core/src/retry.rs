@@ -7,7 +7,7 @@ use futures_timer::Delay;
 
 use crate::agent::await_cancellable;
 use crate::provider::RetryAdvice;
-use crate::{CancellationToken, ModelRequest, ModelTurn, Provider, RunError};
+use crate::{CancellationToken, ModelRequest, ModelTurn, ModelUpdate, Provider, RunError};
 
 #[cfg(test)]
 mod tests;
@@ -43,14 +43,14 @@ impl Default for ModelRetryPolicy {
 pub(crate) async fn stream_turn(
     provider: &dyn Provider,
     request: (ModelRequest<'_>, chrono_tz::Tz),
-    on_text: &mut (dyn for<'chunk> FnMut(&'chunk str) + Send),
+    on_update: &mut (dyn for<'chunk> FnMut(ModelUpdate<'chunk>) + Send),
     policy: ModelRetryPolicy,
     cancellation: Option<&CancellationToken>,
 ) -> Result<ModelTurn, RunError> {
     stream_turn_with_clock(
         provider,
         request,
-        on_text,
+        on_update,
         policy,
         cancellation,
         Instant::now,
@@ -62,7 +62,7 @@ pub(crate) async fn stream_turn(
 async fn stream_turn_with_clock<Sleep: Future<Output = ()>>(
     provider: &dyn Provider,
     request: (ModelRequest<'_>, chrono_tz::Tz),
-    on_text: &mut (dyn for<'chunk> FnMut(&'chunk str) + Send),
+    on_update: &mut (dyn for<'chunk> FnMut(ModelUpdate<'chunk>) + Send),
     policy: ModelRetryPolicy,
     cancellation: Option<&CancellationToken>,
     now: impl Fn() -> Instant,
@@ -80,9 +80,9 @@ async fn stream_turn_with_clock<Sleep: Future<Output = ()>>(
         };
         let mut streamed = false;
         let result = await_cancellable(
-            provider.stream_turn(request, &mut |chunk| {
+            provider.stream_turn_with_updates(request, &mut |update| {
                 streamed = true;
-                on_text(chunk);
+                on_update(update);
             }),
             cancellation,
         )

@@ -39,8 +39,8 @@ pub use identity::{AgentId, RunId};
 pub use journal::{JournalEntry, JournalError, JournalReplay, RunEvent, RunEventPage, RunJournal};
 pub use mailbox::{ClientMessageError, SendMessage, WaitForMessage};
 pub use provider::{
-    Message, ModelRequest, ModelResponse, ModelToolSpec, ModelTurn, Provider, ProviderError,
-    TokenUsage,
+    Message, ModelRequest, ModelResponse, ModelToolSpec, ModelTurn, ModelUpdate, Provider,
+    ProviderError, TokenUsage,
 };
 #[cfg(feature = "openai")]
 pub use providers::openai::{OpenAiProvider, ReasoningEffort};

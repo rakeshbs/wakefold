@@ -10,6 +10,7 @@ use wakefold::{
 };
 
 use crate::config::Runtime;
+use crate::reply_stream::ReplyStreams;
 use crate::{DaemonError, api};
 
 pub(crate) async fn serve(
@@ -33,12 +34,14 @@ async fn serve_runtime(
     let store = WorkspaceStore::open(&runtime.state_directory)?;
     tracing::info!(address = %listener.local_addr()?, "daemon started");
     let remote = runtime.remote.take();
+    let replies = ReplyStreams::default();
     let app = api::router(
         store,
         runtime.state_directory.join("workspaces"),
         runtime,
         stop.clone(),
         remote.as_ref().map(|r| r.bearer.clone()),
+        replies.clone(),
     );
     let http = async {
         let result = match remote {
@@ -53,7 +56,7 @@ async fn serve_runtime(
         result
     };
     let scheduler = async {
-        let result = drive(runtime, &stop).await;
+        let result = drive(runtime, &stop, &replies).await;
         stop.cancel();
         result
     };
@@ -81,7 +84,11 @@ async fn serve_runtime(
     Ok(())
 }
 
-async fn drive(runtime: &Runtime, stop: &CancellationToken) -> Result<(), DaemonError> {
+async fn drive(
+    runtime: &Runtime,
+    stop: &CancellationToken,
+    replies: &ReplyStreams,
+) -> Result<(), DaemonError> {
     let tools: BTreeMap<_, Vec<&dyn Tool>> = runtime
         .skills
         .iter()
@@ -143,15 +150,18 @@ async fn drive(runtime: &Runtime, stop: &CancellationToken) -> Result<(), Daemon
                         None => profile.provider.as_ref(),
                     };
                     let (root, child) = shared_skills.get(settings)?;
-                    Some(ScheduledRunConfig::new(
-                        provider,
-                        if run.parent_agent_id.is_some() {
-                            child
-                        } else {
-                            root
-                        },
-                        profile.options.clone(),
-                    ))
+                    Some(
+                        ScheduledRunConfig::new(
+                            provider,
+                            if run.parent_agent_id.is_some() {
+                                child
+                            } else {
+                                root
+                            },
+                            profile.options.clone(),
+                        )
+                        .with_model_updates(replies.publish(run.run_id)),
+                    )
                 },
                 |_, _| {},
             )

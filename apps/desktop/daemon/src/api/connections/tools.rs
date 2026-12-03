@@ -821,6 +821,7 @@ mod tests {
             &runtime,
             CancellationToken::new(),
             None,
+            Default::default(),
         );
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let url = format!(

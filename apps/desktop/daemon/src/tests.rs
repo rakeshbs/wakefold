@@ -5,6 +5,7 @@ mod dashboard;
 mod dynamic;
 mod openui;
 mod pdf;
+mod reply_stream;
 mod web_app;
 
 use std::collections::BTreeMap;
