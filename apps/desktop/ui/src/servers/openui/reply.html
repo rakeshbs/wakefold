@@ -21,7 +21,7 @@
     border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent);
     padding: 5px 8px;
   }
-  .reply-chart-data button, .reply-chart-selection button {
+  .reply-chart-data button, .reply-chart-selection button, .reply-reset-choices {
     color: inherit; font: inherit; background: transparent; cursor: pointer;
     border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
     border-radius: 5px; padding: 3px 9px;
@@ -29,6 +29,7 @@
   .reply-chart-data button.reply-chart-value { border: 1px solid transparent; }
   .reply-chart-data button[aria-pressed="true"] { border-color: currentColor; }
   .reply-chart-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .reply-reset-choices { margin-top: 8px; }
   .reply-chart :is(.openui-bar-chart-bar, .openui-horizontal-bar-chart-bar, .openui-line-chart-dot) { cursor: pointer; }
 </style>
 </head>
@@ -36,6 +37,7 @@
 <main id="reply"></main>
 <script nonce="__NONCE__">__OPENUI_RUNTIME__</script>
 <script nonce="__NONCE__">__CHART_SCRIPT__</script>
+<script nonce="__NONCE__">__CHOICES_SCRIPT__</script>
 <script nonce="__NONCE__">__REPLY_SCRIPT__</script>
 </body>
 </html>

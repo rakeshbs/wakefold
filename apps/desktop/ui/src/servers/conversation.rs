@@ -796,6 +796,7 @@ impl Servers {
                 profiles.pending_requests.remove(server);
             }
         }
+        changed |= profiles.remove_chat_reply_choices(server, chat);
         if changed && let Err(error) = self.save_profiles(profiles) {
             self.config_error = Some(error.to_string());
         }

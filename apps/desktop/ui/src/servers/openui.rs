@@ -1,5 +1,6 @@
 //! Isolated macOS webviews for OpenUI replies inside the native transcript.
 use super::*;
+use crate::profiles::ReplyChoices;
 use gpui::{Bounds, Pixels, WeakEntity, canvas};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSClipView, NSView};
@@ -28,12 +29,53 @@ pub(super) struct Replies {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Message {
     Ready,
-    Height { revision: u32, height: f32 },
-    Unavailable { revision: u32 },
-    FollowUp { revision: u32, message: String },
-    ExportCsv { revision: u32, csv: String },
-    AskAboutPoint { revision: u32, point: ChartPoint },
-    Scroll { delta: f32 },
+    Height {
+        revision: u32,
+        height: f32,
+    },
+    Unavailable {
+        revision: u32,
+    },
+    FollowUp {
+        revision: u32,
+        message: String,
+    },
+    ExportCsv {
+        revision: u32,
+        csv: String,
+    },
+    AskAboutPoint {
+        revision: u32,
+        point: ChartPoint,
+    },
+    RememberChoices {
+        revision: u32,
+        choices: ReplyChoices,
+    },
+    Scroll {
+        delta: f32,
+    },
+}
+
+fn valid_choices(choices: &ReplyChoices) -> bool {
+    let key =
+        |value: &str| (1..=128).contains(&value.len()) && !value.chars().any(char::is_control);
+    choices.variables.iter().all(|(name, value)| {
+        name.starts_with('$')
+            && key(name)
+            && (value.is_boolean()
+                || value.is_number()
+                || value.as_str().is_some_and(|value| value.len() <= 512))
+    }) && choices
+        .tabs
+        .iter()
+        .all(|(name, value)| key(name) && key(value))
+        && choices.sliders.iter().all(|(name, values)| {
+            key(name)
+                && (1..=4).contains(&values.len())
+                && values.iter().all(|value| value.is_finite())
+        })
+        && serde_json::to_vec(choices).is_ok_and(|bytes| bytes.len() <= 8192)
 }
 
 #[derive(Deserialize)]
@@ -89,6 +131,7 @@ struct ReplyView {
     token: Uuid,
     program: String,
     streaming: bool,
+    choices: ReplyChoices,
     theme: crate::theme::Theme,
     revision: u32,
     animate_entrance: bool,
@@ -115,6 +158,7 @@ impl ReplyView {
             .replace("__NONCE__", &Uuid::new_v4().simple().to_string())
             .replace("__REPLY_SCRIPT__", include_str!("openui/reply.js"))
             .replace("__CHART_SCRIPT__", include_str!("openui/charts.js"))
+            .replace("__CHOICES_SCRIPT__", include_str!("openui/choices.js"))
             .replace(
                 "__OPENUI_STYLES__",
                 include_str!("openui/vendor/openui-styles.css"),
@@ -151,6 +195,7 @@ impl ReplyView {
             token,
             program,
             streaming,
+            choices: ReplyChoices::default(),
             theme,
             revision: 1,
             animate_entrance,
@@ -177,8 +222,9 @@ impl ReplyView {
         let revision = self.revision;
         let streaming = self.streaming;
         let animate = revision == 1 && self.animate_entrance && !streaming;
+        let choices = serde_json::to_string(&self.choices)?;
         self.webview.evaluate_script(&format!(
-            "setPaperwingReply({program}, {revision}, {animate}, {streaming})"
+            "setPaperwingReply({program}, {revision}, {animate}, {streaming}, {choices})"
         ))?;
         Ok(())
     }
@@ -382,7 +428,7 @@ impl Servers {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let (tx, mut rx) = mpsc::channel(64);
                 let token = Uuid::new_v4();
-                let Ok(view) = ReplyView::new(
+                let Ok(mut view) = ReplyView::new(
                     token,
                     program.to_owned(),
                     streaming,
@@ -396,6 +442,11 @@ impl Servers {
                     cx.notify();
                     return;
                 };
+                if let Some(chat) = self.chat {
+                    view.choices =
+                        self.profiles
+                            .reply_choices(&self.active.url, chat, key.0, &key.1);
+                }
                 let key = key.clone();
                 cx.spawn_in(window, async move |owner: WeakEntity<Self>, cx| {
                     while let Some(message) = rx.recv().await {
@@ -504,6 +555,26 @@ impl Servers {
                 if let Some((question, details)) = point.question(&key.1) {
                     self.compose_openui_question(&question, &details, window, cx);
                 }
+            }
+            Message::RememberChoices { revision, choices }
+                if revision == view.revision
+                    && !view.streaming
+                    && choices != view.choices
+                    && valid_choices(&choices) =>
+            {
+                let Some(chat) = self.chat else { return };
+                let mut profiles = self.profiles.clone();
+                profiles.set_reply_choices(&self.active.url, chat, key.0, &key.1, choices.clone());
+                if let Err(error) = self.save_profiles(profiles) {
+                    self.config_error = Some(error.to_string());
+                } else {
+                    // The renderer already applied the interaction. Keep the last
+                    // saved values for any subsequent revision of this card.
+                    if let Some(view) = self.conversation.openui.views.get_mut(key) {
+                        view.choices = choices;
+                    }
+                }
+                cx.notify();
             }
             Message::Scroll { delta } if delta.is_finite() => {
                 self.conversation

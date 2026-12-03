@@ -53,6 +53,25 @@ pub struct ChatLocation {
     pub inspected_child: Option<i64>,
 }
 
+/// User choices in one OpenUI card. Reply content and free-text fields have
+/// their own lifetimes and are never written with these settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct ReplyChoices {
+    pub(crate) variables: BTreeMap<String, serde_json::Value>,
+    pub(crate) tabs: BTreeMap<String, String>,
+    pub(crate) sliders: BTreeMap<String, Vec<f64>>,
+}
+
+impl ReplyChoices {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.variables.is_empty() && self.tabs.is_empty() && self.sliders.is_empty()
+    }
+}
+
+type ChatReplyChoices = BTreeMap<Uuid, BTreeMap<String, ReplyChoices>>;
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Profiles {
     pub servers: Vec<Profile>,
@@ -65,8 +84,66 @@ pub struct Profiles {
     // Only retry identities go to disk. Prompts and answers belong to the daemon.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pending_requests: BTreeMap<String, BTreeMap<Uuid, Uuid>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    reply_choices: BTreeMap<String, ChatReplyChoices>,
 }
 impl Profiles {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn reply_choices(
+        &self,
+        server: &str,
+        chat: Uuid,
+        run: i64,
+        card: &str,
+    ) -> ReplyChoices {
+        self.reply_choices
+            .get(server)
+            .and_then(|chats| chats.get(&chat))
+            .and_then(|cards| cards.get(&format!("{run}:{card}")))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_reply_choices(
+        &mut self,
+        server: &str,
+        chat: Uuid,
+        run: i64,
+        card: &str,
+        choices: ReplyChoices,
+    ) {
+        let key = format!("{run}:{card}");
+        if !choices.is_empty() {
+            self.reply_choices
+                .entry(server.to_owned())
+                .or_default()
+                .entry(chat)
+                .or_default()
+                .insert(key, choices);
+        } else if let Some(cards) = self
+            .reply_choices
+            .get_mut(server)
+            .and_then(|chats| chats.get_mut(&chat))
+        {
+            cards.remove(&key);
+            if cards.is_empty() {
+                self.remove_chat_reply_choices(server, chat);
+            }
+        }
+    }
+
+    pub(crate) fn remove_chat_reply_choices(&mut self, server: &str, chat: Uuid) -> bool {
+        let Some(chats) = self.reply_choices.get_mut(server) else {
+            return false;
+        };
+        let removed = chats.remove(&chat).is_some();
+        if chats.is_empty() {
+            self.reply_choices.remove(server);
+        }
+        removed
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
@@ -99,5 +176,41 @@ impl Profiles {
         } else {
             self.servers.push(profile);
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_choices_survive_reload_and_reset_only_the_intended_card() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let location = directory.path().join("settings.json");
+        let chat = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let mut profiles = Profiles::default();
+        let choices = ReplyChoices {
+            variables: BTreeMap::from([("$scenario".into(), serde_json::json!("high"))]),
+            tabs: BTreeMap::from([("savings".into(), "forecast".into())]),
+            sliders: BTreeMap::from([("years".into(), vec![10.])]),
+        };
+        profiles.set_reply_choices(LOCAL, chat, 3, "savings", choices.clone());
+        profiles.set_reply_choices(LOCAL, other, 3, "savings", choices.clone());
+        profiles.save(&location)?;
+        let mut profiles = Profiles::load(&location)?;
+        assert_eq!(profiles.reply_choices(LOCAL, chat, 3, "savings"), choices);
+        assert!(profiles.reply_choices(LOCAL, chat, 4, "savings").is_empty());
+        assert!(
+            profiles
+                .reply_choices("https://example.test/", chat, 3, "savings")
+                .is_empty()
+        );
+        profiles.set_reply_choices(LOCAL, chat, 3, "savings", ReplyChoices::default());
+        profiles.save(&location)?;
+        let profiles = Profiles::load(&location)?;
+        assert!(profiles.reply_choices(LOCAL, chat, 3, "savings").is_empty());
+        assert_eq!(profiles.reply_choices(LOCAL, other, 3, "savings"), choices);
+        Ok(())
     }
 }

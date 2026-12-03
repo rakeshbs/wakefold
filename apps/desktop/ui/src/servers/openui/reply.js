@@ -1,6 +1,7 @@
 (() => {
   const { React, createRoot, Renderer } = window.__OpenUI;
-  const { ChartActions, library } = window.PaperwingCharts;
+  const { ChartActions } = window.PaperwingCharts;
+  const { ChoiceActions, empty, hasChoices, scenarioInitialState, library } = window.PaperwingChoices;
   const reply = document.getElementById("reply");
   const root = createRoot(reply);
   const post = (message) => window.ipc.postMessage(JSON.stringify(message));
@@ -97,28 +98,65 @@
     return clear;
   }
 
-  function Reply({ program, currentRevision, animate, streaming }) {
+  function Reply({ program, currentRevision, animate, streaming, saved }) {
     React.useLayoutEffect(() => animate ? typeSections() : undefined, [animate]);
+    const [, draw] = React.useReducer(count => count + 1, 0);
+    const current = React.useRef(null);
+    if (current.current?.revision !== currentRevision) {
+      current.current = { revision: currentRevision, choices: saved, initial: saved, reset: 0 };
+    }
+    const settings = current.current;
+    const store = (choices) => {
+      settings.choices = choices;
+      post({ type: "remember_choices", revision: currentRevision, choices });
+      draw();
+    };
+    const controls = {
+      streaming,
+      choices: settings.choices,
+      initial: settings.initial,
+      remember: (group, values) => {
+        if (streaming) return;
+        const previous = settings.choices[group];
+        if (Object.entries(values).every(([key, value]) =>
+          JSON.stringify(previous[key]) === JSON.stringify(value))) return;
+        store({ ...settings.choices, [group]: { ...previous, ...values } });
+      },
+    };
     const chartActions = {
       streaming,
       exportCsv: csv => post({ type: "export_csv", revision: currentRevision, csv }),
       ask: point => post({ type: "ask_about_point", revision: currentRevision, point }),
     };
-    return React.createElement(ChartActions.Provider, { value: chartActions }, React.createElement(Renderer, {
+    const card = React.createElement(Renderer, {
+      key: settings.reset,
       library,
       response: program,
       isStreaming: streaming,
+      initialState: streaming ? undefined : scenarioInitialState(program, settings.initial.variables),
       onAction: streaming ? undefined : followUp,
       onError: (errors) => {
         if (!streaming && errors.some((error) => error.severity !== "warning")) {
           post({ type: "unavailable", revision: currentRevision });
         }
       },
-    }));
+    });
+    const reset = !streaming && hasChoices(settings.choices)
+      ? React.createElement("button", {
+        type: "button", className: "reply-reset-choices",
+        onClick: () => {
+          settings.reset++;
+          settings.initial = empty();
+          store(settings.initial);
+        },
+      }, "Reset choices")
+      : null;
+    return React.createElement(ChoiceActions.Provider, { value: controls },
+      React.createElement(ChartActions.Provider, { value: chartActions }, card), reset);
   }
 
   window.setPaperwingTheme = (theme) => { document.documentElement.dataset.openuiTheme = theme; };
-  window.setPaperwingReply = (program, nextRevision, animate = false, streaming = false) => {
+  window.setPaperwingReply = (program, nextRevision, animate = false, streaming = false, saved = {}) => {
     if (!wasStreaming && !streaming) mount++;
     wasStreaming = streaming;
     reply.inert = streaming;
@@ -130,6 +168,7 @@
       currentRevision,
       animate,
       streaming,
+      saved: { ...empty(), ...saved },
     }));
     // A replacement can have the same height as the previous document.
     requestAnimationFrame(() => {

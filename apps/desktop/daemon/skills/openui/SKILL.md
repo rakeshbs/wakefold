@@ -26,8 +26,11 @@ Write one assignment per line without fences. Start with `root = Card([child1, c
 - `Table([Col(label, values), ...])`, `BarChart(labels, [Series(name, numbers), ...])`, `LineChart(labels, [Series(name, numbers), ...])`.
 - `Buttons([Button(label, action, variant?), ...])` with variant `primary` or `secondary`.
 - `Form(name, buttons, [FormControl(label, input), ...])` with `Input(name, placeholder?)` or `Select(name, [SelectItem(value, label), ...])`.
+- `Slider(name, "continuous", min, max, step, [defaultValue])` inside a FormControl for numeric adjustments.
 
 Use `@Set($variable, value)` for local changes. Use `@ToAssistant(message, optionalContext)` for follow-ups and write a complete user-facing request. Read a variable in a conditional with `$variable == "value" ? first : second`. Use `ui.ask` if the current run needs to pause for an answer. Reuse the block ID to update a reply in this run.
+
+Keep variable names, tab values, and slider assignment names stable when updating a card. Use literal values in scenario-selection actions so Paperwing can restore compatible choices when the chat reopens.
 
 For BarChart and LineChart, you can include axis labels after the optional chart variant. Put the comparison period in the category-axis label and the metric and units in the value-axis label when available. Name each series so that selections and exports identify the scenario correctly.
 
