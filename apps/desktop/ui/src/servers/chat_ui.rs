@@ -49,6 +49,16 @@ impl Servers {
     pub(super) fn inline_block(&self, run: &Run, block: &Block, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
         let content = match block {
+            Block::OpenUi { reply } => {
+                #[cfg(target_os = "macos")]
+                return self.openui_block(run.run_id, reply, cx);
+                #[cfg(not(target_os = "macos"))]
+                return crate::markdown::markdown(
+                    colors,
+                    format!("openui-fallback-{}-{}", run.run_id, reply.id),
+                    &reply.fallback,
+                );
+            }
             Block::Comparison { comparison } => comparison_view(comparison, colors),
             Block::Choice {
                 wait_id,

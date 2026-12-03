@@ -9,12 +9,12 @@ use wakefold::{
     ChatId, JournalError, RunEvent, RunId, Tool, ToolCallId, ToolContext, ToolError, ToolOutput,
     ToolRecovery, ToolSpec, WaitOn, WorkspaceStore,
 };
-use wakefold_chat_ui::{Block, Choice, Comparison};
+use wakefold_chat_ui::{Block, Choice, Comparison, OpenUi};
 
 pub(crate) fn skill() -> RegisteredSkill {
     RegisteredSkill {
-        description: "Show native comparisons and ask the user to choose in desktop chat. Present a comparison early and revise it as information arrives. Ask when the user's selection is needed to continue.".into(),
-        tools: vec![Box::new(Present), Box::new(Ask)],
+        description: "Display interactive charts, forms and cards with OpenUI, show native comparisons, and ask the user to choose in desktop chat. Present a comparison early and revise it as information arrives. Ask when the user's selection is needed to continue.".into(),
+        tools: vec![Box::new(Present), Box::new(Ask), Box::new(PresentOpenUi)],
     }
 }
 fn comparison(args: &Value) -> Result<Comparison, String> {
@@ -72,8 +72,36 @@ impl Tool for Ask {
     }
 }
 
+fn openui(args: &Value) -> Result<OpenUi, String> {
+    let value: OpenUi = serde_json::from_value(args.clone()).map_err(|error| error.to_string())?;
+    value.validate()?;
+    Ok(value)
+}
+
+struct PresentOpenUi;
+
+#[async_trait]
+impl Tool for PresentOpenUi {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "openui",
+            include_str!("openui_prompt.txt"),
+            schema_for!(OpenUi).to_value(),
+        )
+        .with_recovery(ToolRecovery::RetryAfterCrash)
+    }
+
+    async fn call(&self, args: &Value) -> Result<Value, ToolError> {
+        Ok(match openui(args) {
+            Ok(reply) => json!({"kind": "ui_openui", "id": reply.id}),
+            Err(message) => json!({"error": message}),
+        })
+    }
+}
+
 enum Pending {
     Comparison(ToolCallId, Comparison),
+    OpenUi(ToolCallId, OpenUi),
     Choice(String, Choice),
     GoogleDoc(ToolCallId, google_docs::Action),
 }
@@ -102,6 +130,9 @@ impl RunUi {
                     ("call_tool", Some("ui.present")) => comparison(args)
                         .ok()
                         .map(|c| Pending::Comparison(call.id, c)),
+                    ("call_tool", Some("ui.openui")) => openui(args)
+                        .ok()
+                        .map(|reply| Pending::OpenUi(call.id, reply)),
                     ("call_tool", Some("ui.ask")) => {
                         choice(args).ok().map(|c| Pending::Choice(tool_call_key, c))
                     }
@@ -122,6 +153,19 @@ impl RunUi {
                         *comparison = c;
                     } else {
                         self.blocks.push(Block::Comparison { comparison: c });
+                    }
+                }
+                Some(Pending::OpenUi(id, reply))
+                    if result.call_id == id
+                        && result.value["kind"] == "ui_openui"
+                        && result.value["id"].as_str() == Some(&reply.id) =>
+                {
+                    if let Some(Block::OpenUi { reply: previous }) = self.blocks.iter_mut().find(
+                        |block| matches!(block, Block::OpenUi { reply: previous } if previous.id == reply.id),
+                    ) {
+                        *previous = reply;
+                    } else {
+                        self.blocks.push(Block::OpenUi { reply });
                     }
                 }
                 Some(Pending::GoogleDoc(id, action)) if result.call_id == id => {
@@ -196,7 +240,7 @@ impl Cache {
             .find(|a| {
                 matches!(
                     a["tool"].as_str(),
-                    Some("ui.present" | "ui.ask" | "openconnector.execute_action")
+                    Some("ui.present" | "ui.ask" | "ui.openui" | "openconnector.execute_action")
                 )
             })
             .and_then(|a| a["sequence"].as_u64())

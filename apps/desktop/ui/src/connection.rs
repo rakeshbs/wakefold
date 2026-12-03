@@ -481,7 +481,7 @@ impl Daemon {
             tokio::try_join!(self.chats(), self.get("approvals"), async {
                 match chat {
                     Some(id) => {
-                        let runs = format!("chats/{id}/runs");
+                        let runs = format!("chats/{id}/runs?openui=true");
                         tokio::try_join!(self.get(&runs), self.artifact_revisions(id))
                     }
                     None => Ok((vec![], vec![])),

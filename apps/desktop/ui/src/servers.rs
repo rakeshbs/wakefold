@@ -11,6 +11,8 @@ mod history;
 mod home;
 mod html;
 mod mcp;
+#[cfg(target_os = "macos")]
+mod openui;
 mod pdf;
 mod review;
 mod transcript;
@@ -1269,6 +1271,10 @@ impl Render for Servers {
         }
         let width = f32::from(viewport.width);
         let chat_visible = self.chat_visible();
+        #[cfg(target_os = "macos")]
+        if !chat_visible || self.runs.is_empty() {
+            self.conversation.openui.clear();
+        }
         let draft_open =
             chat_visible && matches!(self.dock.rendered_panel(), Some(Panel::Dashboard(_)));
         let google_doc = match self.dock.rendered_panel() {

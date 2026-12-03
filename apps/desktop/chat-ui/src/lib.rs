@@ -37,6 +37,38 @@ pub struct ChoiceOption {
     pub label: String,
 }
 
+/// A saved OpenUI Lang reply with a text alternative.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenUi {
+    /// Stable within this run. Reuse the ID to replace the reply in place.
+    pub id: String,
+    /// A complete OpenUI Lang program for Paperwing's chat component library.
+    pub program: String,
+    /// A Markdown summary containing the information needed to read the reply.
+    pub fallback: String,
+}
+
+impl OpenUi {
+    /// Check the bounds of the reply payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns an explanation when an ID, program, or fallback is missing or oversized.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !identifier(&self.id) {
+            return Err("Supply a stable alphanumeric, dash or underscore ID");
+        }
+        if self.program.trim().is_empty() || self.program.len() > 32_768 {
+            return Err("Supply an OpenUI Lang program of at most 32 KiB");
+        }
+        if self.fallback.trim().is_empty() || self.fallback.len() > 8192 {
+            return Err("Supply a Markdown fallback of at most 8 KiB");
+        }
+        Ok(())
+    }
+}
+
 fn identifier(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
@@ -90,6 +122,9 @@ impl Choice {
 pub enum Block {
     Comparison {
         comparison: Comparison,
+    },
+    OpenUi {
+        reply: OpenUi,
     },
     Choice {
         wait_id: String,

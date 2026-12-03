@@ -3,6 +3,7 @@ mod chat_ui;
 mod continuation;
 mod dashboard;
 mod dynamic;
+mod openui;
 mod pdf;
 mod web_app;
 

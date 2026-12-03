@@ -1,0 +1,355 @@
+//! Isolated macOS webviews for OpenUI replies inside the native transcript.
+use super::*;
+use gpui::{Bounds, Pixels, WeakEntity, canvas};
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSClipView, NSView};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+use serde::Deserialize;
+use std::collections::HashMap;
+use wakefold_chat_ui::OpenUi;
+use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
+
+type Key = (i64, String);
+
+const MAX_HEIGHT: f32 = 4000.;
+
+#[derive(Default)]
+pub(super) struct Replies {
+    views: HashMap<Key, ReplyView>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Message {
+    Ready,
+    Height { revision: u32, height: f32 },
+    Unavailable { revision: u32 },
+    FollowUp { revision: u32, message: String },
+    Scroll { delta: f32 },
+}
+
+enum Display {
+    Loading,
+    Visible(Pixels),
+    Fallback,
+}
+
+struct ReplyView {
+    token: Uuid,
+    program: String,
+    theme: crate::theme::Theme,
+    revision: u32,
+    loaded: bool,
+    display: Display,
+    in_frame: bool,
+    geometry: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
+    webview: WebView,
+    clip: objc2::rc::Retained<NSClipView>,
+}
+
+impl ReplyView {
+    fn new(
+        token: Uuid,
+        program: String,
+        theme: crate::theme::Theme,
+        canvas_window: &Window,
+        tx: mpsc::Sender<Message>,
+    ) -> Result<Self> {
+        let mtm = MainThreadMarker::new().context("OpenUI requires the macOS main thread")?;
+        let page = include_str!("openui/reply.html")
+            .replace("__NONCE__", &Uuid::new_v4().simple().to_string())
+            .replace("__REPLY_SCRIPT__", include_str!("openui/reply.js"))
+            .replace(
+                "__OPENUI_STYLES__",
+                include_str!("openui/vendor/openui-styles.css"),
+            )
+            .replace(
+                "__OPENUI_RUNTIME__",
+                include_str!("openui/vendor/openui-bundle.min.js"),
+            );
+        let webview = WebViewBuilder::new()
+            .with_incognito(true)
+            .with_transparent(true)
+            .with_html(page)
+            .with_navigation_handler(|url| matches!(url.as_str(), "about:blank" | "about:srcdoc"))
+            .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+            .with_ipc_handler(move |request| {
+                if request.body().len() <= 16_384
+                    && let Ok(message) = serde_json::from_str(request.body())
+                {
+                    let _ = tx.try_send(message);
+                }
+            })
+            .build_as_child(canvas_window)?;
+        let native = webview.webview();
+        // SAFETY: Wry just attached this child to the live GPUI window on the main thread.
+        let parent =
+            unsafe { native.superview() }.context("OpenUI webview has no native parent")?;
+        let clip = NSClipView::initWithFrame(mtm.alloc(), NSRect::ZERO);
+        clip.setDrawsBackground(false);
+        clip.setHidden(true);
+        parent.addSubview(&clip);
+        clip.setDocumentView(Some(&native));
+
+        Ok(Self {
+            token,
+            program,
+            theme,
+            revision: 1,
+            loaded: false,
+            display: Display::Loading,
+            in_frame: false,
+            geometry: None,
+            webview,
+            clip,
+        })
+    }
+
+    fn send_theme(&self) -> wry::Result<()> {
+        let theme = match self.theme {
+            crate::theme::Theme::Dark => "dark",
+            crate::theme::Theme::Light => "light",
+        };
+        self.webview
+            .evaluate_script(&format!("setPaperwingTheme('{theme}')"))
+    }
+
+    fn send_program(&self) -> Result<()> {
+        let program = serde_json::to_string(&self.program)?;
+        self.webview
+            .evaluate_script(&format!("setPaperwingReply({program}, {})", self.revision))?;
+        Ok(())
+    }
+
+    fn position(&mut self, document: Bounds<Pixels>, visible: Bounds<Pixels>) {
+        // SAFETY: The clip and its parent belong to the live window being painted.
+        let parent = unsafe { self.clip.superview() };
+        if self.geometry != Some((document, visible))
+            && let Some(parent) = parent
+        {
+            self.clip.setFrame(native_rect(visible, &parent));
+            let child = Bounds::new(document.origin - visible.origin, document.size);
+            self.webview
+                .webview()
+                .setFrame(native_rect(child, &self.clip));
+            self.clip.setBoundsOrigin(NSPoint::ZERO);
+            self.geometry = Some((document, visible));
+        }
+        self.clip
+            .setHidden(!matches!(self.display, Display::Visible(_)));
+        self.in_frame = true;
+    }
+}
+
+impl Drop for ReplyView {
+    fn drop(&mut self) {
+        self.clip.removeFromSuperview();
+    }
+}
+
+fn native_rect(bounds: Bounds<Pixels>, parent: &NSView) -> NSRect {
+    let height = f64::from(bounds.size.height);
+    let top = f64::from(bounds.origin.y);
+    let y = if parent.isFlipped() {
+        top
+    } else {
+        parent.bounds().size.height - top - height
+    };
+    NSRect::new(
+        NSPoint::new(f64::from(bounds.origin.x), y),
+        NSSize::new(f64::from(bounds.size.width), height),
+    )
+}
+
+impl Replies {
+    pub(super) fn clear(&mut self) {
+        self.views.clear();
+    }
+
+    fn finish_frame(&mut self) {
+        for reply in self.views.values_mut() {
+            if !std::mem::take(&mut reply.in_frame) {
+                reply.clip.setHidden(true);
+            }
+        }
+    }
+}
+
+impl Servers {
+    pub(super) fn openui_block(&self, run: i64, reply: &OpenUi, cx: &mut Context<Self>) -> Div {
+        let key = (run, reply.id.clone());
+        let colors = crate::theme::palette(cx);
+        let height = self.conversation.openui.views.get(&key).and_then(|view| {
+            if view.program == reply.program
+                && let Display::Visible(height) = view.display
+            {
+                Some(height)
+            } else {
+                None
+            }
+        });
+        let owner = cx.weak_entity();
+        let program = reply.program.clone();
+        let layout = canvas(
+            |bounds, window, _| (bounds, window.content_mask().bounds),
+            move |_, (bounds, clip), window, app| {
+                let visible = bounds.intersect(&clip);
+                if !visible.is_empty() {
+                    let _ = owner.update(app, |servers, cx| {
+                        servers.layout_openui(&key, &program, bounds, visible, window, cx);
+                    });
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+
+        column()
+            .relative()
+            .w_full()
+            .when_some(height, |row, height| row.h(height))
+            .when(height.is_none(), |row| {
+                row.min_h(px(48.))
+                    .p(px(space::MD))
+                    .child(crate::markdown::markdown(
+                        colors,
+                        format!("openui-fallback-{run}-{}", reply.id),
+                        &reply.fallback,
+                    ))
+            })
+            .child(layout)
+    }
+
+    pub(super) fn openui_end_frame(cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, _, app| {
+                let _ = owner.update(app, |servers, _| servers.conversation.openui.finish_frame());
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn layout_openui(
+        &mut self,
+        key: &Key,
+        program: &str,
+        bounds: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if cfg!(test) {
+            return;
+        }
+        let theme = crate::theme::current(cx);
+        let views = &mut self.conversation.openui.views;
+        let view = match views.entry(key.clone()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let (tx, mut rx) = mpsc::channel(64);
+                let token = Uuid::new_v4();
+                let Ok(view) = ReplyView::new(token, program.to_owned(), theme, window, tx) else {
+                    return;
+                };
+                let key = key.clone();
+                cx.spawn_in(window, async move |owner: WeakEntity<Self>, cx| {
+                    while let Some(message) = rx.recv().await {
+                        if cx
+                            .update(|window, cx| {
+                                owner.update(cx, |servers, cx| {
+                                    servers.openui_message(&key, token, message, window, cx);
+                                })
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                entry.insert(view)
+            }
+        };
+        if view.theme != theme {
+            view.theme = theme;
+            if view.loaded {
+                let _ = view.send_theme();
+            }
+        }
+        if view.program != program {
+            view.program = program.to_owned();
+            view.revision += 1;
+            view.display = Display::Loading;
+            if view.loaded && view.send_program().is_err() {
+                view.display = Display::Fallback;
+            }
+        }
+        view.position(bounds, clip);
+    }
+
+    fn openui_message(
+        &mut self,
+        key: &Key,
+        token: Uuid,
+        message: Message,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self
+            .conversation
+            .openui
+            .views
+            .get_mut(key)
+            .filter(|view| view.token == token)
+        else {
+            return;
+        };
+        match message {
+            Message::Ready => {
+                view.loaded = true;
+                if view.send_theme().is_err() || view.send_program().is_err() {
+                    view.display = Display::Fallback;
+                }
+            }
+            Message::Height { revision, height }
+                if revision == view.revision && !matches!(view.display, Display::Fallback) =>
+            {
+                if !(1. ..=MAX_HEIGHT).contains(&height) {
+                    view.display = Display::Fallback;
+                } else if matches!(view.display, Display::Visible(previous) if previous == px(height))
+                {
+                    return;
+                } else {
+                    view.display = Display::Visible(px(height));
+                }
+                self.conversation.transcript.follow_if_near_bottom();
+                self.conversation.transcript.list.remeasure();
+                cx.notify();
+            }
+            Message::Unavailable { revision } if revision == view.revision => {
+                view.display = Display::Fallback;
+                self.conversation.transcript.follow_if_near_bottom();
+                self.conversation.transcript.list.remeasure();
+                cx.notify();
+            }
+            Message::FollowUp { revision, message }
+                if revision == view.revision
+                    && matches!(view.display, Display::Visible(_))
+                    && (1..=8192).contains(&message.trim().len()) =>
+            {
+                self.send_openui_followup(&message, window, cx);
+            }
+            Message::Scroll { delta } if delta.is_finite() => {
+                self.conversation
+                    .transcript
+                    .list
+                    .scroll_by(px(delta.clamp(-500., 500.)));
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+}

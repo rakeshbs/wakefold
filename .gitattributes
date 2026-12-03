@@ -1,2 +1,4 @@
 *.pdf binary
 apps/desktop/daemon/src/dashboard/viewer.html -diff -whitespace linguist-generated=true
+apps/desktop/ui/src/servers/openui/vendor/*.js -diff -whitespace linguist-vendored=true
+apps/desktop/ui/src/servers/openui/vendor/*.css -diff -whitespace linguist-vendored=true

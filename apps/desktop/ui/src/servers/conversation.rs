@@ -24,6 +24,8 @@ impl Draft {
 #[derive(Default)]
 pub(super) struct Conversation {
     drafts: BTreeMap<(String, Uuid), Draft>,
+    #[cfg(target_os = "macos")]
+    pub(super) openui: super::openui::Replies,
     pub(super) choice_submissions: BTreeMap<String, super::chat_ui::Submission>,
     decisions: BTreeSet<(String, String)>,
     deletions: BTreeSet<(String, Uuid)>,
@@ -85,6 +87,8 @@ impl Conversation {
 
     pub(super) fn reset_view(&mut self) {
         self.choice_submissions.clear();
+        #[cfg(target_os = "macos")]
+        self.openui.clear();
         self.child_portraits.clear();
         self.activity_expanded.clear();
         self.tool_history.clear();
@@ -349,6 +353,31 @@ impl Servers {
             self.submit_prompt(prompt, cx);
         }
     }
+    #[cfg(target_os = "macos")]
+    pub(super) fn send_openui_followup(
+        &mut self,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.chat_visible() {
+            return;
+        }
+        let Some(draft) = self.current_draft() else {
+            return;
+        };
+        let send = self.can_send()
+            && self.active_root().is_none()
+            && draft.input.read(cx).text().is_empty()
+            && !self.reviewing_submission();
+        draft
+            .input
+            .update(cx, |input, cx| input.append_reference(message, window, cx));
+        if send {
+            self.send_prompt(cx);
+        }
+    }
+
     fn set_paused(&mut self, run_id: i64, paused: bool, cx: &mut Context<Self>) {
         if !self.composer_ready()
             || !self.active_root().is_some_and(|r| {
@@ -1261,15 +1290,14 @@ impl Servers {
         )
         .absolute()
         .inset_0();
-        let feed = scroll_pane(
-            "chat-scrollbar",
-            viewport
-                .relative()
-                .overflow_hidden()
-                .child(measure_width)
-                .child(list),
-            &transcript.list,
-        );
+        let viewport = viewport
+            .relative()
+            .overflow_hidden()
+            .child(measure_width)
+            .child(list);
+        #[cfg(target_os = "macos")]
+        let viewport = viewport.child(Self::openui_end_frame(cx));
+        let feed = scroll_pane("chat-scrollbar", viewport, &transcript.list);
         column()
             .flex_1()
             .min_h_0()

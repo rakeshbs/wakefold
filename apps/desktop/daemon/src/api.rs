@@ -577,9 +577,16 @@ async fn set_paused(
         .await
 }
 
+#[derive(Deserialize)]
+struct ChatRunsQuery {
+    #[serde(default)]
+    openui: bool,
+}
+
 async fn chat_runs(
     State(state): State<AppState>,
     Path(chat): Path<ChatId>,
+    Query(query): Query<ChatRunsQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let ui = state.ui.clone();
     state
@@ -591,8 +598,15 @@ async fn chat_runs(
             let mut ui = ui.lock().map_err(ApiError::internal)?;
             for run in &mut runs {
                 if let Some(view) = ui.project(s, chat, run).map_err(ApiError::internal)? {
-                    if !view.blocks.is_empty() {
-                        run["ui_blocks"] = json!(view.blocks);
+                    let blocks: Vec<_> = view
+                        .blocks
+                        .iter()
+                        .filter(|block| {
+                            query.openui || !matches!(block, wakefold_chat_ui::Block::OpenUi { .. })
+                        })
+                        .collect();
+                    if !blocks.is_empty() {
+                        run["ui_blocks"] = json!(blocks);
                     }
                     if !view.google_docs.is_empty() {
                         run["google_docs"] = json!(view.google_docs);
