@@ -1657,6 +1657,7 @@ mod tests {
                     request_sequence,
                     text: "A **partial** answer.".into(),
                     commentary: "Here’s an outline.".into(),
+                    openui: Vec::new(),
                 }),
             })
         };

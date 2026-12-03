@@ -35,7 +35,11 @@ impl Script {
                 ModelRequest::new(&[Message::User(String::from("Hello"))], &[]),
                 chrono_tz::UTC,
             ),
-            &mut |update| on_text(update.text()),
+            &mut |update| {
+                if let Some(text) = update.text() {
+                    on_text(text);
+                }
+            },
             policy,
             cancellation,
             || TestInstant::now().into_std(),

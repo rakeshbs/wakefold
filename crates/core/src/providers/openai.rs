@@ -138,8 +138,12 @@ impl Provider for OpenAiProvider {
         request: ModelRequest<'_>,
         on_text: &mut (dyn for<'chunk> FnMut(&'chunk str) + Send),
     ) -> Result<ModelTurn, ProviderError> {
-        self.stream_turn_with_updates(request, &mut |update| on_text(update.text()))
-            .await
+        self.stream_turn_with_updates(request, &mut |update| {
+            if let Some(text) = update.text() {
+                on_text(text);
+            }
+        })
+        .await
     }
 
     async fn stream_turn_with_updates(
@@ -167,15 +171,39 @@ impl Provider for OpenAiProvider {
             .await
             .map_err(transport::opening_error)?;
         let mut commentary = BTreeSet::new();
+        let mut calls = BTreeMap::new();
         while let Some(event) = stream.next().await {
             match event
                 .map_err(|source| ProviderError::with_source("Responses stream failed", source))?
             {
-                ResponseStreamEvent::ResponseOutputItemAdded(event) => {
-                    if matches!(event.item, OutputItem::Message(message)
-                        if message.phase == Some(MessagePhase::Commentary))
+                ResponseStreamEvent::ResponseOutputItemAdded(event) => match event.item {
+                    OutputItem::Message(message)
+                        if message.phase == Some(MessagePhase::Commentary) =>
                     {
                         commentary.insert(event.output_index);
+                    }
+                    OutputItem::FunctionCall(call) => {
+                        let name = tool_name(&call);
+                        if !call.arguments.is_empty() {
+                            on_update(ModelUpdate::ToolArguments {
+                                call_id: &call.call_id,
+                                tool: &name,
+                                delta: &call.arguments,
+                            });
+                        }
+                        calls.insert(event.output_index, (call.call_id, name));
+                    }
+                    _ => {}
+                },
+                ResponseStreamEvent::ResponseFunctionCallArgumentsDelta(event) => {
+                    if let Some((call_id, tool)) = calls.get(&event.output_index)
+                        && !event.delta.is_empty()
+                    {
+                        on_update(ModelUpdate::ToolArguments {
+                            call_id,
+                            tool,
+                            delta: &event.delta,
+                        });
                     }
                 }
                 ResponseStreamEvent::ResponseOutputTextDelta(event) if !event.delta.is_empty() => {
@@ -334,6 +362,13 @@ fn text_message(role: Role, text: &str) -> InputItem {
     .into()
 }
 
+fn tool_name(call: &FunctionToolCall) -> String {
+    match &call.namespace {
+        Some(namespace) => format!("{namespace}.{}", call.name),
+        None => call.name.clone(),
+    }
+}
+
 fn completed_turn(response: Response, model: &str) -> Result<ModelTurn, ProviderError> {
     let mut calls = Vec::new();
     let mut text = String::new();
@@ -365,10 +400,7 @@ fn completed_turn(response: Response, model: &str) -> Result<ModelTurn, Provider
                 })?;
                 calls.push(ToolCall::new(
                     call.call_id.clone(),
-                    match &call.namespace {
-                        Some(namespace) => format!("{namespace}.{}", call.name),
-                        None => call.name.clone(),
-                    },
+                    tool_name(call),
                     arguments,
                 ));
             }

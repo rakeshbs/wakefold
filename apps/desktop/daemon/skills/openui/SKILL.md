@@ -14,6 +14,8 @@ When combining an OpenUI card and SVG illustrations, put the `svg diagram` block
 
 ## OpenUI Lang
 
+For a progressive preview, write `tool_name` before `arguments` and put `id` and `program` before the fallback. In the program, define the header or main takeaway early, then define the remaining sections and data.
+
 Write one assignment per line without fences. Start with `root = Card([child1, child2])`. References can be defined on subsequent lines. Strings and arrays use JSON syntax. Use these component signatures:
 
 - `CardHeader(title, subtitle?)`, `TextContent(text)`, `Callout(variant, title, description)` with variant `info`, `warning`, `error`, `success`, or `neutral`.

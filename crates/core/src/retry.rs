@@ -81,7 +81,7 @@ async fn stream_turn_with_clock<Sleep: Future<Output = ()>>(
         let mut streamed = false;
         let result = await_cancellable(
             provider.stream_turn_with_updates(request, &mut |update| {
-                streamed = true;
+                streamed |= update.text().is_some();
                 on_update(update);
             }),
             cancellation,
@@ -116,6 +116,7 @@ async fn stream_turn_with_clock<Sleep: Future<Output = ()>>(
             return Err(error.into());
         }
         retries += 1;
+        on_update(ModelUpdate::Reset);
     }
 }
 

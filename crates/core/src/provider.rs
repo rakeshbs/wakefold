@@ -234,7 +234,7 @@ impl<'a> ModelRequest<'a> {
     }
 }
 
-/// Visible output from an in-flight model turn.
+/// Output from an in-flight model turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ModelUpdate<'a> {
@@ -242,12 +242,25 @@ pub enum ModelUpdate<'a> {
     Text(&'a str),
     /// Public commentary, displayed alongside tool activity.
     Commentary(&'a str),
+    /// A fragment of a tool call's JSON arguments. The host determines
+    /// whether a registered presentation tool supports previewing its output.
+    ToolArguments {
+        /// Provider call ID, retained on the completed tool call.
+        call_id: &'a str,
+        /// Qualified name exposed to the provider.
+        tool: &'a str,
+        /// Next part of the argument object.
+        delta: &'a str,
+    },
+    /// The model request is being retried from the beginning.
+    Reset,
 }
 
 impl<'a> ModelUpdate<'a> {
-    pub(crate) fn text(self) -> &'a str {
+    pub(crate) fn text(self) -> Option<&'a str> {
         match self {
-            Self::Text(text) | Self::Commentary(text) => text,
+            Self::Text(text) | Self::Commentary(text) => Some(text),
+            _ => None,
         }
     }
 }

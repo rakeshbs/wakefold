@@ -452,7 +452,11 @@ pub async fn run_streaming_with_options(
         provider,
         skills,
         options,
-        |_, update| on_text(update.text()),
+        |_, update| {
+            if let Some(text) = update.text() {
+                on_text(text);
+            }
+        },
         None,
     )
     .await?

@@ -9,6 +9,16 @@ pub struct ReplyDraft {
     pub request_sequence: u64,
     pub text: String,
     pub commentary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub openui: Vec<OpenUiDraft>,
+}
+
+/// A read-only OpenUI preview associated with its source tool call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenUiDraft {
+    pub call_id: String,
+    pub id: String,
+    pub program: String,
 }
 
 /// Optional live frame on a run's event socket. An empty draft clears the preview.
@@ -65,16 +75,22 @@ pub struct OpenUi {
 }
 
 impl OpenUi {
+    pub const MAX_PROGRAM_BYTES: usize = 32 * 1024;
+
+    pub fn valid_id(id: &str) -> bool {
+        identifier(id)
+    }
+
     /// Check the bounds of the reply payload.
     ///
     /// # Errors
     ///
     /// Returns an explanation when an ID, program, or fallback is missing or oversized.
     pub fn validate(&self) -> Result<(), &'static str> {
-        if !identifier(&self.id) {
+        if !Self::valid_id(&self.id) {
             return Err("Supply a stable alphanumeric, dash or underscore ID");
         }
-        if self.program.trim().is_empty() || self.program.len() > 32_768 {
+        if self.program.trim().is_empty() || self.program.len() > Self::MAX_PROGRAM_BYTES {
             return Err("Supply an OpenUI Lang program of at most 32 KiB");
         }
         if self.fallback.trim().is_empty() || self.fallback.len() > 8192 {
