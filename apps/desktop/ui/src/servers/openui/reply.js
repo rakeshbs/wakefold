@@ -4,6 +4,8 @@
   const root = createRoot(reply);
   const post = (message) => window.ipc.postMessage(JSON.stringify(message));
   let revision = 0;
+  let mount = 0;
+  let wasStreaming = false;
 
   new ResizeObserver(() => {
     const height = Math.ceil(reply.getBoundingClientRect().height);
@@ -91,14 +93,15 @@
     return clear;
   }
 
-  function Reply({ program, currentRevision, animate }) {
+  function Reply({ program, currentRevision, animate, streaming }) {
     React.useLayoutEffect(() => animate ? typeSections() : undefined, [animate]);
     return React.createElement(Renderer, {
       library: openuiChatLibrary,
       response: program,
-      onAction: followUp,
+      isStreaming: streaming,
+      onAction: streaming ? undefined : followUp,
       onError: (errors) => {
-        if (errors.some((error) => error.severity !== "warning")) {
+        if (!streaming && errors.some((error) => error.severity !== "warning")) {
           post({ type: "unavailable", revision: currentRevision });
         }
       },
@@ -106,14 +109,18 @@
   }
 
   window.setPaperwingTheme = (theme) => { document.documentElement.dataset.openuiTheme = theme; };
-  window.setPaperwingReply = (program, nextRevision, animate = false) => {
+  window.setPaperwingReply = (program, nextRevision, animate = false, streaming = false) => {
+    if (!wasStreaming && !streaming) mount++;
+    wasStreaming = streaming;
+    reply.inert = streaming;
     revision = nextRevision;
     const currentRevision = revision;
     root.render(React.createElement(Reply, {
-      key: currentRevision,
+      key: mount,
       program,
       currentRevision,
       animate,
+      streaming,
     }));
     // A replacement can have the same height as the previous document.
     requestAnimationFrame(() => {

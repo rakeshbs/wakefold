@@ -6,7 +6,7 @@ use objc2_app_kit::{NSClipView, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
-use wakefold_chat_ui::OpenUi;
+use wakefold_chat_ui::{OpenUi, OpenUiDraft};
 use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
 
 type Key = (i64, String);
@@ -42,6 +42,7 @@ enum Display {
 struct ReplyView {
     token: Uuid,
     program: String,
+    streaming: bool,
     theme: crate::theme::Theme,
     revision: u32,
     animate_entrance: bool,
@@ -57,6 +58,7 @@ impl ReplyView {
     fn new(
         token: Uuid,
         program: String,
+        streaming: bool,
         theme: crate::theme::Theme,
         animate_entrance: bool,
         canvas_window: &Window,
@@ -101,6 +103,7 @@ impl ReplyView {
         Ok(Self {
             token,
             program,
+            streaming,
             theme,
             revision: 1,
             animate_entrance,
@@ -125,9 +128,10 @@ impl ReplyView {
     fn send_program(&self) -> Result<()> {
         let program = serde_json::to_string(&self.program)?;
         let revision = self.revision;
-        let animate = revision == 1 && self.animate_entrance;
+        let streaming = self.streaming;
+        let animate = revision == 1 && self.animate_entrance && !streaming;
         self.webview.evaluate_script(&format!(
-            "setPaperwingReply({program}, {revision}, {animate})"
+            "setPaperwingReply({program}, {revision}, {animate}, {streaming})"
         ))?;
         Ok(())
     }
@@ -189,12 +193,33 @@ impl Replies {
 
 impl Servers {
     pub(super) fn openui_block(&self, run: i64, reply: &OpenUi, cx: &mut Context<Self>) -> Div {
-        let key = (run, reply.id.clone());
+        self.openui_card(run, &reply.id, &reply.program, Some(&reply.fallback), cx)
+    }
+
+    pub(super) fn openui_preview(
+        &self,
+        run: i64,
+        reply: &OpenUiDraft,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.openui_card(run, &reply.id, &reply.program, None, cx)
+    }
+
+    fn openui_card(
+        &self,
+        run: i64,
+        id: &str,
+        program: &str,
+        fallback: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let key = (run, id.to_owned());
+        let streaming = fallback.is_none();
         let colors = crate::theme::palette(cx);
         let replies = &self.conversation.openui;
         let view = replies.views.get(&key);
         let height = view.and_then(|view| {
-            if view.program == reply.program
+            if (view.program == program || streaming || view.streaming)
                 && let Display::Visible(height) = view.display
             {
                 Some(height)
@@ -205,16 +230,23 @@ impl Servers {
         let loading = !cfg!(test)
             && !replies.unavailable.contains(&key)
             && view.is_none_or(|view| matches!(view.display, Display::Loading))
-            && self.conversation.arriving(arrival_key(run, &reply.id));
+            && self.conversation.arriving(arrival_key(run, id));
         let owner = cx.weak_entity();
-        let program = reply.program.clone();
+        let program = program.to_owned();
         let layout = canvas(
             |bounds, window, _| (bounds, window.content_mask().bounds),
             move |_, (bounds, clip), window, app| {
                 let visible = bounds.intersect(&clip);
                 if !visible.is_empty() {
                     let _ = owner.update(app, |servers, cx| {
-                        servers.layout_openui(&key, &program, bounds, visible, window, cx);
+                        servers.layout_openui(
+                            &key,
+                            &program,
+                            streaming,
+                            (bounds, visible),
+                            window,
+                            cx,
+                        );
                     });
                 }
             },
@@ -227,27 +259,42 @@ impl Servers {
             .w_full()
             .when_some(height, |row, height| row.h(height))
             .when(height.is_none(), |row| row.min_h(px(48.)))
-            .when(height.is_none() && !loading, |row| {
-                row.p(px(space::MD)).child(crate::markdown::markdown(
-                    colors,
-                    format!("openui-fallback-{run}-{}", reply.id),
-                    &reply.fallback,
-                ))
+            .when_some(
+                fallback.filter(|_| height.is_none() && !loading),
+                |row, fallback| {
+                    row.p(px(space::MD)).child(crate::markdown::markdown(
+                        colors,
+                        format!("openui-fallback-{run}-{id}"),
+                        fallback,
+                    ))
+                },
+            )
+            .when(streaming && height.is_none(), |row| {
+                row.p(px(space::MD))
+                    .child(label("Building reply…", text::UI, colors.muted))
             })
             .child(layout);
 
         let diagrams = if height.is_some() || loading {
-            crate::markdown::diagram_blocks(&reply.fallback)
+            fallback.and_then(crate::markdown::diagram_blocks)
         } else {
             None
         };
         column()
+            .debug_selector({
+                let selector = if streaming {
+                    format!("openui-preview-{run}-{id}")
+                } else {
+                    format!("openui-card-{run}-{id}")
+                };
+                move || selector.clone()
+            })
             .w_full()
             .child(card)
             .when_some(diagrams, |column, diagrams| {
                 column.child(crate::markdown::markdown(
                     colors,
-                    format!("openui-diagrams-{run}-{}", reply.id),
+                    format!("openui-diagrams-{run}-{id}"),
                     &diagrams,
                 ))
             })
@@ -269,8 +316,8 @@ impl Servers {
         &mut self,
         key: &Key,
         program: &str,
-        bounds: Bounds<Pixels>,
-        clip: Bounds<Pixels>,
+        streaming: bool,
+        (bounds, clip): (Bounds<Pixels>, Bounds<Pixels>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -288,9 +335,15 @@ impl Servers {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let (tx, mut rx) = mpsc::channel(64);
                 let token = Uuid::new_v4();
-                let Ok(view) =
-                    ReplyView::new(token, program.to_owned(), theme, animate, window, tx)
-                else {
+                let Ok(view) = ReplyView::new(
+                    token,
+                    program.to_owned(),
+                    streaming,
+                    theme,
+                    animate,
+                    window,
+                    tx,
+                ) else {
                     self.conversation.openui.unavailable.insert(key.clone());
                     self.conversation.transcript.list.remeasure();
                     cx.notify();
@@ -321,10 +374,13 @@ impl Servers {
                 let _ = view.send_theme();
             }
         }
-        if view.program != program {
+        if view.program != program || view.streaming != streaming {
+            if !view.streaming && !streaming {
+                view.display = Display::Loading;
+            }
             view.program = program.to_owned();
+            view.streaming = streaming;
             view.revision += 1;
-            view.display = Display::Loading;
             if view.loaded && view.send_program().is_err() {
                 view.display = Display::Fallback;
             }
@@ -379,6 +435,7 @@ impl Servers {
             }
             Message::FollowUp { revision, message }
                 if revision == view.revision
+                    && !view.streaming
                     && matches!(view.display, Display::Visible(_))
                     && (1..=8192).contains(&message.trim().len()) =>
             {

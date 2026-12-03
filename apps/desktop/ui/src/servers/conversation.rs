@@ -37,6 +37,7 @@ pub(super) struct Conversation {
     tool_detail: Option<(i64, u64)>,
     loaded: bool,
     live_reply: Option<(i64, wakefold_chat_ui::ReplyDraft)>,
+    accepted_previews: BTreeSet<String>,
     /// When each turn, reply and file first appeared, so arrivals animate
     /// once instead of every time they scroll back into view.
     revealed: std::cell::RefCell<BTreeMap<String, std::time::Instant>>,
@@ -98,6 +99,7 @@ impl Conversation {
         self.tool_detail = None;
         self.loaded = false;
         self.live_reply = None;
+        self.accepted_previews.clear();
         self.revealed.get_mut().clear();
         self.transcript = Default::default();
     }
@@ -161,21 +163,80 @@ impl Conversation {
             self.settle([format!("reply-{run}")]);
         }
         self.live_reply = reply;
+        self.accepted_previews.clear();
         true
     }
 
     pub(super) fn prune_live_reply(&mut self, runs: &[Run]) {
-        if self.live_reply.as_ref().is_some_and(|(id, _)| {
-            !runs.iter().any(|run| {
-                run.run_id == *id
-                    && run.status == "runnable"
-                    && matches!(
-                        run.latest_event.as_str(),
-                        "model_call_requested" | "model_call_completed"
-                    )
-            })
-        }) {
-            self.live_reply = None;
+        let Some((id, draft)) = &mut self.live_reply else {
+            return;
+        };
+        let id = *id;
+        let Some(run) = runs
+            .iter()
+            .find(|run| run.run_id == id && run.status == "runnable")
+        else {
+            self.set_live_reply(id, None);
+            return;
+        };
+        if run.latest_event == "model_call_requested"
+            && run.latest_sequence != draft.request_sequence
+        {
+            self.set_live_reply(id, None);
+            return;
+        }
+        draft.openui.retain(|preview| {
+            !self.accepted_previews.contains(&preview.call_id)
+                || !run.ui_blocks.iter().any(|block| {
+                    matches!(block,
+                    wakefold_chat_ui::Block::OpenUi { reply } if reply.id == preview.id)
+                })
+        });
+    }
+
+    pub(super) fn reply_event(&mut self, event: &crate::connection::Event) {
+        let Some((id, draft)) = &mut self.live_reply else {
+            return;
+        };
+        if *id != event.run_id {
+            return;
+        }
+        let data = &event.event.data;
+        match event.event.kind.as_str() {
+            "model_call_requested" if event.sequence != draft.request_sequence => {
+                self.set_live_reply(event.run_id, None);
+            }
+            "model_call_completed" => {
+                if let Some(final_text) = data
+                    .pointer("/response/Final")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    draft.text = final_text.to_owned();
+                } else {
+                    draft.text.clear();
+                }
+                draft.commentary.clear();
+                let calls = data
+                    .pointer("/response/ToolCalls/calls")
+                    .and_then(serde_json::Value::as_array);
+                draft.openui.retain(|preview| {
+                    calls
+                        .is_some_and(|calls| calls.iter().any(|call| call["id"] == preview.call_id))
+                });
+            }
+            "tool_call_completed" | "tool_call_rejected" => {
+                if let Some(call_id) = data["call_id"].as_str() {
+                    if data["value"]["kind"] == "ui_openui" {
+                        self.accepted_previews.insert(call_id.to_owned());
+                    } else {
+                        draft.openui.retain(|preview| preview.call_id != call_id);
+                    }
+                }
+            }
+            "wait_started" | "run_finished" | "run_stopped" | "run_failed" => {
+                self.set_live_reply(event.run_id, None);
+            }
+            _ => {}
         }
     }
 
@@ -986,8 +1047,34 @@ impl Servers {
             ));
         }
         for run in std::iter::once(root).chain(children.iter().copied()) {
+            #[cfg(target_os = "macos")]
+            let previews = self
+                .conversation
+                .live_reply(run)
+                .map(|draft| draft.openui.as_slice())
+                .unwrap_or_default();
             for block in &run.ui_blocks {
+                #[cfg(target_os = "macos")]
+                if let wakefold_chat_ui::Block::OpenUi { reply } = block
+                    && let Some(preview) = previews.iter().rfind(|preview| preview.id == reply.id)
+                {
+                    body = body.child(self.openui_preview(run.run_id, preview, cx));
+                    continue;
+                }
                 body = body.child(self.inline_block(run, block, cx));
+            }
+            #[cfg(target_os = "macos")]
+            for (index, preview) in previews.iter().enumerate() {
+                if !previews[index + 1..]
+                    .iter()
+                    .any(|newer| newer.id == preview.id)
+                    && !run.ui_blocks.iter().any(|block| {
+                        matches!(block,
+                        wakefold_chat_ui::Block::OpenUi { reply } if reply.id == preview.id)
+                    })
+                {
+                    body = body.child(self.openui_preview(run.run_id, preview, cx));
+                }
             }
         }
         let draft_text = live
@@ -1626,6 +1713,67 @@ mod tests {
             approvals: vec![],
             artifacts: vec![],
         }
+    }
+
+    #[test]
+    fn keeps_an_openui_preview_until_its_saved_card_arrives() {
+        use wakefold_chat_ui::{Block, OpenUi, OpenUiDraft, ReplyDraft};
+        let mut conversation = Conversation::default();
+        let mut turn = run(1);
+        turn.status = "runnable".into();
+        turn.outcome = None;
+        turn.latest_event = "model_call_requested".into();
+        turn.latest_sequence = 2;
+        let preview = OpenUiDraft {
+            call_id: "call".into(),
+            id: "forecast".into(),
+            program: "root = Card([".into(),
+        };
+        conversation.set_live_reply(
+            1,
+            Some(ReplyDraft {
+                request_sequence: 2,
+                openui: vec![preview.clone()],
+                ..Default::default()
+            }),
+        );
+        let event = |sequence, kind, data| {
+            serde_json::from_value(serde_json::json!({
+                "run_id":1, "sequence":sequence, "event":{"kind":kind,"data":data}
+            }))
+            .unwrap()
+        };
+        conversation.reply_event(&event(
+            3,
+            "model_call_completed",
+            serde_json::json!({
+                "response":{"ToolCalls":{"calls":[{"id":"call"}]}}
+            }),
+        ));
+        assert_eq!(
+            conversation.live_reply(&turn).unwrap().openui,
+            vec![preview]
+        );
+        conversation.reply_event(&event(
+            4,
+            "tool_call_completed",
+            serde_json::json!({
+                "call_id":"call","value":{"kind":"ui_openui","id":"forecast"}
+            }),
+        ));
+        turn.latest_event = "tool_call_completed".into();
+        turn.latest_sequence = 4;
+        conversation.prune_live_reply(std::slice::from_ref(&turn));
+        assert_eq!(conversation.live_reply(&turn).unwrap().openui.len(), 1);
+        turn.ui_blocks.push(Block::OpenUi {
+            reply: OpenUi {
+                id: "forecast".into(),
+                program: "root = Card([])".into(),
+                fallback: "Forecast.".into(),
+            },
+        });
+        conversation.prune_live_reply(std::slice::from_ref(&turn));
+        assert!(conversation.live_reply(&turn).unwrap().openui.is_empty());
     }
 
     #[gpui::test]

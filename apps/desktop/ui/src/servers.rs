@@ -483,12 +483,7 @@ impl Servers {
                             "woken" if run.status != "paused" => run.status = "runnable".into(),
                             _ => {}
                         }
-                        if e.event.kind != "model_call_requested"
-                            && !(e.event.kind == "model_call_completed"
-                                && e.event.data.pointer("/response/Final").is_some())
-                        {
-                            self.conversation.set_live_reply(run.run_id, None);
-                        }
+                        self.conversation.reply_event(&e);
                         if matches!(
                             e.event.kind.as_str(),
                             "run_finished" | "run_failed" | "run_stopped"
