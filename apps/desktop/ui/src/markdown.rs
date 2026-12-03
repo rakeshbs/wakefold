@@ -1,6 +1,9 @@
 //! Render chat and artifact Markdown as selectable, read-only documents.
 mod svg;
 
+#[cfg(target_os = "macos")]
+pub(crate) use svg::diagram_blocks;
+
 use crate::theme::Palette;
 use gpui::base::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView,

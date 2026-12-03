@@ -23,6 +23,32 @@ struct Diagram {
     aspect_ratio: f32,
 }
 
+fn is_diagram(code: &gpui::base::text::markdown_ast::Code) -> bool {
+    code.lang.as_deref() == Some("svg") && code.meta.as_deref() == Some("diagram")
+}
+
+/// Copy standalone diagrams from an OpenUI fallback into the live card's Markdown.
+#[cfg(target_os = "macos")]
+pub(crate) fn diagram_blocks(source: &str) -> Option<String> {
+    let Node::Root(root) = markdown::to_mdast(source, &markdown::ParseOptions::gfm()).ok()? else {
+        return None;
+    };
+    let diagrams = root
+        .children
+        .iter()
+        .filter_map(|node| {
+            let Node::Code(code) = node else { return None };
+            if !is_diagram(code) {
+                return None;
+            }
+            let position = code.position.as_ref()?;
+            source.get(position.start.offset..position.end.offset)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    (!diagrams.is_empty()).then_some(diagrams)
+}
+
 impl MarkdownPlugin for SvgDiagram {
     fn is_block(&self) -> bool {
         true
@@ -36,7 +62,7 @@ impl MarkdownPlugin for SvgDiagram {
         let Node::Code(code) = node else {
             return None;
         };
-        if code.lang.as_deref() != Some("svg") || code.meta.as_deref() != Some("diagram") {
+        if !is_diagram(code) {
             return None;
         }
         let (diagram, description) = render_svg(&code.value)?;
@@ -138,6 +164,22 @@ mod tests {
     use super::*;
 
     const DIAGRAM: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><title>Water cycle</title><desc>Water moves from ground to sky.</desc><rect x="5" y="5" width="40" height="25" fill="blue"/></svg>"#;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keeps_diagrams_from_a_card_fallback_in_order() {
+        let first = format!("~~~svg diagram\n{DIAGRAM}\n~~~");
+        let second = format!("```svg diagram\n{}\n```", DIAGRAM.replace("Water", "Rain"));
+        let example = format!("````markdown\n{second}\n````");
+        let fallback = format!(
+            "Évaporation\n\n{first}\n\n{example}\n\n```svg\n{DIAGRAM}\n```\n\nRain\n\n{second}\n"
+        );
+        assert_eq!(
+            diagram_blocks(&fallback),
+            Some(format!("{first}\n\n{second}"))
+        );
+        assert_eq!(diagram_blocks(&example), None);
+    }
 
     #[test]
     fn renders_a_diagram_at_a_bounded_size_with_a_text_description() {

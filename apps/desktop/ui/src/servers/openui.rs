@@ -204,7 +204,7 @@ impl Servers {
         .absolute()
         .inset_0();
 
-        column()
+        let card = column()
             .relative()
             .w_full()
             .when_some(height, |row, height| row.h(height))
@@ -217,7 +217,18 @@ impl Servers {
                         &reply.fallback,
                     ))
             })
-            .child(layout)
+            .child(layout);
+
+        column().w_full().child(card).when_some(
+            height.and_then(|_| crate::markdown::diagram_blocks(&reply.fallback)),
+            |column, diagrams| {
+                column.child(crate::markdown::markdown(
+                    colors,
+                    format!("openui-diagrams-{run}-{}", reply.id),
+                    &diagrams,
+                ))
+            },
+        )
     }
 
     pub(super) fn openui_end_frame(cx: &mut Context<Self>) -> impl IntoElement {
