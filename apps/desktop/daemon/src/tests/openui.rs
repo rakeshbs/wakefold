@@ -73,6 +73,7 @@ impl Provider for Forecast {
                     "scenarios",
                     "calculations",
                     "Include an inline SVG on the first reply",
+                    "BarChart accepts `\"grouped\"` or `\"stacked\"`",
                 ] {
                     assert!(
                         dispatcher.description.contains(expected),

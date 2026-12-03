@@ -34,7 +34,7 @@ Use `@Set($variable, value)` for local changes. Use `@ToAssistant(message, optio
 
 Keep variable names, tab values, and slider assignment names stable when updating a card. Use literal values in scenario-selection actions so Paperwing can restore compatible choices when the chat reopens.
 
-For BarChart and LineChart, you can include axis labels after the optional chart variant. Put the comparison period in the category-axis label and the metric and units in the value-axis label when available. Name each series so that selections and exports identify the scenario correctly.
+To label chart axes, use `BarChart(labels, series, null, xLabel, yLabel)` or `LineChart(labels, series, null, xLabel, yLabel)`. Use `null` for the default variant. When you need a specific variant, BarChart accepts `"grouped"` or `"stacked"` and LineChart accepts `"linear"`, `"natural"`, or `"step"`. Put the comparison period in the category-axis label and the metric and units in the value-axis label when available. Name each series so that selections and exports identify the scenario correctly.
 
 For an explanation:
 
@@ -53,7 +53,7 @@ For an interactive scenario:
 root = Card([heading, chart, actions])
 $scenario = "base"
 heading = CardHeader("Quarterly revenue outlook", "Year-over-year growth (%)")
-chart = BarChart(["Oct", "Nov", "Dec"], [forecast])
+chart = BarChart(["Oct", "Nov", "Dec"], [forecast], null, "Month", "Year-over-year growth (%)")
 forecast = $scenario == "base" ? Series("Base case", [4, 6, 8]) : Series("Conservative", [1, 2, 3])
 actions = Buttons([base, low, explain])
 base = Button("Base case", @Set($scenario, "base"), "secondary")
