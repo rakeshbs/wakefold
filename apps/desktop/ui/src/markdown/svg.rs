@@ -3,7 +3,7 @@
 use gpui::base::text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast::Node};
 use gpui::{
     App, IntoElement, RenderImage, Styled, SvgRenderer, SvgSize, Window, div, img, prelude::*, px,
-    size,
+    rgb, size,
 };
 use roxmltree::{Document, ParsingOptions};
 use std::sync::{Arc, LazyLock};
@@ -15,7 +15,9 @@ const MAX_DISPLAY_EDGE: f64 = 720.;
 
 static RENDERER: LazyLock<SvgRenderer> = LazyLock::new(|| SvgRenderer::new(Arc::new(())));
 
-pub(super) struct SvgDiagram;
+pub(super) struct SvgDiagram {
+    pub(super) streaming: bool,
+}
 
 struct Diagram {
     image: Arc<RenderImage>,
@@ -25,6 +27,20 @@ struct Diagram {
 
 fn is_diagram(code: &gpui::base::text::markdown_ast::Code) -> bool {
     code.lang.as_deref() == Some("svg") && code.meta.as_deref() == Some("diagram")
+}
+
+fn closed_fence(source: &str) -> bool {
+    let Some((opening, content)) = source.split_once('\n') else {
+        return false;
+    };
+    let opening = opening.trim_start();
+    let Some(marker) = opening.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+        return false;
+    };
+    let minimum = opening.chars().take_while(|c| *c == marker).count();
+    let closing = content.lines().next_back().unwrap_or_default().trim_end();
+    let fence = closing.trim_start_matches(' ');
+    closing.len() - fence.len() <= 3 && fence.len() >= minimum && fence.chars().all(|c| c == marker)
 }
 
 /// Copy standalone diagrams from an OpenUI fallback into the live card's Markdown.
@@ -65,25 +81,38 @@ impl MarkdownPlugin for SvgDiagram {
         if !is_diagram(code) {
             return None;
         }
+        let source = cx.node_source(node)?;
+        if self.streaming && !closed_fence(source) {
+            let label = "Drawing diagram…";
+            return Some(
+                MarkdownNode::new(self.name(), ())
+                    .accessibility_label(label)
+                    .text(label),
+            );
+        }
         let (diagram, description) = render_svg(&code.value)?;
         Some(
             MarkdownNode::new(self.name(), diagram)
                 .accessibility_label(description.clone())
                 .text(description)
-                .markdown(cx.node_source(node)?.to_owned()),
+                .markdown(source.to_owned()),
         )
     }
 
-    fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div().when_some(node.data::<Diagram>(), |block, diagram| {
-            block
-                .debug_selector(|| "markdown-svg-diagram".to_string())
-                .relative()
-                .w(px(diagram.width))
-                .max_w_full()
-                .aspect_ratio(diagram.aspect_ratio)
-                .child(img(diagram.image.clone()).absolute().inset_0().size_full())
-        })
+    fn render(&self, node: &MarkdownNode, _: &mut Window, app: &mut App) -> impl IntoElement {
+        let Some(diagram) = node.data::<Diagram>() else {
+            return div()
+                .debug_selector(|| "markdown-svg-loading".to_owned())
+                .text_color(rgb(crate::theme::palette(app).muted))
+                .child("Drawing diagram…");
+        };
+        div()
+            .debug_selector(|| "markdown-svg-diagram".to_string())
+            .relative()
+            .w(px(diagram.width))
+            .max_w_full()
+            .aspect_ratio(diagram.aspect_ratio)
+            .child(img(diagram.image.clone()).absolute().inset_0().size_full())
     }
 }
 
@@ -182,6 +211,16 @@ mod tests {
     }
 
     #[test]
+    fn streaming_requires_a_matching_closing_fence() {
+        assert!(!closed_fence("```svg diagram\n<svg/>"));
+        assert!(!closed_fence("```svg diagram\n<svg/>\n``"));
+        assert!(!closed_fence("```svg diagram\n<svg/>\n    ```"));
+        assert!(!closed_fence("````svg diagram\n<svg/>\n```"));
+        assert!(closed_fence("````svg diagram\n<svg/>\n ````"));
+        assert!(closed_fence("~~~svg diagram\r\n<svg/>\r\n~~~"));
+    }
+
+    #[test]
     fn renders_a_diagram_at_a_bounded_size_with_a_text_description() {
         let (diagram, description) = render_svg(DIAGRAM).expect("a complete diagram renders");
         assert_eq!(diagram.image.size(0), size(240.into(), 120.into()));
@@ -199,6 +238,38 @@ mod tests {
         let large = DIAGRAM.replace("120 60", "12000 6000");
         let (diagram, _) = render_svg(&large).expect("a large viewBox is scaled down");
         assert_eq!(diagram.image.size(0), size(1440.into(), 720.into()));
+    }
+
+    #[gpui::test]
+    fn a_streamed_svg_replaces_its_placeholder_when_the_fence_arrives(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Reply(String);
+        impl gpui::Render for Reply {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                super::super::reply_markdown(
+                    crate::theme::palette(cx),
+                    "streaming-svg",
+                    &self.0,
+                    true,
+                    |_, _| {},
+                )
+            }
+        }
+        cx.update(gpui::init);
+        let (reply, cx) = cx.add_window_view(|_, _| {
+            Reply(format!("The water moves.\n\n```svg diagram\n{DIAGRAM}"))
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("markdown-svg-loading").is_some());
+        assert!(cx.debug_bounds("markdown-svg-diagram").is_none());
+        reply.update(cx, |reply, cx| {
+            reply.0.push_str("\n```\n\nThen it rains.");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("markdown-svg-loading").is_none());
+        assert!(cx.debug_bounds("markdown-svg-diagram").is_some());
     }
 
     #[test]

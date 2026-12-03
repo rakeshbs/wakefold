@@ -1001,10 +1001,11 @@ impl Servers {
             let chat = self.chat;
             body = body
                 .child(crate::motion::pop_in(
-                    crate::markdown::markdown_with_artifact_links(
+                    crate::markdown::reply_markdown(
                         colors,
                         format!("reply-{id}"),
                         outcome,
+                        root.outcome.is_none(),
                         move |artifact_id, app| {
                             let _ = view.update(app, |server, cx| {
                                 if server.chat == chat {

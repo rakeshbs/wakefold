@@ -34,12 +34,15 @@ impl MarkdownPlugin for ImageDescription {
     }
 }
 
-static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| {
+static EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| extensions(false));
+static STREAMING_EXTENSIONS: LazyLock<MarkdownExtensions> = LazyLock::new(|| extensions(true));
+
+fn extensions(streaming: bool) -> MarkdownExtensions {
     MarkdownExtensions::default()
         .raw_html(false)
         .plugin(ImageDescription)
-        .plugin(svg::SvgDiagram)
-});
+        .plugin(svg::SvgDiagram { streaming })
+}
 
 pub(crate) fn markdown(colors: Palette, id: impl Into<SharedString>, source: &str) -> Div {
     markdown_with_artifact_links(colors, id, source, |_, _| {})
@@ -49,6 +52,16 @@ pub(crate) fn markdown_with_artifact_links(
     colors: Palette,
     id: impl Into<SharedString>,
     source: &str,
+    on_artifact_link: impl Fn(i64, &mut App) + Send + Sync + 'static,
+) -> Div {
+    reply_markdown(colors, id, source, false, on_artifact_link)
+}
+
+pub(crate) fn reply_markdown(
+    colors: Palette,
+    id: impl Into<SharedString>,
+    source: &str,
+    streaming: bool,
     on_artifact_link: impl Fn(i64, &mut App) + Send + Sync + 'static,
 ) -> Div {
     let id = id.into();
@@ -88,7 +101,11 @@ pub(crate) fn markdown_with_artifact_links(
         .text_size(px(crate::style::text::BODY))
         .line_height(px(24.))
         .style(style)
-        .markdown_extensions(EXTENSIONS.clone())
+        .markdown_extensions(if streaming {
+            STREAMING_EXTENSIONS.clone()
+        } else {
+            EXTENSIONS.clone()
+        })
         .on_link_click(move |url, _, _, cx| {
             if url.starts_with("https://") || url.starts_with("http://") {
                 cx.open_url(url);
