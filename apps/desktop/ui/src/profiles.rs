@@ -60,13 +60,18 @@ pub struct ChatLocation {
 pub(crate) struct ReplyChoices {
     pub(crate) variables: BTreeMap<String, serde_json::Value>,
     pub(crate) tabs: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) selects: BTreeMap<String, String>,
     pub(crate) sliders: BTreeMap<String, Vec<f64>>,
 }
 
 impl ReplyChoices {
     #[cfg(target_os = "macos")]
     pub(crate) fn is_empty(&self) -> bool {
-        self.variables.is_empty() && self.tabs.is_empty() && self.sliders.is_empty()
+        self.variables.is_empty()
+            && self.tabs.is_empty()
+            && self.selects.is_empty()
+            && self.sliders.is_empty()
     }
 }
 
@@ -192,6 +197,7 @@ mod tests {
         let mut profiles = Profiles::default();
         let choices = ReplyChoices {
             variables: BTreeMap::from([("$scenario".into(), serde_json::json!("high"))]),
+            selects: BTreeMap::from([("forecast".into(), "high".into())]),
             tabs: BTreeMap::from([("savings".into(), "forecast".into())]),
             sliders: BTreeMap::from([("years".into(), vec![10.])]),
         };

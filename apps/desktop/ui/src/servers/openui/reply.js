@@ -117,7 +117,7 @@
       initial: settings.initial,
       remember: (group, values) => {
         if (streaming) return;
-        const previous = settings.choices[group];
+        const previous = settings.choices[group] ?? {};
         if (Object.entries(values).every(([key, value]) =>
           JSON.stringify(previous[key]) === JSON.stringify(value))) return;
         store({ ...settings.choices, [group]: { ...previous, ...values } });

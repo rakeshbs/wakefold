@@ -84,3 +84,27 @@ test("clicking mixed-sign horizontal stacks identifies the actual segment", asyn
   await page.locator(".openui-chart-legend-item").filter({hasText:"Two"}).click();
   await verify(0, 0, ["A","Three",4]);
 });
+
+test("scenario dropdown drives the forecast after reopening and respects new options and reset", async t => {
+  const program = [
+    'root = Card([form, summary])', '$scenario = "base"',
+    'form = Form("forecast", Buttons([Button("Continue", @ToAssistant("Continue"))]), [field])',
+    'field = FormControl("Scenario", select)',
+    'select = Select("scenario", [SelectItem("base","Base"), SelectItem("high","High")], "Choose", null, $scenario)',
+    'summary = TextContent($scenario == "high" ? "High forecast" : "Base forecast")',
+  ];
+  const page = await openCard(t, program);
+  await page.getByRole("combobox").click();
+  await page.getByRole("option", {name:"High"}).click();
+  await page.getByText("High forecast", {exact:true}).waitFor();
+  const {choices} = await lastMessage(page, "remember_choices");
+  const reopened = await openCard(t, program, choices);
+  await reopened.getByText("High forecast", {exact:true}).waitFor();
+  assert.match(await reopened.getByRole("combobox").innerText(), /High/);
+  await reopened.getByRole("button", {name:"Reset choices"}).click();
+  await reopened.getByText("Base forecast", {exact:true}).waitFor();
+  assert.match(await reopened.getByRole("combobox").innerText(), /Base/);
+  const revised = await openCard(t, program.map(line => line.replace('SelectItem("high","High")', 'SelectItem("low","Low")')), choices);
+  await revised.getByText("Base forecast", {exact:true}).waitFor();
+  assert.match(await revised.getByRole("combobox").innerText(), /Base/);
+});

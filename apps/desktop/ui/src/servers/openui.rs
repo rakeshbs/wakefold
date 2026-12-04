@@ -70,6 +70,10 @@ fn valid_choices(choices: &ReplyChoices) -> bool {
         .tabs
         .iter()
         .all(|(name, value)| key(name) && key(value))
+        && choices
+            .selects
+            .iter()
+            .all(|(name, value)| key(name) && !value.is_empty() && value.len() <= 512)
         && choices.sliders.iter().all(|(name, values)| {
             key(name)
                 && (1..=4).contains(&values.len())

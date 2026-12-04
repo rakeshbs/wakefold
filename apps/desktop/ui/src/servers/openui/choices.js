@@ -67,6 +67,36 @@
     };
   }
 
+  function rememberSelect(original) {
+    return function RememberedSelect(args) {
+      const settings = useContext(ChoiceActions);
+      const select = original(args);
+      const key = args.statementId || args.props.name;
+      const valid = value => typeof value === "string" && args.props.items?.some(item => item?.props?.value === value);
+      const saved = settings?.initial.selects?.[key];
+      const restore = !settings?.streaming && valid(saved);
+      const applied = useRef(false);
+      const change = useRef(null);
+      change.current = select?.props.onValueChange;
+      useEffect(() => {
+        if (!restore || applied.current) return;
+        const frame = requestAnimationFrame(() => {
+          if (!applied.current) change.current?.(saved);
+          applied.current = true;
+        });
+        return () => cancelAnimationFrame(frame);
+      }, [restore, saved]);
+      if (!select || !key || !settings || settings.streaming) return select;
+      return cloneElement(select, {
+        onValueChange: value => {
+          applied.current = true;
+          select.props.onValueChange?.(value);
+          if (valid(value)) settings.remember("selects", { [key]: value });
+        },
+      });
+    };
+  }
+
   function compatibleSliderValues(values, props) {
     const count = props.defaultValue?.length || 1;
     const step = props.step ?? 1;
@@ -108,7 +138,7 @@
   }
 
   const components = { ...library.components };
-  for (const [name, enhance] of [["Button", rememberButton], ["Tabs", rememberTab], ["Slider", rememberSlider]]) {
+  for (const [name, enhance] of [["Button", rememberButton], ["Tabs", rememberTab], ["Slider", rememberSlider], ["Select", rememberSelect]]) {
     const component = components[name];
     if (component) components[name] = { ...component, component: enhance(component.component) };
   }
