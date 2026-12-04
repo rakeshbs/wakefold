@@ -21,7 +21,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function openCard(t, lines, saved) {
+async function openCard(t, lines, saved, streaming = false) {
   const page = await browser.newPage({ viewport: { width: 800, height: 1000 } });
   t.after(() => page.close());
   page.setDefaultTimeout(4000);
@@ -31,8 +31,8 @@ async function openCard(t, lines, saved) {
   });
   await page.route("http://fixture.test/", route => route.fulfill({ contentType: "text/html", body: html }));
   await page.goto("http://fixture.test/");
-  await page.evaluate(([program, choices]) => window.setPaperwingReply(program, 1, false, false, choices),
-    [lines.join("\n"), saved]);
+  await page.evaluate(([program, choices, draft]) => window.setPaperwingReply(program, 1, false, draft, choices),
+    [lines.join("\n"), saved, streaming]);
   return page;
 }
 const lastMessage = (page, type) => page.evaluate(type => window.messages.filter(m => m.type === type).at(-1), type);
@@ -126,7 +126,7 @@ test("the draft identifies the chart, period, section, and active scenario", asy
     ["North shop","northPlot","base"], ["South shop","southPlot","conservative"],
   ].entries()) {
     const section = page.getByRole("button", {name:title});
-    if (await section.getAttribute("aria-expanded") === "false") await section.click();
+    assert.equal(await section.getAttribute("aria-expanded"), "true");
     if (index === 1) await page.getByRole("button", {name:"Conservative", exact:true}).click();
     const plot = page.locator(".openui-foldable-section-item").filter({has:section});
     await plot.locator(".openui-bar-chart-bar").click();
@@ -137,6 +137,35 @@ test("the draft identifies the chart, period, section, and active scenario", asy
     assert.deepEqual(point.choices, ["scenario = " + scenario]);
     assert.doesNotMatch(JSON.stringify(point), /Private unsent note/);
   }
+});
+
+test("OpenUI sections are open while streaming and stay independently collapsible", async t => {
+  const first = [
+    'root = Card([shops])',
+    'shops = SectionBlock([north])',
+    'north = SectionItem("north", "North shop", [TextContent("North sales")])',
+  ];
+  const full = [...first];
+  full[1] = 'shops = SectionBlock([north, south])';
+  full.push('south = SectionItem("south", "South shop", [TextContent("South sales")])');
+  const page = await openCard(t, first, undefined, true);
+  const north = page.locator(".openui-foldable-section-trigger").filter({hasText: "North shop"});
+  const south = page.locator(".openui-foldable-section-trigger").filter({hasText: "South shop"});
+  await north.waitFor();
+  assert.equal(await north.getAttribute("aria-expanded"), "true");
+  await page.evaluate(program => window.setPaperwingReply(program, 2, false, true), full.join("\n"));
+  await south.waitFor();
+  assert.equal(await north.getAttribute("aria-expanded"), "true");
+  assert.equal(await south.getAttribute("aria-expanded"), "true");
+  await page.evaluate(program => window.setPaperwingReply(program, 3, false, false), full.join("\n"));
+  await page.getByRole("button", {name: "North shop", expanded: true}).click();
+  assert.equal(await north.getAttribute("aria-expanded"), "false");
+  assert.equal(await south.getAttribute("aria-expanded"), "true");
+  await page.getByRole("button", {name: "South shop", expanded: true}).press("Enter");
+  assert.equal(await south.getAttribute("aria-expanded"), "false");
+  await page.getByRole("button", {name: "North shop", expanded: false}).click();
+  assert.equal(await north.getAttribute("aria-expanded"), "true");
+  assert.equal(await south.getAttribute("aria-expanded"), "false");
 });
 
 test("a restored dropdown identifies the scenario in chart questions after reset and reopen", async t => {

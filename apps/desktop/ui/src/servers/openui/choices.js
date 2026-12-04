@@ -101,6 +101,32 @@
     };
   }
 
+  function openSectionsByDefault(original) {
+    return function OpenSections(args) {
+      const [closed, setClosed] = React.useState(() => new Set());
+      const block = original(args);
+      if (!block || args.props.isFoldable === false) return block;
+
+      // Retain the renderer's accordion and remember only explicit collapses.
+      // Sections arriving later in the stream therefore start open as well.
+      const ids = React.Children.map(block.props.children, item => item.props.value);
+      return cloneElement(block, {
+        value: ids.filter(id => !closed.has(id)),
+        onValueChange: open => {
+          const visible = new Set(open);
+          setClosed(previous => {
+            const next = new Set(previous);
+            for (const id of ids) {
+              if (visible.has(id)) next.delete(id);
+              else next.add(id);
+            }
+            return next;
+          });
+        },
+      });
+    };
+  }
+
   function rememberSelect(original) {
     return function RememberedSelect(args) {
       const settings = useContext(ChoiceActions);
@@ -172,7 +198,13 @@
   }
 
   const components = { ...library.components };
-  for (const [name, enhance] of [["Button", rememberButton], ["Tabs", rememberTab], ["Slider", rememberSlider], ["Select", rememberSelect]]) {
+  for (const [name, enhance] of [
+    ["Button", rememberButton],
+    ["Tabs", rememberTab],
+    ["Slider", rememberSlider],
+    ["Select", rememberSelect],
+    ["SectionBlock", openSectionsByDefault],
+  ]) {
     const component = components[name];
     if (component) components[name] = { ...component, component: enhance(component.component) };
   }
