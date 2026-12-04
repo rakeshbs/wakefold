@@ -64,3 +64,23 @@ test("horizontal chart tables and exports label categories and measurements", as
   assert.equal((await lastMessage(page, "export_csv")).csv,
     '"State (2024)","Annual · PM2.5 (µg/m³)"\r\n"Delhi",60\r\n"Kerala",20\r\n');
 });
+
+test("clicking mixed-sign horizontal stacks identifies the actual segment", async t => {
+  const page = await openCard(t, [
+    'root = Card([chart])',
+    'chart = HorizontalBarChart(["A","B"], [Series("One",[-2,5]),Series("Two",[7,-3]),Series("Three",[4,0])], "stacked")',
+  ]);
+  const rows = page.locator(".openui-horizontal-bar-chart-row");
+  async function verify(row, index, expected) {
+    await rows.nth(row).locator(".openui-horizontal-bar-chart-bar").nth(index).click();
+    await page.getByRole("button", {name: "Ask about this"}).click();
+    const {point} = await lastMessage(page, "ask_about_point");
+    assert.deepEqual([point.label, point.series, point.value], expected);
+  }
+  await verify(0, 0, ["A","Two",7]);
+  await verify(0, 1, ["A","Three",4]);
+  await verify(0, 2, ["A","One",-2]);
+  await verify(1, 2, ["B","Two",-3]);
+  await page.locator(".openui-chart-legend-item").filter({hasText:"Two"}).click();
+  await verify(0, 0, ["A","Three",4]);
+});

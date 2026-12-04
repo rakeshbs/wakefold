@@ -75,10 +75,9 @@
       HorizontalBarChart: ".openui-horizontal-bar-chart-bar",
       LineChart: ".openui-line-chart-dot",
     }[name];
-    if (!selector || name === "HorizontalBarChart" && variant === "stacked") return null;
+    if (!selector) return null;
     const marks = [...event.currentTarget.querySelectorAll(selector)];
     const seriesCount = data.headers.length - 1;
-    if (marks.length !== data.rows.length * seriesCount) return null;
     const direct = event.target.closest?.(selector);
     const index = marks.indexOf(direct);
     const matched = index >= 0 ? index : marks.findIndex(mark => {
@@ -88,6 +87,27 @@
         event.clientY >= bounds.top && event.clientY <= bounds.bottom;
     });
     if (matched < 0) return null;
+    if (name === "HorizontalBarChart" && variant === "stacked") {
+      const mark = marks[matched];
+      const group = mark.closest(".openui-horizontal-bar-chart-row");
+      const groups = [...event.currentTarget.querySelectorAll(".openui-horizontal-bar-chart-row")];
+      const row = groups.indexOf(group);
+      if (row < 0 || groups.length !== data.rows.length) return null;
+      const segments = [...group.querySelectorAll(selector)];
+      const hidden = new Set([...event.currentTarget.querySelectorAll(".openui-chart-legend-item")]
+        .filter(item => Number(item.style.opacity || 1) < 1)
+        .map(item => item.querySelector(".openui-chart-legend-item-label")?.textContent));
+      const columns = data.headers.map((_, index) => index)
+        .filter(index => index > 0 && !hidden.has(data.headers[index]));
+      if (columns.length !== segments.length) return null;
+      // The horizontal renderer draws nonnegative segments first in each row.
+      const ordered = [
+        ...columns.filter(index => !(data.rows[row][index] < 0)),
+        ...columns.filter(index => data.rows[row][index] < 0),
+      ];
+      return [row, ordered[segments.indexOf(mark)]];
+    }
+    if (marks.length !== data.rows.length * seriesCount) return null;
     // Grouped bars follow category order. Stacks and lines follow series order.
     const bySeries = name === "LineChart" || variant === "stacked" && name === "BarChart";
     return bySeries
