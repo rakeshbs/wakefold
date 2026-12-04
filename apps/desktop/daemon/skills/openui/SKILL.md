@@ -4,7 +4,7 @@ Use OpenUI whenever its components can express a user-facing reply clearly. This
 
 Give the main answer up front. Use steps for a process, sections for a layered explanation, tabs for alternate cases, and charts or tables for the relationships they show well. Use a callout for a result or a constraint. Add controls when the user can change an assumption, explore a case, or make a choice. Use Markdown when requested or when it reads better, such as a short conversational reply or verbatim passage.
 
-Verify the facts, units, and calculations before rendering. Include key assumptions and relevant sources. Give a readable Markdown fallback with the substance of the reply. Keep the final message useful on its own and avoid repeating the full card where the client can display it.
+Verify the facts, units, and calculations before rendering. For a chart of calculated values, use a deterministic calculation with the workspace command tool when available. Use the resulting values in the chart, callouts, and Markdown, with the same units throughout. Check that plotted endpoints match the reported totals. Include key assumptions and relevant sources. Give a readable Markdown fallback with the substance of the reply. Keep the final message useful on its own and avoid repeating the full card where the client can display it.
 
 ## SVG diagrams in Markdown
 
@@ -27,10 +27,12 @@ Write one assignment per line without fences. Start with `root = Card([child1, c
 - `SectionBlock([SectionItem(id, title, [children]), ...])`, `Tabs([TabItem(id, label, [children]), ...])`.
 - `Table([Col(label, values), ...])`, `BarChart(labels, [Series(name, numbers), ...])`, `LineChart(labels, [Series(name, numbers), ...])`.
 - `Buttons([Button(label, action, variant?), ...])` with variant `primary` or `secondary`.
-- `Form(name, buttons, [FormControl(label, input), ...])` with `Input(name, placeholder?)` or `Select(name, [SelectItem(value, label), ...])`.
+- `Form(name, Buttons([...]), [FormControl(label, input), ...])` with `Input(name, placeholder?)` or `Select(name, [SelectItem(value, label), ...])`. For a live control with no submit action, pass `Buttons([])` as the form's second argument.
 - `Slider(name, "continuous", min, max, step, [defaultValue])` inside a FormControl for numeric adjustments.
 
 Use `@Set($variable, value)` for local changes. Use `@ToAssistant(message, optionalContext)` for follow-ups and write a complete user-facing request. Read a variable in a conditional with `$variable == "value" ? first : second`. Use `ui.ask` if the current run needs to pause for an answer. Reuse the block ID to update a reply in this run.
+
+For a dropdown that changes a chart, declare a state variable with its default choice. Bind that variable as the fifth argument of `Select(name, items, null, null, $scenario)`, then use the same variable in the chart's series expression. Match the default to a SelectItem value.
 
 Keep variable names, tab values, and slider assignment names stable when updating a card. Use literal values in scenario-selection actions so Paperwing can restore compatible choices when the chat reopens.
 
@@ -59,4 +61,17 @@ actions = Buttons([base, low, explain])
 base = Button("Base case", @Set($scenario, "base"), "secondary")
 low = Button("Conservative", @Set($scenario, "conservative"), "secondary")
 explain = Button("Explain assumptions", @ToAssistant("Explain the assumptions behind the selected revenue forecast.", $scenario), "primary")
+```
+
+For a chart controlled by a dropdown:
+
+```text
+root = Card([heading, controls, chart])
+$scenario = "base"
+heading = CardHeader("Inventory forecast")
+controls = Form("forecast", Buttons([]), [scenarioField])
+scenarioField = FormControl("Scenario", picker)
+picker = Select("scenario", [SelectItem("base", "Base"), SelectItem("high", "High demand")], null, null, $scenario)
+chart = BarChart(["Oct", "Nov", "Dec"], [forecast], null, "Month", "Units")
+forecast = Series("Inventory", $scenario == "high" ? [12, 24, 36] : [10, 20, 30])
 ```

@@ -158,3 +158,19 @@ test("a restored dropdown identifies the scenario in chart questions after reset
     if (value === 9) await page.getByRole("button", {name: "Reset choices"}).click();
   }
 });
+
+test("the built-in dropdown chart example renders and keeps the series name across scenarios", async t => {
+  const skill = readFileSync(path.resolve(__dirname, "../../../daemon/skills/openui/SKILL.md"), "utf8");
+  const example = skill.match(/For a chart controlled by a dropdown:\s+```text\n([\s\S]*?)\n```/)?.[1];
+  assert.ok(example);
+  const page = await openCard(t, example.split("\n"));
+  const table = page.getByRole("table", {name: "Units"});
+  await page.getByText("View data", {exact: true}).click();
+  assert.deepEqual(await table.locator("thead th").allTextContents(), ["Month", "Inventory"]);
+  assert.deepEqual(await table.locator("td").allTextContents(), ["10", "20", "30"]);
+  await page.getByRole("combobox").click();
+  await page.getByRole("option", {name: "High demand"}).click();
+  await table.getByRole("button", {name: "Dec, Inventory, 36"}).waitFor();
+  assert.deepEqual(await table.locator("td").allTextContents(), ["12", "24", "36"]);
+  assert.equal(await lastMessage(page, "unavailable"), undefined);
+});
