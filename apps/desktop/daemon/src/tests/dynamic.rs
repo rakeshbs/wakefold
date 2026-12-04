@@ -42,6 +42,7 @@ impl Provider for DynamicProvider {
             panic!("missing startup context")
         };
         assert!(instructions.starts_with("Coordinate research"));
+        assert!(instructions.contains("\nRun a script for calculations and data transformations"));
         assert!(identity.starts_with("Your agent ID is "));
         assert!(
             request
