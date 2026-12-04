@@ -108,10 +108,15 @@ impl ChartPoint {
             format!("Selected label: {label}"),
             format!("Value: {}", self.value),
         ];
+        let (category, metric) = if self.chart == "HorizontalBarChart" {
+            (self.y_label.as_deref(), self.x_label.as_deref())
+        } else {
+            (self.x_label.as_deref(), self.y_label.as_deref())
+        };
         for (field, value) in [
             ("Series or scenario", Some(self.series.as_str())),
-            ("Category axis and period", self.x_label.as_deref()),
-            ("Metric and units", self.y_label.as_deref()),
+            ("Category axis and period", category),
+            ("Metric and units", metric),
         ] {
             if let Some(value) = value.filter(|value| !value.trim().is_empty()) {
                 details.push(format!("{field}: {value}"));
@@ -611,5 +616,16 @@ mod tests {
         ] {
             assert!(details.contains(expected), "{expected}");
         }
+    }
+    #[test]
+    fn horizontal_chart_question_uses_the_value_axis_for_units() {
+        let point: ChartPoint = serde_json::from_value(serde_json::json!({
+            "chart":"HorizontalBarChart", "label":"Delhi", "series":"Annual",
+            "value":60, "x_label":"PM2.5 (µg/m³)", "y_label":"State (2024)"
+        }))
+        .unwrap();
+        let (_, details) = point.question("pollution").unwrap();
+        assert!(details.contains("Category axis and period: State (2024)"));
+        assert!(details.contains("Metric and units: PM2.5 (µg/m³)"));
     }
 }

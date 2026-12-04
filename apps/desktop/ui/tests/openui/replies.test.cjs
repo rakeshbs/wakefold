@@ -51,3 +51,16 @@ test("a selection follows its category and series across scenario reordering", a
   const { point } = await lastMessage(page, "ask_about_point");
   assert.deepEqual([point.label, point.series, point.value], ["Delhi", "Annual", 55]);
 });
+
+test("horizontal chart tables and exports label categories and measurements", async t => {
+  const page = await openCard(t, [
+    'root = Card([chart])',
+    'chart = HorizontalBarChart(["Delhi","Kerala"], [Series("Annual",[60,20])], "grouped", "PM2.5 (µg/m³)", "State (2024)")',
+  ]);
+  await page.locator(".reply-chart-data summary").click();
+  const table = page.getByRole("table", { name: "PM2.5 (µg/m³)" });
+  assert.deepEqual(await table.locator("thead th").allTextContents(), ["State (2024)", "Annual · PM2.5 (µg/m³)"]);
+  await page.getByRole("button", {name: "Export CSV"}).click();
+  assert.equal((await lastMessage(page, "export_csv")).csv,
+    '"State (2024)","Annual · PM2.5 (µg/m³)"\r\n"Delhi",60\r\n"Kerala",20\r\n');
+});

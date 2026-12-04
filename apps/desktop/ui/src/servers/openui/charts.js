@@ -13,6 +13,7 @@
 
   function chartData(name, props) {
     const { xLabel, yLabel } = props;
+    const categoryAxis = name === "HorizontalBarChart" ? yLabel : xLabel;
     if (name === "ScatterChart") {
       const headers = ["Series", xLabel || "X", yLabel || "Y", "Size"];
       const rows = array(props.datasets).map(propsOf).flatMap(dataset =>
@@ -41,7 +42,7 @@
     if (Array.isArray(rawSeries[0])) {
       const series = labels.slice(1);
       return {
-        headers: [xLabel || labels[0] || "Category", ...series],
+        headers: [categoryAxis || labels[0] || "Category", ...series],
         rows: rawSeries.map(row => [
           String(row[0] ?? ""),
           ...series.map((_, index) => number(Number(row[index + 1])) ?? 0),
@@ -52,7 +53,7 @@
       .filter(entry => typeof entry?.category === "string")
       .map(entry => [entry.category, array(entry.values)]));
     return {
-      headers: [xLabel || "Category", ...series.keys()],
+      headers: [categoryAxis || "Category", ...series.keys()],
       rows: labels.map((label, index) => [
         label, ...Array.from(series.values(), (values) => number(values[index])),
       ]),
@@ -141,6 +142,11 @@
     if (data.headers.length < 2 || !data.rows.some(row => row.slice(1).some(Number.isFinite))) {
       return chart;
     }
+    const horizontal = name === "HorizontalBarChart";
+    const metric = horizontal ? args.props.xLabel : args.props.yLabel;
+    const headers = horizontal && metric
+      ? data.headers.map((header, index) => index && header !== metric ? [header, metric].filter(Boolean).join(" · ") : header)
+      : data.headers;
     const selected = selectedCell(name, data, picked);
     const point = chartPoint(name, args.props, data, selected);
     const pick = ([row, column]) => setPicked({
@@ -158,8 +164,8 @@
       h("details", { className: "reply-chart-data" },
         h("summary", null, "View data"),
         h("div", { className: "reply-chart-data-scroll" },
-          h("table", { "aria-label": args.props.yLabel || "Chart values" },
-            h("thead", null, h("tr", null, data.headers.map((header, index) =>
+          h("table", { "aria-label": metric || "Chart values" },
+            h("thead", null, h("tr", null, headers.map((header, index) =>
               h("th", { key: index, scope: "col" }, header)
             ))),
             h("tbody", null, data.rows.map((row, index) =>
@@ -178,7 +184,7 @@
             ))
           )
         ),
-        h("button", { type: "button", onClick: () => actions.exportCsv(csv(data)) }, "Export CSV"),
+        h("button", { type: "button", onClick: () => actions.exportCsv(csv({ headers, rows: data.rows })) }, "Export CSV"),
       ),
     );
   }
