@@ -108,3 +108,53 @@ test("scenario dropdown drives the forecast after reopening and respects new opt
   await revised.getByText("Base forecast", {exact:true}).waitFor();
   assert.match(await revised.getByRole("combobox").innerText(), /Base/);
 });
+
+test("the draft identifies the chart, period, section, and active scenario", async t => {
+  const page = await openCard(t, [
+    'root = Card([heading, north, south, controls, form])',
+    'heading = CardHeader("Air pollution", "March 2024–February 2025")',
+    '$scenario = "base"',
+    'north = SectionBlock([SectionItem("north","North shop",[northPlot])])',
+    'south = SectionBlock([SectionItem("south","South shop",[southPlot])])',
+    'northPlot = BarChart(["May"], [Series("Annual", [10])], null, "Month", "PM2.5")',
+    'southPlot = BarChart(["May"], [Series("Annual", [10])], null, "Month", "PM2.5")',
+    'controls = Buttons([Button("Conservative", @Set($scenario,"conservative"))])',
+    'form = Form("notes", Buttons([Button("Done", @ToAssistant("Done"))]), [FormControl("Notes", Input("notes","Notes"))])',
+  ]);
+  await page.getByRole("textbox", {name:"Notes"}).fill("Private unsent note");
+  for (const [index, [title, id, scenario]] of [
+    ["North shop","northPlot","base"], ["South shop","southPlot","conservative"],
+  ].entries()) {
+    const section = page.getByRole("button", {name:title});
+    if (await section.getAttribute("aria-expanded") === "false") await section.click();
+    if (index === 1) await page.getByRole("button", {name:"Conservative", exact:true}).click();
+    const plot = page.locator(".openui-foldable-section-item").filter({has:section});
+    await plot.locator(".openui-bar-chart-bar").click();
+    await plot.getByRole("button", {name:"Ask about this"}).click();
+    const {point} = await lastMessage(page, "ask_about_point");
+    assert.deepEqual([point.chart_id, point.label, point.series, point.value], [id, "May", "Annual", 10]);
+    assert.deepEqual(point.headings, ["Air pollution", "March 2024–February 2025", title]);
+    assert.deepEqual(point.choices, ["scenario = " + scenario]);
+    assert.doesNotMatch(JSON.stringify(point), /Private unsent note/);
+  }
+});
+
+test("a restored dropdown identifies the scenario in chart questions after reset and reopen", async t => {
+  const program = [
+    'root = Card([chart, form])', '$rate = "base"',
+    'chart = BarChart(["Dec"], [Series("Balance", $rate == "high" ? [9] : [3])])',
+    'form = Form("forecast", Buttons([Button("Done", @ToAssistant("Done"))]), [field])',
+    'field = FormControl("Scenario", ratePicker)',
+    'ratePicker = Select("rate", [SelectItem("base","Base"), SelectItem("high","High growth")], null, null, $rate)',
+  ];
+  const page = await openCard(t, program, {selects: {ratePicker: "high"}});
+  await page.getByRole("combobox").getByText("High growth").waitFor();
+  for (const [expected, value] of [["High growth", 9], ["Base", 3]]) {
+    await page.locator(".openui-bar-chart-bar").click();
+    await page.getByRole("button", { name: "Ask about this" }).click();
+    const {point} = await lastMessage(page, "ask_about_point");
+    assert.equal(point.value, value);
+    assert.deepEqual(point.choices, ["rate = " + expected]);
+    if (value === 9) await page.getByRole("button", {name: "Reset choices"}).click();
+  }
+});

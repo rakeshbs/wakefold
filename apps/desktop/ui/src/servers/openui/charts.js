@@ -150,9 +150,31 @@
     };
   }
 
+  function chartLocation(element, statementId) {
+    const headings = [];
+    const add = text => { if (text?.trim()) headings.unshift(text.trim()); };
+    const scope = '.openui-card, .openui-section-v2, .openui-foldable-section-content, [role="tabpanel"]';
+    for (let parent = element.closest(scope); parent; parent = parent.parentElement?.closest(scope)) {
+      const headers = [...parent.querySelectorAll(".openui-header")].filter(header =>
+        header.closest(scope) === parent &&
+        (header.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING));
+      const header = headers.at(-1);
+      add(header?.querySelector(".openui-header-bottom")?.textContent);
+      add(header?.querySelector(".openui-header-top-left")?.textContent);
+      const label = parent.getAttribute("aria-labelledby");
+      if (label) add(document.getElementById(label)?.textContent);
+      if (parent.classList.contains("openui-section-v2")) {
+        add(parent.querySelector(".openui-section-v2-header-trigger")?.textContent);
+      }
+    }
+    const charts = [...document.querySelectorAll(".reply-chart")];
+    return { chart_id: statementId || "Chart " + (charts.indexOf(element) + 1), headings };
+  }
+
   function ChartWithData({ name, original, args }) {
     const actions = useContext(ChartActions);
     const [picked, setPicked] = useState(null);
+    const plot = React.useRef(null);
     const chart = h(original, args);
     if (!actions || actions.streaming) return chart;
 
@@ -173,13 +195,13 @@
       keys: data.rows.map(values => rowKey(name, values)), row, header: data.headers[column],
     });
     return h(Fragment, null,
-      h("div", { className: "reply-chart", onClick: event => {
+      h("div", { ref: plot, className: "reply-chart", onClick: event => {
         const position = pointAtMark(name, args.props.variant, data, event);
         if (position) pick(position);
       } }, chart),
       point && h("div", { className: "reply-chart-selection" },
         h("span", { role: "status" }, [point.label, point.series, point.value].filter(v => v !== "").join(" · ")),
-        h("button", { type: "button", onClick: () => actions.ask(point) }, "Ask about this"),
+        h("button", { type: "button", onClick: () => actions.ask({ ...point, ...chartLocation(plot.current, args.statementId) }) }, "Ask about this"),
       ),
       h("details", { className: "reply-chart-data" },
         h("summary", null, "View data"),

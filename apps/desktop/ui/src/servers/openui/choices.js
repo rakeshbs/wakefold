@@ -21,6 +21,40 @@
     return Object.keys(values).length ? values : undefined;
   }
 
+  // Read discrete scenario controls from the authored card. The renderer state
+  // can also contain unsubmitted free text, which does not belong in a chart question.
+  function chartChoices(root, state, defaults, choices) {
+    const result = new Map();
+    function visit(node) {
+      if (!node || typeof node !== "object") return;
+      if (node.k === "Comp" && node.name === "Set") {
+        const [target, option] = node.args ?? [];
+        const key = target?.n;
+        const value = state[key];
+        if (target?.k === "StateRef" && ["Str", "Num", "Bool"].includes(option?.k)
+            && (value === option.v || value === defaults[key]) && ["string", "number", "boolean"].includes(typeof value)) {
+          result.set(key, String(value));
+        }
+      }
+      if (node.typeName === "Select" || node.typeName === "Slider") {
+        const props = node.props;
+        const key = node.statementId || props.name;
+        const binding = props.value?.k === "StateRef" ? props.value.n : undefined;
+        if (node.typeName === "Select") {
+          const selected = binding ? state[binding] : choices.selects?.[key];
+          const option = props.items?.find(item => item.props?.value === selected);
+          if (option) result.set(binding || props.name, option.props.label || selected);
+        } else {
+          const values = binding ? state[binding] : choices.sliders[key] ?? props.defaultValue;
+          if (compatibleSliderValues(values, props)) result.set(binding || props.name, values.join(", "));
+        }
+      }
+      for (const child of Object.values(node)) visit(child);
+    }
+    visit(root);
+    return [...result].map(([key, value]) => key.replace(/^\$/, "") + " = " + value);
+  }
+
   function scenarioValues(steps) {
     if (!steps?.length || steps.some(step => step.type !== "set")) return {};
     return Object.fromEntries(steps.flatMap(({ target, valueAST }) => {
@@ -142,5 +176,5 @@
     const component = components[name];
     if (component) components[name] = { ...component, component: enhance(component.component) };
   }
-  window.PaperwingChoices = { ChoiceActions, empty, hasChoices, scenarioInitialState, library: { ...library, components } };
+  window.PaperwingChoices = { ChoiceActions, empty, hasChoices, scenarioInitialState, chartChoices, library: { ...library, components } };
 })();

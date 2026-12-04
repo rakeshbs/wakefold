@@ -91,6 +91,11 @@ struct ChartPoint {
     value: f64,
     x_label: Option<String>,
     y_label: Option<String>,
+    chart_id: Option<String>,
+    #[serde(default)]
+    headings: Vec<String>,
+    #[serde(default)]
+    choices: Vec<String>,
 }
 
 impl ChartPoint {
@@ -117,6 +122,15 @@ impl ChartPoint {
         } else {
             (self.x_label.as_deref(), self.y_label.as_deref())
         };
+        if let Some(id) = &self.chart_id {
+            details.push(format!("Chart: {id}"));
+        }
+        if !self.headings.is_empty() {
+            details.push(format!("Chart context: {}", self.headings.join(" · ")));
+        }
+        if !self.choices.is_empty() {
+            details.push(format!("Active choices: {}", self.choices.join(", ")));
+        }
         for (field, value) in [
             ("Series or scenario", Some(self.series.as_str())),
             ("Category axis and period", category),
@@ -605,7 +619,9 @@ mod tests {
     fn chart_question_uses_the_selected_value_and_its_axis_context() {
         let point: ChartPoint = serde_json::from_value(serde_json::json!({
             "chart":"BarChart", "label":"Delhi", "series":"Annual average",
-            "value":62.4, "x_label":"Indian states, 2024", "y_label":"PM2.5 (µg/m³)",
+            "value":62.4, "x_label":"Indian states", "y_label":"PM2.5 (µg/m³)",
+            "chart_id":"north_chart", "headings":["Period 2024","North shop"],
+            "choices":["scenario = conservative"],
         }))
         .unwrap();
         let (question, details) = point.question("pollution").unwrap();
@@ -614,6 +630,9 @@ mod tests {
             "pollution",
             "Delhi",
             "Annual average",
+            "north_chart",
+            "North shop",
+            "scenario = conservative",
             "62.4",
             "2024",
             "PM2.5 (µg/m³)",

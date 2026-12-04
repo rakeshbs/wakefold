@@ -1,7 +1,7 @@
 (() => {
   const { React, createRoot, Renderer } = window.__OpenUI;
   const { ChartActions } = window.PaperwingCharts;
-  const { ChoiceActions, empty, hasChoices, scenarioInitialState, library } = window.PaperwingChoices;
+  const { ChoiceActions, empty, hasChoices, scenarioInitialState, chartChoices, library } = window.PaperwingChoices;
   const reply = document.getElementById("reply");
   const root = createRoot(reply);
   const post = (message) => window.ipc.postMessage(JSON.stringify(message));
@@ -123,17 +123,25 @@
         store({ ...settings.choices, [group]: { ...previous, ...values } });
       },
     };
+    const initialState = streaming ? undefined : scenarioInitialState(program, settings.initial.variables);
     const chartActions = {
       streaming,
       exportCsv: csv => post({ type: "export_csv", revision: currentRevision, csv }),
-      ask: point => post({ type: "ask_about_point", revision: currentRevision, point }),
+      ask: point => {
+        const defaults = settings.parsed?.stateDeclarations ?? {};
+        const state = { ...defaults, ...initialState, ...settings.state };
+        const choices = chartChoices(settings.parsed?.root, state, defaults, settings.choices);
+        post({ type: "ask_about_point", revision: currentRevision, point: { ...point, choices } });
+      },
     };
     const card = React.createElement(Renderer, {
       key: settings.reset,
       library,
       response: program,
       isStreaming: streaming,
-      initialState: streaming ? undefined : scenarioInitialState(program, settings.initial.variables),
+      initialState,
+      onParseResult: parsed => { settings.parsed = parsed; },
+      onStateUpdate: state => { settings.state = state; },
       onAction: streaming ? undefined : followUp,
       onError: (errors) => {
         if (!streaming && errors.some((error) => error.severity !== "warning")) {
@@ -147,6 +155,7 @@
         onClick: () => {
           settings.reset++;
           settings.initial = empty();
+          settings.state = undefined;
           store(settings.initial);
         },
       }, "Reset choices")
