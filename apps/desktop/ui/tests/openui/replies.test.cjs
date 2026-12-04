@@ -1,0 +1,53 @@
+const { before, after, test } = require("node:test");
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
+const { chromium } = require("playwright-core");
+
+const source = path.resolve(__dirname, "../../src/servers/openui");
+const read = file => readFileSync(path.join(source, file), "utf8");
+let html = read("reply.html").replaceAll("__NONCE__", "fixture");
+for (const [token, file] of Object.entries({
+  __OPENUI_RUNTIME__: "vendor/openui-bundle.min.js",
+  __OPENUI_STYLES__: "vendor/openui-styles.css",
+  __CHART_SCRIPT__: "charts.js",
+  __CHOICES_SCRIPT__: "choices.js",
+  __REPLY_SCRIPT__: "reply.js",
+})) html = html.replace(token, () => read(file));
+
+let browser;
+before(async () => {
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
+});
+after(async () => { await browser?.close(); });
+
+async function openCard(t, lines, saved) {
+  const page = await browser.newPage({ viewport: { width: 800, height: 1000 } });
+  t.after(() => page.close());
+  page.setDefaultTimeout(4000);
+  await page.addInitScript(() => {
+    window.messages = [];
+    window.ipc = { postMessage: text => window.messages.push(JSON.parse(text)) };
+  });
+  await page.route("http://fixture.test/", route => route.fulfill({ contentType: "text/html", body: html }));
+  await page.goto("http://fixture.test/");
+  await page.evaluate(([program, choices]) => window.setPaperwingReply(program, 1, false, false, choices),
+    [lines.join("\n"), saved]);
+  return page;
+}
+const lastMessage = (page, type) => page.evaluate(type => window.messages.filter(m => m.type === type).at(-1), type);
+
+test("a selection follows its category and series across scenario reordering", async t => {
+  const page = await openCard(t, [
+    'root = Card([chart, buttons])',
+    '$scenario = "base"',
+    'chart = BarChart($scenario == "base" ? ["Delhi","Kerala"] : ["Kerala","Delhi"], [annual])',
+    'annual = $scenario == "base" ? Series("Annual", [60,20]) : Series("Annual", [18,55])',
+    'buttons = Buttons([Button("Switch", @Set($scenario, "alt"))])',
+  ]);
+  await page.locator(".openui-bar-chart-bar").first().click();
+  await page.getByRole("button", { name: "Switch" }).click();
+  await page.getByRole("button", { name: "Ask about this" }).click();
+  const { point } = await lastMessage(page, "ask_about_point");
+  assert.deepEqual([point.label, point.series, point.value], ["Delhi", "Annual", 55]);
+});

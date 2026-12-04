@@ -94,6 +94,25 @@
       : [Math.floor(matched / seriesCount), 1 + matched % seriesCount];
   }
 
+  function rowKey(name, row) {
+    return name === "ScatterChart" ? JSON.stringify(row) : row[0];
+  }
+
+  function selectedCell(name, data, picked) {
+    if (!picked) return null;
+    const column = data.headers.indexOf(picked.header, 1);
+    if (column < 1) return null;
+    // An unchanged list also preserves the exact occurrence of a repeated label.
+    const keys = data.rows.map(row => rowKey(name, row));
+    if (keys.length === picked.keys.length && keys.every((key, i) => key === picked.keys[i])) {
+      return [picked.row, column];
+    }
+    const key = picked.keys[picked.row];
+    const row = keys.indexOf(key);
+    if (row < 0 || keys.lastIndexOf(key) !== row || picked.keys.indexOf(key) !== picked.keys.lastIndexOf(key)) return null;
+    return [row, column];
+  }
+
   function chartPoint(name, props, data, selected) {
     if (!selected) return null;
     const [row, column] = selected;
@@ -122,11 +141,15 @@
     if (data.headers.length < 2 || !data.rows.some(row => row.slice(1).some(Number.isFinite))) {
       return chart;
     }
-    const point = chartPoint(name, args.props, data, picked);
+    const selected = selectedCell(name, data, picked);
+    const point = chartPoint(name, args.props, data, selected);
+    const pick = ([row, column]) => setPicked({
+      keys: data.rows.map(values => rowKey(name, values)), row, header: data.headers[column],
+    });
     return h(Fragment, null,
       h("div", { className: "reply-chart", onClick: event => {
         const position = pointAtMark(name, args.props.variant, data, event);
-        if (position) setPicked(position);
+        if (position) pick(position);
       } }, chart),
       point && h("div", { className: "reply-chart-selection" },
         h("span", { role: "status" }, [point.label, point.series, point.value].filter(v => v !== "").join(" · ")),
@@ -147,8 +170,8 @@
                     h("button", {
                       type: "button", className: "reply-chart-value",
                       "aria-label": [row[0], data.headers[column + 1], value].join(", "),
-                      "aria-pressed": picked?.[0] === index && picked?.[1] === column + 1,
-                      onClick: () => setPicked([index, column + 1]),
+                      "aria-pressed": selected?.[0] === index && selected?.[1] === column + 1,
+                      onClick: () => pick([index, column + 1]),
                     }, value))
                 )
               )
