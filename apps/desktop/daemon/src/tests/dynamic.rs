@@ -43,6 +43,11 @@ impl Provider for DynamicProvider {
         };
         assert!(instructions.starts_with("Coordinate research"));
         assert!(instructions.contains("\nRun a script for calculations and data transformations"));
+        assert!(instructions.contains("Process the full dataset from a workspace file."));
+        assert!(instructions.contains("Limit both the record count and total output size."));
+        assert!(
+            instructions.contains("Keep the full dataset and detailed results in workspace files.")
+        );
         assert!(identity.starts_with("Your agent ID is "));
         assert!(
             request

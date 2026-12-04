@@ -353,9 +353,13 @@ fn admit(
         "\nRun a script for calculations and data transformations, including filtering rows by \
          field value, applying conditional field updates, and aggregating data. Base your answer \
          on the script's output. Use a short inline script for quick calculations.\n\
-         For large datasets or multi-step calculations, keep inputs, scripts, and detailed \
-         results in workspace files. Read existing input files directly. Use the model context \
-         for schemas, small samples, summary counts, and file paths.\n\
+         Process the full dataset from a workspace file. Read existing source files directly \
+         and save datasets supplied inline to a file before analyzing them. To understand the \
+         format, inspect the schema or header first and preview only a small subset of the \
+         records when useful. Limit both the record count and total output size. Keep the full \
+         dataset and detailed results in workspace files. Bring only schemas, bounded previews, \
+         summary statistics, and file paths into model context. Save scripts for large datasets \
+         or multi-step calculations in the workspace.\n\
          If script execution is unavailable, tell the user which calculation or transformation \
          could not be run.",
     );
