@@ -197,7 +197,7 @@ impl Servers {
             "Delete conversation",
             colors,
         )
-        .hover(move |s| s.bg(rgb(colors.tint)))
+        .hover(move |s| s.bg(rgb(colors.warning_surface)))
         .on_click(cx.listener(move |s, _, window, cx| s.confirm_chat_deletion(id, window, cx)))
     }
 

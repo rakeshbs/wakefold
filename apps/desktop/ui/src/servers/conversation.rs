@@ -2191,6 +2191,19 @@ mod tests {
         cx.run_until_parked();
         let delete = "delete-chat-00000000-0000-0000-0000-000000000001";
         let button = cx.debug_bounds(delete).unwrap();
+        let selected = cx
+            .debug_bounds("chat-row-00000000-0000-0000-0000-000000000001")
+            .unwrap();
+        let unselected = cx
+            .debug_bounds("chat-row-00000000-0000-0000-0000-000000000002")
+            .unwrap();
+        let title = cx
+            .debug_bounds("chat-00000000-0000-0000-0000-000000000001")
+            .unwrap();
+        assert_eq!(selected.size, unselected.size);
+        assert_eq!(button.center().y, selected.center().y);
+        assert_eq!(button.right() + px(space::XS), selected.right());
+        assert!(title.right() <= button.left());
         cx.simulate_click(button.center(), Modifiers::default());
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer("Cancel");

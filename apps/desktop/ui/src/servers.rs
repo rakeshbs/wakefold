@@ -1036,7 +1036,7 @@ impl Servers {
             let id = c.chat_id;
             let title = c.title.as_deref().unwrap_or("Empty chat");
             let selected = self.chat_visible() && self.chat == Some(id);
-            let entry = row().flex_none().child(crate::motion::glowing_fill(
+            let open_chat = crate::motion::pressable_fill(
                 hit(format!("chat-{id}"))
                     .flex_1()
                     .min_w_0()
@@ -1067,6 +1067,20 @@ impl Servers {
                     .on_click(cx.listener(move |s, _, _, cx| s.select_chat(id, cx))),
                 format!("chat-{id}"),
                 1.,
+            );
+            let row_id = format!("chat-row-{id}");
+            let entry = hit(row_id.clone())
+                .w_full()
+                .h(px(height::ROW))
+                .flex_none()
+                .child(open_chat)
+                .when(selected && self.can_delete_chat(id), |row| {
+                    row.pr(px(space::XS))
+                        .child(self.delete_chat_button(id, colors, cx))
+                });
+            chats = chats.child(crate::motion::hover_glow(
+                entry,
+                row_id,
                 Glow::new(
                     if selected {
                         colors.conversation_surface
@@ -1076,9 +1090,6 @@ impl Servers {
                     colors.tint,
                 ),
             ));
-            chats = chats.child(entry.when(selected && self.can_delete_chat(id), |row| {
-                row.child(self.delete_chat_button(id, colors, cx))
-            }));
         }
         side.child(scroll_pane(
             "saved-chats-scrollbar",
