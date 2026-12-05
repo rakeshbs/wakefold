@@ -213,7 +213,11 @@ fn split_path(path: &str) -> Result<Vec<&str>, DaemonError> {
     Ok(parts)
 }
 
-fn parent<'a>(agent: &Dir, path: &'a str, create: bool) -> Result<(Dir, &'a str), DaemonError> {
+pub(crate) fn parent<'a>(
+    agent: &Dir,
+    path: &'a str,
+    create: bool,
+) -> Result<(Dir, &'a str), DaemonError> {
     let parts = split_path(path)?;
     let (name, folders) = parts.split_last().ok_or("Expected a file path")?;
     let mut dir = agent.try_clone()?;

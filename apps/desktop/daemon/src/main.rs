@@ -5,6 +5,7 @@ mod chat_ui;
 mod config;
 #[cfg(feature = "sandbox")]
 mod dashboard;
+mod download;
 mod files;
 mod google_docs;
 mod mcp;

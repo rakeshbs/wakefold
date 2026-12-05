@@ -95,6 +95,7 @@ async fn drive(
         .map(|(name, skill)| (name.as_str(), skill.tools.iter().map(Box::as_ref).collect()))
         .collect();
     let openui = crate::chat_ui::OPENUI_SKILL;
+    let workspace = crate::download::SKILL;
     let shared_skills: BTreeMap<_, _> = runtime
         .profiles
         .keys()
@@ -102,7 +103,10 @@ async fn drive(
             let mut root: Vec<_> = settings
                 .catalog
                 .iter()
-                .filter(|(name, _)| !runtime.built_in_openui || name.as_str() != openui)
+                .filter(|(name, _)| {
+                    !(runtime.built_in_openui && name.as_str() == openui
+                        || runtime.built_in_workspace && name.as_str() == workspace)
+                })
                 .filter_map(|(name, description)| {
                     if let Some(instructions) = runtime.guides.get(name.as_str()) {
                         return Some(Skill::guide(name, description, instructions));
@@ -116,6 +120,10 @@ async fn drive(
             if runtime.managed_openconnector && !settings.catalog.contains_key(service) {
                 let skill = &runtime.skills[service];
                 root.push(Skill::new(service, &skill.description, &tools[service]));
+            }
+            if runtime.built_in_workspace {
+                let skill = &runtime.skills[workspace];
+                root.push(Skill::new(workspace, &skill.description, &tools[workspace]));
             }
             if runtime.built_in_openui {
                 root.push(Skill::built_in(

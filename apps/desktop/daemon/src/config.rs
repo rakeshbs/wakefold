@@ -13,6 +13,7 @@ use wakefold::{Provider, RunOptions, SendMessage, TimerWait, Tool, ToolGrant, Wa
 
 use crate::DaemonError;
 use crate::chat_ui::{OPENUI_LEGACY_TOOL, OPENUI_SKILL, OPENUI_TOOL};
+use crate::download;
 use crate::mcp::{McpServer, ServerConfig};
 use crate::openconnector;
 #[cfg(feature = "sandbox")]
@@ -130,6 +131,7 @@ pub(crate) struct Runtime {
     pub(crate) connections: Option<Arc<crate::api::connections::Manager>>,
     pub(crate) managed_openconnector: bool,
     pub(crate) built_in_openui: bool,
+    pub(crate) built_in_workspace: bool,
     pub(crate) chat_titles: bool,
     #[cfg(feature = "sandbox")]
     pub(crate) sandbox: Option<Arc<Sandbox>>,
@@ -325,12 +327,24 @@ impl Runtime {
         } else {
             false
         };
-        #[cfg(feature = "sandbox")]
-        if let Some(sandbox) = &sandbox {
-            skills
-                .entry("workspace".into())
-                .or_insert_with(|| sandbox::skill(sandbox.clone()));
-        }
+        let built_in_workspace = if let Entry::Vacant(slot) = skills.entry(download::SKILL.into()) {
+            let skill = download::skill()?;
+            #[cfg(feature = "sandbox")]
+            let skill = if let Some(sandbox) = &sandbox {
+                let mut skill = skill;
+                let commands = sandbox::skill(sandbox.clone());
+                skill.description.push_str(". ");
+                skill.description.push_str(&commands.description);
+                skill.tools.extend(commands.tools);
+                skill
+            } else {
+                skill
+            };
+            slot.insert(skill);
+            true
+        } else {
+            false
+        };
         let mut defaults = config.defaults;
         let saved =
             wakefold::WorkspaceStore::open(&config.state_directory)?.active_agent_settings()?;
@@ -450,6 +464,16 @@ impl Runtime {
                             .chain(
                                 defaults
                                     .tool_grants
+                                    .get(download::TOOL)
+                                    .filter(|_| {
+                                        built_in_workspace
+                                            && !settings.tool_grants.contains_key(download::TOOL)
+                                    })
+                                    .map(|grant| (download::TOOL, *grant)),
+                            )
+                            .chain(
+                                defaults
+                                    .tool_grants
                                     .get(OPENUI_TOOL)
                                     .filter(|_| {
                                         built_in_openui
@@ -493,6 +517,7 @@ impl Runtime {
             connections,
             managed_openconnector,
             built_in_openui,
+            built_in_workspace,
             chat_titles: config.chat_titles,
             #[cfg(feature = "sandbox")]
             sandbox,
