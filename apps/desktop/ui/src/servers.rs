@@ -420,9 +420,7 @@ impl Servers {
             Update::DashboardDrafts { chat, drafts } => {
                 self.apply_dashboard_drafts(chat, drafts, cx)
             }
-            Update::ChatDeleted(chat) => {
-                self.remove_deleted_chat(&self.active.url.clone(), chat, cx)
-            }
+            Update::ChatDeleted(chat) => self.chat_deleted(&self.active.url.clone(), chat, cx),
             Update::LiveReply(reply) => {
                 if self.run != Some(reply.run_id) {
                     return;
@@ -773,7 +771,12 @@ impl Servers {
     }
     /// The sidebar, sliding between its rail and full widths. The content
     /// switches at once and the frame reveals or clips it as it moves.
-    fn sidebar_frame(&self, expanded: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar_frame(
+        &self,
+        expanded: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         use gpui::{AnimationExt, SpringAnimation};
         let colors = crate::theme::palette(cx);
         div()
@@ -783,7 +786,7 @@ impl Servers {
             .bg(rgb(colors.sidebar))
             .border_r_1()
             .border_color(rgb(colors.border))
-            .child(self.sidebar(expanded, cx))
+            .child(self.sidebar(expanded, window, cx))
             .with_spring(
                 "sidebar-width",
                 SpringAnimation::new(crate::motion::SLIDE).to(if expanded { 1. } else { 0. }),
@@ -793,7 +796,7 @@ impl Servers {
                 },
             )
     }
-    fn sidebar(&self, expanded: bool, cx: &mut Context<Self>) -> Div {
+    fn sidebar(&self, expanded: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
         if !expanded {
             return column()
@@ -1032,10 +1035,15 @@ impl Servers {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.sidebar_chats_scroll);
-        for c in self.chats.iter().take(5) {
+        for c in self.chats_with_deletions(cx).into_iter().take(5) {
             let id = c.chat_id;
             let title = c.title.as_deref().unwrap_or("Empty chat");
-            let selected = self.chat_visible() && self.chat == Some(id);
+            let deletion = self.chat_deletion_frame(id, window, cx);
+            let selected = (self.chat_visible() && self.chat == Some(id))
+                || deletion
+                    .as_ref()
+                    .is_some_and(|frame| frame.sidebar_selected);
+            let remaining = deletion.as_ref().map_or(1., |frame| frame.remaining);
             let open_chat = crate::motion::pressable_fill(
                 hit(format!("chat-{id}"))
                     .flex_1()
@@ -1064,20 +1072,36 @@ impl Servers {
                         .min_w_0()
                         .truncate(),
                     )
-                    .on_click(cx.listener(move |s, _, _, cx| s.select_chat(id, cx))),
+                    .when_else(
+                        deletion.is_none(),
+                        |entry| {
+                            entry.on_click(cx.listener(move |s, _, _, cx| s.select_chat(id, cx)))
+                        },
+                        |entry| entry.cursor_default(),
+                    ),
                 format!("chat-{id}"),
                 1.,
             );
             let row_id = format!("chat-row-{id}");
             let entry = hit(row_id.clone())
                 .w_full()
-                .h(px(height::ROW))
+                .h(px(height::ROW * remaining))
+                .opacity(remaining)
+                .overflow_hidden()
                 .flex_none()
                 .child(open_chat)
-                .when(selected && self.can_delete_chat(id), |row| {
-                    row.pr(px(space::XS))
-                        .child(self.delete_chat_button(id, colors, cx))
-                });
+                .when(
+                    selected && (deletion.is_some() || self.can_delete_chat(id)),
+                    |row| {
+                        row.pr(px(space::XS)).child(self.delete_chat_button(
+                            id,
+                            colors,
+                            deletion.as_ref(),
+                            true,
+                            cx,
+                        ))
+                    },
+                );
             chats = chats.child(crate::motion::hover_glow(
                 entry,
                 row_id,
@@ -1268,7 +1292,7 @@ impl Servers {
             return self.connections_view(connections, window, cx);
         }
         if let Some(history) = &self.history {
-            return self.history_view(history, cx);
+            return self.history_view(history, window, cx);
         }
         if self.chat.is_some() {
             return self.chat_view(cx);
@@ -1546,7 +1570,7 @@ impl Render for Servers {
             .text_color(rgb(colors.text))
             .font_family(".SystemUIFont")
             .overflow_hidden()
-            .child(self.sidebar_frame(expanded, cx))
+            .child(self.sidebar_frame(expanded, window, cx))
             .child(workspace)
             .children(hop)
     }

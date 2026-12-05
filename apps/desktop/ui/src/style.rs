@@ -360,13 +360,21 @@ pub(crate) fn icon_button(
     title: &'static str,
     colors: crate::theme::Palette,
 ) -> Stateful<Div> {
+    icon_button_content(id, icon.draw(16., colors.text), title)
+}
+
+pub(crate) fn icon_button_content(
+    id: impl Into<SharedString>,
+    icon: impl IntoElement,
+    title: &'static str,
+) -> Stateful<Div> {
     hit(id)
         .role(gpui::Role::Button)
         .aria_label(title)
         .size(px(height::ICON_BUTTON))
         .flex_none()
         .justify_center()
-        .child(icon.draw(16., colors.text))
+        .child(icon)
         .tooltip(move |w, cx| gpui::component::tooltip::Tooltip::new(title).build(w, cx))
 }
 

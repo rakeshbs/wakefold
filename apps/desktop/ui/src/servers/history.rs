@@ -1,4 +1,5 @@
 //! Saved conversations on the active server.
+use super::conversation::ChatDeletionFrame;
 use super::*;
 use crate::theme::Palette;
 
@@ -11,6 +12,7 @@ pub(super) struct History {
 }
 
 const PAGE: usize = 50;
+const CHAT_ROW_HEIGHT: f32 = 54.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
@@ -78,7 +80,12 @@ impl Servers {
         cx.notify();
     }
 
-    pub(super) fn history_view(&self, history: &History, cx: &mut Context<Self>) -> Div {
+    pub(super) fn history_view(
+        &self,
+        history: &History,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let colors = crate::theme::palette(cx);
         let query = history.query.read(cx).text().trim().to_lowercase();
         let filters = [
@@ -116,7 +123,7 @@ impl Servers {
                     })))
                 },
             );
-        let mut matches = self.chats.iter().filter(|chat| {
+        let mut matches = self.chats_with_deletions(cx).into_iter().filter(|chat| {
             let title = chat.title.as_deref().unwrap_or("Empty chat");
             (query.is_empty() || title.to_lowercase().contains(&query))
                 && match history.filter {
@@ -128,17 +135,32 @@ impl Servers {
         let mut rows = column().w_full().max_w(px(1040.)).px_6().pb_6();
         let mut shown = 0;
         for chat in matches.by_ref().take(history.limit) {
+            let deletion = self.chat_deletion_frame(chat.chat_id, window, cx);
+            let remaining = deletion.as_ref().map_or(1., |frame| frame.remaining);
             rows = rows.child(
                 row()
                     .w_full()
                     .min_w_0()
+                    .h(px((CHAT_ROW_HEIGHT + 1.) * remaining))
+                    .opacity(remaining)
+                    .overflow_hidden()
+                    .flex_none()
                     .gap_2()
                     .border_b_1()
                     .border_color(rgb(colors.border))
                     .child(self.saved_chat_row(chat, "history", colors, cx))
-                    .when(self.can_delete_chat(chat.chat_id), |row| {
-                        row.child(self.delete_chat_button(chat.chat_id, colors, cx))
-                    }),
+                    .when(
+                        deletion.is_some() || self.can_delete_chat(chat.chat_id),
+                        |row| {
+                            row.child(self.delete_chat_button(
+                                chat.chat_id,
+                                colors,
+                                deletion.as_ref(),
+                                false,
+                                cx,
+                            ))
+                        },
+                    ),
             );
             shown += 1;
         }
@@ -189,16 +211,38 @@ impl Servers {
         &self,
         id: Uuid,
         colors: Palette,
+        deletion: Option<&ChatDeletionFrame>,
+        animate_entrance: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        icon_button(
-            format!("delete-chat-{id}"),
-            Icon::Trash,
-            "Delete conversation",
-            colors,
-        )
-        .hover(move |s| s.bg(rgb(colors.warning_surface)))
-        .on_click(cx.listener(move |s, _, window, cx| s.confirm_chat_deletion(id, window, cx)))
+        let glyph = div()
+            .debug_selector(move || format!("trash-glyph-{id}"))
+            .child(crate::icons::trash(
+                colors.text,
+                deletion.map_or(0., |frame| frame.lid),
+            ));
+        let icon = if animate_entrance {
+            crate::motion::pop_in(glyph, format!("trash-entrance-{id}"), true, 3.)
+                .into_any_element()
+        } else {
+            glyph.into_any_element()
+        };
+        icon_button_content(format!("delete-chat-{id}"), icon, "Delete conversation")
+            .when(deletion.is_some(), |button| {
+                button
+                    .cursor_default()
+                    .aria_label("Conversation deletion pending")
+                    .bg(rgb(colors.warning_surface))
+            })
+            .when(deletion.is_none(), |button| {
+                button
+                    .hover(move |s| s.bg(rgb(colors.warning_surface)))
+                    .on_click(
+                        cx.listener(move |s, _, window, cx| {
+                            s.confirm_chat_deletion(id, window, cx)
+                        }),
+                    )
+            })
     }
 
     pub(super) fn saved_chat_row(
@@ -214,7 +258,7 @@ impl Servers {
             .min_w_0()
             .gap_3()
             .px_3()
-            .h(px(54.))
+            .h(px(CHAT_ROW_HEIGHT))
             .hover(move |row| row.bg(rgb(colors.tint)))
             .child(Icon::Chat.draw(17., colors.muted))
             .child(
@@ -242,6 +286,8 @@ impl Servers {
                 )
             })
             .child(Icon::Right.draw(14., colors.secondary))
-            .on_click(cx.listener(move |s, _, _, cx| s.select_chat(id, cx)))
+            .when(!self.chat_deleting(id), |row| {
+                row.on_click(cx.listener(move |s, _, _, cx| s.select_chat(id, cx)))
+            })
     }
 }

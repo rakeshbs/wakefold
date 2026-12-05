@@ -35,7 +35,6 @@ pub enum Icon {
     Plug,
     Gate,
     Copy,
-    Trash,
     Sun,
     Moon,
 }
@@ -102,9 +101,6 @@ impl Icon {
             }
             Self::Moon => "M20 14 Q18 20 12 20 C2 20 1 7 10 4 C6 12 13 18 20 14 Z",
             Self::Copy => "M8 7 L20 7 L20 21 L8 21 Z M5 17 L3 17 L3 3 L15 3 L15 5",
-            Self::Trash => {
-                "M4 6 L20 6 M9 6 L9 3 L15 3 L15 6 M6 6 L7 21 L17 21 L18 6 M10 10 L10 17 M14 10 L14 17"
-            }
         }
     }
     pub fn draw(self, width: f32, color: u32) -> impl IntoElement {
@@ -112,17 +108,50 @@ impl Icon {
     }
     /// Draw turned clockwise by `quarters` of a right angle around the center.
     pub fn draw_turned(self, width: f32, color: u32, quarters: f32) -> impl IntoElement {
-        let (sin, cos) = (quarters * std::f32::consts::FRAC_PI_2).sin_cos();
-        canvas(
-            |_, _, _| (),
-            move |b: Bounds<Pixels>, _, w, _| {
+        draw_paths(
+            width,
+            color,
+            [(
+                self.path(),
+                quarters * std::f32::consts::FRAC_PI_2,
+                (12., 12.),
+            )],
+        )
+    }
+}
+
+pub(crate) fn trash(color: u32, open: f32) -> impl IntoElement {
+    draw_paths(
+        16.,
+        color,
+        [
+            (
+                "M6 6 L7 21 L17 21 L18 6 M10 10 L10 17 M14 10 L14 17",
+                0.,
+                (12., 12.),
+            ),
+            ("M4 6 L20 6 M9 6 L9 3 L15 3 L15 6", -0.42 * open, (4., 6.)),
+        ],
+    )
+}
+
+fn draw_paths<const N: usize>(
+    width: f32,
+    color: u32,
+    paths: [(&'static str, f32, (f32, f32)); N],
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |b: Bounds<Pixels>, _, w, _| {
+            let mut p = PathBuilder::stroke(px(width * 0.075));
+            for (path, angle, (pivot_x, pivot_y)) in paths {
+                let (sin, cos) = angle.sin_cos();
                 let xy = |x: f64, y: f64| {
-                    let (x, y) = (x as f32 - 12., y as f32 - 12.);
-                    let (x, y) = (x * cos - y * sin + 12., x * sin + y * cos + 12.);
+                    let (x, y) = (x as f32 - pivot_x, y as f32 - pivot_y);
+                    let (x, y) = (x * cos - y * sin + pivot_x, x * sin + y * cos + pivot_y);
                     b.origin + point(px(x * width / 24.), px(y * width / 24.))
                 };
-                let mut p = PathBuilder::stroke(px(width * 0.075));
-                for s in PathParser::from(self.path()) {
+                for s in PathParser::from(path) {
                     match s.expect("bundled icon path") {
                         PathSegment::MoveTo { x, y, .. } => p.move_to(xy(x, y)),
                         PathSegment::LineTo { x, y, .. } => p.line_to(xy(x, y)),
@@ -142,12 +171,12 @@ impl Icon {
                         _ => unreachable!("unsupported icon segment"),
                     }
                 }
-                if let Ok(path) = p.build() {
-                    w.paint_path(path, rgb(color));
-                }
-            },
-        )
-        .size(px(width))
-        .flex_none()
-    }
+            }
+            if let Ok(path) = p.build() {
+                w.paint_path(path, rgb(color));
+            }
+        },
+    )
+    .size(px(width))
+    .flex_none()
 }

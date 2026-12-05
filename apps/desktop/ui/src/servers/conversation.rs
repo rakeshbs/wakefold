@@ -1,8 +1,9 @@
 //! Chat commands and presentation for the selected daemon.
 use super::{activity, *};
 use crate::markdown::CardPlacement;
-use gpui::{PromptButton, PromptLevel};
+use gpui::{App, PromptButton, PromptLevel};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 use wakefold_chat_ui::Block;
 mod events;
 mod models;
@@ -30,7 +31,7 @@ pub(super) struct Conversation {
     pub(super) openui: super::openui::Replies,
     pub(super) choice_submissions: BTreeMap<String, super::chat_ui::Submission>,
     decisions: BTreeSet<(String, String)>,
-    deletions: BTreeSet<(String, Uuid)>,
+    deletions: BTreeMap<(String, Uuid), ChatDeletion>,
     pub(super) child_portraits: BTreeMap<i64, Entity<crate::nori::ChildPortrait>>,
     activity_expanded: BTreeMap<(i64, bool), bool>,
     tool_history: BTreeSet<i64>,
@@ -47,6 +48,32 @@ pub(super) struct Conversation {
 }
 /// Turns and the composer share a readable line length on wide windows.
 const CHAT_WIDTH: f32 = 760.;
+const TRASH_LID_DURATION: Duration = Duration::from_millis(240);
+const DELETED_ROW_DURATION: Duration = Duration::from_millis(180);
+
+enum DeletionPhase {
+    Confirming,
+    Deleting {
+        lid_started: Instant,
+    },
+    Exiting {
+        lid_started: Instant,
+        collapse_at: Instant,
+    },
+}
+
+struct ChatDeletion {
+    saved: SavedChat,
+    index: usize,
+    sidebar_selected: bool,
+    phase: DeletionPhase,
+}
+
+pub(super) struct ChatDeletionFrame {
+    pub lid: f32,
+    pub remaining: f32,
+    pub sidebar_selected: bool,
+}
 
 fn copy_message(id: String, title: &'static str, message: &str) -> Div {
     use gpui::component::{Sizable, clipboard::Clipboard};
@@ -716,10 +743,87 @@ impl Servers {
     pub(super) fn can_delete_chat(&self, chat: Uuid) -> bool {
         matches!(self.status, Status::Connected)
             && self.client.is_some()
-            && !self
-                .conversation
-                .deletions
-                .contains(&(self.active.url.clone(), chat))
+            && !self.chat_deleting(chat)
+    }
+
+    pub(super) fn chat_deleting(&self, chat: Uuid) -> bool {
+        self.conversation
+            .deletions
+            .contains_key(&(self.active.url.clone(), chat))
+    }
+
+    pub(super) fn chats_with_deletions(&self, cx: &App) -> Vec<&SavedChat> {
+        let mut chats: Vec<_> = self.chats.iter().collect();
+        if cx.reduce_motion() {
+            return chats;
+        }
+        let mut deletions: Vec<_> = self
+            .conversation
+            .deletions
+            .iter()
+            .filter(|((server, _), _)| server == &self.active.url)
+            .map(|(_, deletion)| deletion)
+            .filter(|deletion| {
+                !matches!(deletion.phase, DeletionPhase::Confirming)
+                    && !self
+                        .chats
+                        .iter()
+                        .any(|saved| saved.chat_id == deletion.saved.chat_id)
+            })
+            .collect();
+        deletions.sort_by_key(|deletion| deletion.index);
+        for deletion in deletions {
+            chats.insert(deletion.index.min(chats.len()), &deletion.saved);
+        }
+        chats
+    }
+
+    pub(super) fn chat_deletion_frame(
+        &self,
+        chat: Uuid,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<ChatDeletionFrame> {
+        let deletion = self
+            .conversation
+            .deletions
+            .get(&(self.active.url.clone(), chat))?;
+        let mut frame = ChatDeletionFrame {
+            lid: 0.,
+            remaining: 1.,
+            sidebar_selected: deletion.sidebar_selected,
+        };
+        if cx.reduce_motion() {
+            return Some(frame);
+        }
+        let now = cx.background_executor().now();
+        let (lid_started, collapse_at) = match deletion.phase {
+            DeletionPhase::Confirming => return Some(frame),
+            DeletionPhase::Deleting { lid_started } => (lid_started, None),
+            DeletionPhase::Exiting {
+                lid_started,
+                collapse_at,
+            } => (lid_started, Some(collapse_at)),
+        };
+        let lid_progress = (now - lid_started).as_secs_f32() / TRASH_LID_DURATION.as_secs_f32();
+        if lid_progress < 1. {
+            // Ease the lid upward, pause briefly, then accelerate into the close.
+            let lift = (lid_progress / 0.4).min(1.);
+            let close = ((lid_progress - 0.55) / 0.45).max(0.);
+            frame.lid = (1. - (1. - lift).powi(3)) * (1. - close.powi(2));
+        }
+        let mut animating = lid_progress < 1.;
+        if let Some(collapse_at) = collapse_at {
+            let progress = now.saturating_duration_since(collapse_at).as_secs_f32()
+                / DELETED_ROW_DURATION.as_secs_f32();
+            frame.remaining = (1. - progress.min(1.)).powi(2);
+            animating |= progress < 1.;
+        }
+        if animating {
+            let entity = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(entity));
+        }
+        Some(frame)
     }
 
     pub(super) fn confirm_chat_deletion(
@@ -728,7 +832,12 @@ impl Servers {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(saved) = self.chats.iter().find(|saved| saved.chat_id == chat) else {
+        let Some((index, saved)) = self
+            .chats
+            .iter()
+            .enumerate()
+            .find(|(_, saved)| saved.chat_id == chat)
+        else {
             return;
         };
         let Some(client) = self.client.clone().filter(|_| self.can_delete_chat(chat)) else {
@@ -743,11 +852,20 @@ impl Servers {
             cx,
         );
         let key = (self.active.url.clone(), chat);
-        self.conversation.deletions.insert(key.clone());
+        self.conversation.deletions.insert(
+            key.clone(),
+            ChatDeletion {
+                saved: saved.clone(),
+                index,
+                sidebar_selected: self.chat_visible() && self.chat == Some(chat),
+                phase: DeletionPhase::Confirming,
+            },
+        );
         self.config_error = None;
         let runtime = self.runtime.handle().clone();
         cx.spawn(async move |view, cx| {
             let result = if answer.await == Ok(1) {
+                let _ = view.update(cx, |s, cx| s.begin_chat_deletion(&key, cx));
                 Some(
                     runtime
                         .spawn(async move { client.delete_chat(chat).await })
@@ -759,22 +877,84 @@ impl Servers {
                 None
             };
             let _ = view.update(cx, |s, cx| {
-                s.conversation.deletions.remove(&key);
-                match result {
-                    Some(Ok(())) => s.remove_deleted_chat(&key.0, chat, cx),
-                    Some(Err(error)) if s.active.url == key.0 => {
-                        s.config_error = Some(format!("Could not delete conversation. {error:#}"));
-                    }
-                    _ => {}
-                }
-                cx.notify();
+                s.finish_chat_deletion_request(&key, result, cx);
             });
         })
         .detach();
         cx.notify();
     }
 
-    pub(super) fn remove_deleted_chat(&mut self, server: &str, chat: Uuid, cx: &mut Context<Self>) {
+    fn begin_chat_deletion(&mut self, key: &(String, Uuid), cx: &mut Context<Self>) {
+        if let Some(deletion) = self.conversation.deletions.get_mut(key) {
+            deletion.phase = DeletionPhase::Deleting {
+                lid_started: cx.background_executor().now(),
+            };
+            cx.notify();
+        }
+    }
+
+    fn finish_chat_deletion_request(
+        &mut self,
+        key: &(String, Uuid),
+        result: Option<Result<()>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.conversation.deletions.contains_key(key) {
+            return;
+        }
+        if result.as_ref().is_some_and(Result::is_ok) {
+            self.chat_deleted(&key.0, key.1, cx);
+        } else if self
+            .conversation
+            .deletions
+            .get(key)
+            .is_some_and(|deletion| !matches!(deletion.phase, DeletionPhase::Exiting { .. }))
+        {
+            self.conversation.deletions.remove(key);
+            if self.active.url == key.0
+                && let Some(Err(error)) = result
+            {
+                self.config_error = Some(format!("Could not delete conversation. {error:#}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn chat_deleted(&mut self, server: &str, chat: Uuid, cx: &mut Context<Self>) {
+        let key = (server.to_owned(), chat);
+        if let Some(deletion) = self.conversation.deletions.get_mut(&key) {
+            match deletion.phase {
+                DeletionPhase::Exiting { .. } => return,
+                DeletionPhase::Deleting { lid_started } if !cx.reduce_motion() => {
+                    let now = cx.background_executor().now();
+                    let collapse_at = now.max(lid_started + TRASH_LID_DURATION);
+                    deletion.phase = DeletionPhase::Exiting {
+                        lid_started,
+                        collapse_at,
+                    };
+                    let timer = cx
+                        .background_executor()
+                        .timer(collapse_at - now + DELETED_ROW_DURATION);
+                    let key = key.clone();
+                    cx.spawn(async move |view, cx| {
+                        timer.await;
+                        let _ = view.update(cx, |s, cx| {
+                            s.conversation.deletions.remove(&key);
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+                _ => {
+                    self.conversation.deletions.remove(&key);
+                }
+            }
+        }
+        self.remove_deleted_chat(server, chat, cx);
+        cx.notify();
+    }
+
+    fn remove_deleted_chat(&mut self, server: &str, chat: Uuid, cx: &mut Context<Self>) {
         self.conversation.drafts.remove(&(server.to_owned(), chat));
         let mut profiles = self.profiles.clone();
         let mut changed = profiles
@@ -803,7 +983,9 @@ impl Servers {
         if self.active.url == server {
             self.chats.retain(|saved| saved.chat_id != chat);
             if self.chat == Some(chat) {
+                let history = self.history.take();
                 self.select_chat(Uuid::new_v4(), cx);
+                self.history = history;
             } else {
                 self.watch(cx);
             }
@@ -2214,7 +2396,19 @@ mod tests {
         cx.update(|_, app| {
             view.update(app, |server, cx| {
                 server.client = None;
+                let key = (server.active.url.clone(), chat);
+                server.conversation.deletions.insert(
+                    key.clone(),
+                    ChatDeletion {
+                        saved: server.chats[0].clone(),
+                        index: 0,
+                        sidebar_selected: true,
+                        phase: DeletionPhase::Confirming,
+                    },
+                );
+                server.begin_chat_deletion(&key, cx);
                 server.apply(Update::ChatDeleted(chat), cx);
+                assert!(!server.chat_deleting(chat));
                 cx.notify();
             });
         });
@@ -2238,6 +2432,131 @@ mod tests {
                     .contains_key(&(LOCAL.to_owned(), chat))
             );
         });
+    }
+
+    #[gpui::test]
+    fn sidebar_delete_bounces_and_collapses_only_after_success(cx: &mut TestAppContext) {
+        const ROW: &str = "chat-row-00000000-0000-0000-0000-000000000001";
+        const NEXT: &str = "chat-row-00000000-0000-0000-0000-000000000002";
+        const BUTTON: &str = "delete-chat-00000000-0000-0000-0000-000000000001";
+        const GLYPH: &str = "trash-glyph-00000000-0000-0000-0000-000000000001";
+        let directory = tempfile::tempdir().unwrap();
+        let chat = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        let settings = directory.path().join("settings.json");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut server = Servers::with_settings(Runtime::new().unwrap(), Some(settings), cx);
+            server.load = None;
+            server.sidebar_expanded = Some(true);
+            server.select_chat(chat, cx);
+            server.apply(
+                Update::Snapshot {
+                    chats: [(chat, 2, "Selected"), (other, 1, "Next")]
+                        .into_iter()
+                        .map(|(chat_id, run_id, title)| SavedChat {
+                            chat_id,
+                            root_agent_id: run_id,
+                            title: Some(title.into()),
+                            latest_run_id: Some(run_id),
+                            latest_status: Some("completed".into()),
+                        })
+                        .collect(),
+                    runs: vec![run(2)],
+                    approvals: vec![],
+                    artifacts: vec![],
+                },
+                cx,
+            );
+            server
+        });
+        let advance = |cx: &mut gpui::VisualTestContext, millis| {
+            cx.executor().advance_clock(Duration::from_millis(millis));
+            cx.update(|window, app| window.draw(app).clear(app));
+            cx.run_until_parked();
+        };
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        cx.update(|window, app| {
+            app.set_reduce_motion(false);
+            view.update(app, |server, cx| {
+                server.client = Some(Daemon::new(&Profile::local(), None, None).unwrap());
+                cx.notify();
+            });
+            window.draw(app).clear(app);
+        });
+        let button = cx.debug_bounds(BUTTON).unwrap();
+        let started = cx.debug_bounds(GLYPH).unwrap().center().y;
+        assert!(started > button.center().y);
+        advance(cx, 450);
+        assert_eq!(cx.debug_bounds(BUTTON), Some(button));
+        assert!((cx.debug_bounds(GLYPH).unwrap().center().y - button.center().y).abs() <= px(1.));
+        let next_top = cx.debug_bounds(NEXT).unwrap().top();
+        let row_height = cx.debug_bounds(ROW).unwrap().size.height;
+
+        let key = (LOCAL.to_owned(), chat);
+        let begin = |server: &mut Servers, cx: &mut Context<Servers>| {
+            server.conversation.deletions.insert(
+                key.clone(),
+                ChatDeletion {
+                    saved: server.chats[0].clone(),
+                    index: 0,
+                    sidebar_selected: true,
+                    phase: DeletionPhase::Confirming,
+                },
+            );
+            server.begin_chat_deletion(&key, cx);
+        };
+        cx.update(|_, app| view.update(app, begin));
+        advance(cx, 100);
+        cx.update(|window, app| {
+            view.update(app, |server, cx| {
+                let frame = server.chat_deletion_frame(chat, window, cx).unwrap();
+                assert!(frame.lid > 0.9);
+                assert_eq!(frame.remaining, 1.);
+                server.finish_chat_deletion_request(&key, Some(Err(anyhow::anyhow!("retry"))), cx);
+                assert!(server.can_delete_chat(chat));
+                assert_eq!(server.chats[0].chat_id, chat);
+                begin(server, cx);
+                server.client = None;
+                server.apply(Update::ChatDeleted(chat), cx);
+                assert_eq!(server.chats[0].chat_id, other);
+            });
+        });
+        advance(cx, 100);
+        assert_eq!(cx.debug_bounds(ROW).unwrap().size.height, row_height);
+        advance(cx, 210);
+        let collapsing = cx.debug_bounds(ROW).unwrap().size.height;
+        assert!(collapsing < row_height && collapsing > px(0.));
+        assert!(cx.debug_bounds(NEXT).unwrap().top() < next_top);
+        advance(cx, 140);
+        assert!(cx.debug_bounds(ROW).is_none());
+        assert!(cx.debug_bounds(BUTTON).is_none());
+        cx.update(|_, app| assert!(!view.read(app).chat_deleting(chat)));
+
+        let other_key = (LOCAL.to_owned(), other);
+        cx.update(|_, app| {
+            view.update(app, |server, cx| {
+                server.select_chat(other, cx);
+                server.show_chat_history(cx);
+                server.conversation.deletions.insert(
+                    other_key.clone(),
+                    ChatDeletion {
+                        saved: server.chats[0].clone(),
+                        index: 0,
+                        sidebar_selected: false,
+                        phase: DeletionPhase::Confirming,
+                    },
+                );
+                server.begin_chat_deletion(&other_key, cx);
+                server.finish_chat_deletion_request(&other_key, Some(Ok(())), cx);
+                assert!(server.history.is_some());
+                assert!(server.chats.is_empty());
+            });
+        });
+        let history_row = "history-00000000-0000-0000-0000-000000000002";
+        advance(cx, 300);
+        assert!(cx.debug_bounds(history_row).is_some());
+        advance(cx, 150);
+        assert!(cx.debug_bounds(history_row).is_none());
     }
 
     #[gpui::test]
