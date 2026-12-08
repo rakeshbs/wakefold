@@ -85,6 +85,8 @@ Set `BENCH_CHECKPOINTS=foreground` (the default) or
 `BENCH_CHECKPOINTS=background`. Both modes use fully synchronous commits.
 Alternate their order on the same storage device and sample the WAL during
 each run to compare peak storage as well as resume latency.
+The daemon enables this same worker when its JSON configuration contains
+the top-level setting `"background_checkpoints": true` at startup.
 
 ## Profiling Wakefold resume
 

@@ -561,6 +561,7 @@ async fn http_messages_survive_daemon_restart() {
         let config = directory.path().join("wakefold.json");
         std::fs::write(&config, json!({
             "state_directory": "state",
+            "background_checkpoints": true,
             "bind": "127.0.0.1:0",
             "skills": {
                 "notices": {"description":"Wait for a notice", "tools":[{"kind":"timer_wait"},{"kind":"wait_for_message"}]}

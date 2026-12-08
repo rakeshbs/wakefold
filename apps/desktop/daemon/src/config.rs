@@ -34,6 +34,9 @@ pub(crate) struct Config {
     pub(crate) remote: Option<crate::remote::RemoteConfig>,
     #[serde(default = "default_concurrency")]
     max_concurrent: NonZeroUsize,
+    /// Share a passive WAL checkpoint worker among this daemon's workspace writers.
+    #[serde(default)]
+    background_checkpoints: bool,
     #[serde(default)]
     skills: BTreeMap<String, SkillConfig>,
     #[serde(default)]
@@ -122,6 +125,7 @@ pub(crate) struct Runtime {
     pub(crate) state_directory: PathBuf,
     pub(crate) bind: SocketAddr,
     pub(crate) max_concurrent: NonZeroUsize,
+    pub(crate) background_checkpoints: bool,
     pub(crate) skills: BTreeMap<String, RegisteredSkill>,
     pub(crate) defaults: wakefold::AgentSettings,
     pub(crate) guides: BTreeMap<&'static str, &'static str>,
@@ -508,6 +512,7 @@ impl Runtime {
             state_directory: config.state_directory,
             bind: config.bind,
             max_concurrent: config.max_concurrent,
+            background_checkpoints: config.background_checkpoints,
             skills,
             defaults,
             guides,
