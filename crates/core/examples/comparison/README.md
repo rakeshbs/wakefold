@@ -17,9 +17,11 @@ simulated locally.
 Each wave reports idle process RSS, peak process RSS, and allocated state
 space from `du -sk`, including open SQLite sidecars. On Linux with glibc both
 adapters trim unused allocator pages before taking the idle RSS sample. The
-end of each run reports state space after closing the runtime. Infinity's
-embedded in-memory stores contribute to RSS. Wakefold's SQLite files reside
-on the filesystem containing `BENCH_STATE`.
+end of each run reports state space after closing the runtime. Wakefold uses
+SQLite. Infinity defaults to the daemon's native conversation and state
+stores, which save per-thread JSON files and keep loaded histories in
+memory. Both write beneath `BENCH_STATE`. Set `BENCH_INFINITY_STORE=memory`
+to use Infinity's embedded in-memory stores in the uninterrupted run.
 
 Build Wakefold from the repository root on Linux.
 
@@ -33,12 +35,12 @@ Build Infinity by copying the adapter and the same fixture into a checkout of
 checkout's path and run these commands from the Wakefold repository root.
 
 ```sh
-example="$INFINITY_CHECKOUT/crates/infinity-agent-core/examples/agent_comparison"
+example="$INFINITY_CHECKOUT/crates/infinity-daemon/examples/agent_comparison"
 mkdir -p "$example"
 cp crates/core/examples/comparison/infinity.rs "$example/main.rs"
 cp crates/core/examples/comparison/fixture.rs "$example/fixture.rs"
 cargo build --manifest-path "$INFINITY_CHECKOUT/Cargo.toml" --locked --release \
-    -p infinity-agent-core --example agent_comparison
+    -p infinity-daemon --example agent_comparison
 ```
 
 For each run, set `BENCH_STATE` to a fresh empty directory. Run the two
@@ -47,3 +49,32 @@ binaries separately with identical `BENCH_AGENTS`, `BENCH_TURNS`, and
 Set `BENCH_RESERVE_KIB` to the amount of space to leave free on the chosen
 filesystem. The default is 24,576 KiB. For Wakefold, repeat with the state
 directory on a different filesystem to measure its impact on latency.
+
+## Process restart
+
+Set `BENCH_HANDOFF` to a new file in a directory outside `BENCH_STATE`.
+The harness uses that file to hold the external tool deliveries. Each
+adapter uses its own handoff file and state directory.
+
+Run the selected binary with `BENCH_PHASE=prepare`. It completes every turn
+up to the last one, submits the final tool calls, writes their delivery
+information to the handoff file, and exits with status 73 before closing
+its stores. Run the same binary a second time with `BENCH_PHASE=resume`
+and the same settings. The fresh process reopens the stores and submits
+the pending results in the original waves. Both adapters check the restored
+user history, pending tool call, result text, and number of completions.
+
+```sh
+status=0
+BENCH_PHASE=prepare "$BENCH_BINARY" || status=$?
+test "$status" -eq 73 || exit 1
+BENCH_PHASE=resume "$BENCH_BINARY"
+```
+
+The two phases report resume latency separately. The preparation phase
+measures warm turns with the earlier tool deliveries. The resume phase
+measures the final delivery for every agent after process restart. Its
+latency clock still starts at each submission. Storage samples cover the
+runtime's own files. The handoff file models a separate tool sender that
+survives the process restart, and the test stops each process after its
+pending tool calls have been recorded.

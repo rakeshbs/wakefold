@@ -1,15 +1,30 @@
 use std::collections::HashMap;
+use std::io::Write;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const TOOL: &str = "call_tool";
 pub const HOLD: Duration = Duration::from_millis(25);
 pub const SETTLE: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Full,
+    Prepare,
+    Resume,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PendingResult {
+    pub tag: String,
+    pub address: String,
+}
 
 pub fn tag(agent: usize, turn: usize) -> String {
     format!("case-{agent}-{turn}")
@@ -62,23 +77,116 @@ pub struct Settings {
     pub turns: usize,
     pub wave: usize,
     pub state: PathBuf,
+    pub phase: Phase,
     reserve_kib: usize,
+    handoff: Option<PathBuf>,
 }
 
 impl Settings {
     pub fn read() -> Self {
         let state = PathBuf::from(std::env::var_os("BENCH_STATE").expect("set BENCH_STATE"));
-        assert!(
-            state.read_dir().expect("open BENCH_STATE").next().is_none(),
-            "BENCH_STATE must be an empty directory"
+        let phase = match std::env::var("BENCH_PHASE").as_deref() {
+            Err(std::env::VarError::NotPresent) | Ok("full") => Phase::Full,
+            Ok("prepare") => Phase::Prepare,
+            Ok("resume") => Phase::Resume,
+            _ => panic!("BENCH_PHASE must be full, prepare, or resume"),
+        };
+        let empty = state.read_dir().expect("open BENCH_STATE").next().is_none();
+        assert_eq!(
+            empty,
+            phase != Phase::Resume,
+            "use fresh state for full/prepare and saved state for resume"
         );
+        let handoff = (phase != Phase::Full).then(|| {
+            let file = PathBuf::from(
+                std::env::var_os("BENCH_HANDOFF").expect("set BENCH_HANDOFF outside BENCH_STATE"),
+            );
+            let parent = file.parent().expect("BENCH_HANDOFF names a file");
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            let parent = parent
+                .canonicalize()
+                .expect("open the BENCH_HANDOFF directory");
+            let store = state.canonicalize().expect("open BENCH_STATE");
+            assert!(
+                !parent.starts_with(store),
+                "BENCH_HANDOFF belongs outside BENCH_STATE"
+            );
+            file
+        });
         Self {
             agents: count("BENCH_AGENTS", 128),
             turns: count("BENCH_TURNS", 20),
             wave: count("BENCH_WAVE", 16),
             state,
+            phase,
             reserve_kib: count("BENCH_RESERVE_KIB", 24_576),
+            handoff,
         }
+    }
+
+    pub fn park(&self, turn: usize) -> bool {
+        self.phase == Phase::Prepare && turn == self.turns
+    }
+
+    pub fn expected(&self) -> usize {
+        match self.phase {
+            Phase::Full => self.agents * self.turns,
+            Phase::Prepare => self.agents * (self.turns - 1),
+            Phase::Resume => self.agents,
+        }
+    }
+
+    pub fn read_pending(&self) -> Vec<PendingResult> {
+        let file = self.handoff.as_ref().expect("resume has a host handoff");
+        let pending = std::fs::read(file).expect("read the external tool handoff");
+        let pending =
+            serde_json::from_slice::<Vec<PendingResult>>(&pending).expect("decode tool handoff");
+        self.check_pending(&pending);
+        pending
+    }
+
+    pub fn exit_with_pending(
+        &self,
+        pending: &[PendingResult],
+        latency: &Latencies,
+        start: Instant,
+    ) -> ! {
+        self.check_pending(pending);
+        latency.report(self.expected());
+        println!(
+            "prepared completed={} pending={} elapsed_s={:.3} live_state_kib={}",
+            self.expected(),
+            pending.len(),
+            start.elapsed().as_secs_f64(),
+            self.state_kib()
+        );
+        let file = self.handoff.as_ref().expect("prepare has a host handoff");
+        let bytes = serde_json::to_vec(pending).expect("encode tool handoff");
+        let mut handoff = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(file)
+            .expect("create a fresh external tool handoff");
+        handoff
+            .write_all(&bytes)
+            .expect("save the external tool handoff");
+        drop(handoff);
+        // Leave the engine and its stores open so the next process must reload them.
+        std::process::exit(73);
+    }
+
+    fn check_pending(&self, pending: &[PendingResult]) {
+        let mut actual: Vec<_> = pending.iter().map(|result| result.tag.as_str()).collect();
+        actual.sort_unstable();
+        let mut expected: Vec<_> = (0..self.agents)
+            .map(|agent| tag(agent, self.turns))
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(actual, expected, "one pending last turn per agent");
     }
 
     pub fn batches(&self) -> impl Iterator<Item = Range<usize>> {
@@ -115,6 +223,7 @@ impl Settings {
     }
 
     pub fn describe(&self, engine: &str, replies: &Replies) {
+        println!("phase mode={:?} pid={}", self.phase, std::process::id());
         println!(
             "run engine={engine} agents={} turns={} wave={} hold_ms={} request_bytes={} answer_bytes={} sample_result_bytes={} baseline_rss_kib={}",
             self.agents,
@@ -129,11 +238,7 @@ impl Settings {
     }
 
     pub fn sample(&self, agents: usize) {
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        // SAFETY: malloc_trim asks libc to release unused allocator pages.
-        unsafe {
-            libc::malloc_trim(0);
-        }
+        super::trim_allocator();
         self.check_space();
         println!(
             "idle agents={agents} rss_kib={} peak_rss_kib={} state_kib={}",
@@ -203,6 +308,10 @@ impl Latencies {
         let mut times = self.0.lock().expect("delivery timing mutex");
         assert!(times.pending.is_empty());
         assert_eq!(times.elapsed.len(), expected);
+        if expected == 0 {
+            println!("resume samples=0");
+            return;
+        }
         times.elapsed.sort_unstable();
         let percentile = |percent: usize| {
             times.elapsed[(expected * percent).div_ceil(100) - 1].as_secs_f64() * 1_000.0

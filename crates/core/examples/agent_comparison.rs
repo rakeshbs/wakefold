@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use fixture::{Latencies, Replies, Settings};
+use fixture::{Latencies, PendingResult, Phase, Replies, Settings};
 use serde_json::json;
 use tokio::sync::mpsc;
 use wakefold::{
@@ -19,6 +19,14 @@ use wakefold::{
 struct Script<'a> {
     replies: &'a Replies,
     latency: &'a Latencies,
+}
+
+fn check_history(tag: &str, messages: &[Message]) {
+    let prompts = messages
+        .iter()
+        .filter(|message| matches!(message, Message::User(text) if text.starts_with("case-")))
+        .count();
+    assert_eq!(prompts, fixture::turn(tag), "{tag}");
 }
 
 #[async_trait]
@@ -35,12 +43,7 @@ impl Provider for Script<'_> {
             .unwrap();
         Ok(match last {
             Message::User(tag) => {
-                let prompts = request
-                    .messages
-                    .iter()
-                    .filter(|message| matches!(message, Message::User(text) if text.starts_with("case-")))
-                    .count();
-                assert_eq!(prompts, fixture::turn(tag), "{tag}");
+                check_history(tag, request.messages);
                 ModelResponse::ToolCalls {
                     text: Some(self.replies.request.clone()),
                     calls: vec![ToolCall::new(
@@ -54,6 +57,14 @@ impl Provider for Script<'_> {
                 let tag = self.replies.check_result(result.value.as_str().unwrap());
                 assert_eq!(result.call_id.as_str(), tag);
                 self.latency.resume(tag);
+                check_history(tag, request.messages);
+                assert!(
+                    request
+                        .messages
+                        .iter()
+                        .any(|message| matches!(message, Message::Assistant(reply)
+                    if reply.tool_calls().iter().any(|call| call.id.as_str() == tag)))
+                );
                 ModelResponse::Final(self.replies.answer.clone())
             }
             message => panic!("unexpected last message: {message:?}"),
@@ -88,8 +99,25 @@ impl Tool for Lookup {
 }
 
 enum Outcome {
-    Waiting { tag: String, wait_id: String },
+    Waiting(PendingResult),
     Finished,
+}
+
+async fn deliver(
+    pending: &[PendingResult],
+    script: &Script<'_>,
+    ingress: &mut WorkspaceStore,
+    outcomes: &mut mpsc::UnboundedReceiver<Outcome>,
+) {
+    tokio::time::sleep(fixture::HOLD).await;
+    for item in pending {
+        let event = WakeEvent::Webhook(json!(script.replies.tool_result(&item.tag)));
+        script.latency.deliver(item.tag.clone());
+        assert!(ingress.resolve_wait(&item.address, event).unwrap());
+    }
+    for _ in pending {
+        assert!(matches!(outcomes.recv().await.unwrap(), Outcome::Finished));
+    }
 }
 
 async fn workload(
@@ -97,8 +125,19 @@ async fn workload(
     script: &Script<'_>,
     mut outcomes: mpsc::UnboundedReceiver<Outcome>,
     cancellation: &CancellationToken,
+    start: Instant,
 ) {
     let mut ingress = WorkspaceStore::open(&settings.state).unwrap();
+    if settings.phase == Phase::Resume {
+        for pending in settings.read_pending().chunks(settings.wave) {
+            deliver(pending, script, &mut ingress, &mut outcomes).await;
+        }
+        tokio::time::sleep(fixture::SETTLE).await;
+        settings.sample(settings.agents);
+        cancellation.cancel();
+        return;
+    }
+
     let agent = AgentSettings {
         model: "scripted".into(),
         instructions: "Use the scripted fixture.".into(),
@@ -108,6 +147,7 @@ async fn workload(
         catalog: Default::default(),
         tool_grants: Default::default(),
     };
+    let mut parked = Vec::new();
     for batch in settings.batches() {
         for turn in 1..=settings.turns {
             for agent_id in batch.clone() {
@@ -124,26 +164,33 @@ async fn workload(
             }
             let mut pending = Vec::with_capacity(batch.len());
             for _ in batch.clone() {
-                let Outcome::Waiting { tag, wait_id } = outcomes.recv().await.unwrap() else {
+                let Outcome::Waiting(item) = outcomes.recv().await.unwrap() else {
                     panic!("expected a waiting turn");
                 };
-                pending.push((tag, wait_id));
+                pending.push(item);
             }
-            pending.sort_unstable();
-            tokio::time::sleep(fixture::HOLD).await;
-            for (tag, wait_id) in pending {
-                let event = WakeEvent::Webhook(json!(script.replies.tool_result(&tag)));
-                script.latency.deliver(tag);
-                assert!(ingress.resolve_wait(&wait_id, event).unwrap());
-            }
-            for _ in batch.clone() {
-                assert!(matches!(outcomes.recv().await.unwrap(), Outcome::Finished));
+            pending.sort_unstable_by(|a, b| a.tag.cmp(&b.tag));
+            if settings.park(turn) {
+                parked.extend(pending);
+            } else {
+                deliver(&pending, script, &mut ingress, &mut outcomes).await;
             }
         }
         tokio::time::sleep(fixture::SETTLE).await;
         settings.sample(batch.end);
     }
+    if settings.phase == Phase::Prepare {
+        settings.exit_with_pending(&parked, script.latency, start);
+    }
     cancellation.cancel();
+}
+
+fn trim_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim asks libc to release unused allocator pages.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -182,10 +229,10 @@ async fn main() {
             let outcome = match outcome {
                 RunOutcome::Suspended(wait) => {
                     assert_eq!(wait.on, WaitOn::Webhook);
-                    Outcome::Waiting {
+                    Outcome::Waiting(PendingResult {
                         tag: run.run_key.clone(),
-                        wait_id: wait.id.clone(),
-                    }
+                        address: wait.id.clone(),
+                    })
                 }
                 RunOutcome::Finished(report) => {
                     assert_eq!(report.answer, replies.answer);
@@ -198,14 +245,14 @@ async fn main() {
     );
     tokio::time::timeout(Duration::from_secs(1_200), async {
         let ((), result) = tokio::join!(
-            workload(&settings, &script, outcomes, &cancellation),
+            workload(&settings, &script, outcomes, &cancellation, start),
             scheduler
         );
         result.unwrap();
     })
     .await
     .expect("benchmark workload stalled");
-    latency.report(settings.agents * settings.turns);
+    latency.report(settings.expected());
     let elapsed = start.elapsed().as_secs_f64();
     let database = rusqlite::Connection::open(settings.state.join("wakefold.sqlite3")).unwrap();
     let completed: usize = database
