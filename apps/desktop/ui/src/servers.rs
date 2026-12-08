@@ -37,8 +37,7 @@ use dashboard::DashboardState;
 use dock::{Dock, Panel};
 use gpui::component::scroll::ScrollableElement;
 use gpui::{
-    Context, Div, Entity, Focusable, PathPromptOptions, Render, ScrollHandle, Task, Window, div,
-    prelude::*, px, rgb,
+    Context, Div, Entity, Focusable, Render, ScrollHandle, Task, Window, div, prelude::*, px, rgb,
 };
 use home::Home;
 use std::{
@@ -78,7 +77,7 @@ struct AddServer {
     name: Entity<TextInput>,
     url: Entity<TextInput>,
     token: Option<String>,
-    ca_file: Option<PathBuf>,
+    ca_file: Entity<TextInput>,
     nearby: Vec<Profile>,
     scan: Option<Task<()>>,
     scan_error: Option<String>,
@@ -689,7 +688,7 @@ impl Servers {
             name: cx.new(|c| TextInput::with_placeholder("Home Pi", c)),
             url: cx.new(|c| TextInput::with_placeholder("https://pi.example.net:8700", c)),
             token: None,
-            ca_file: None,
+            ca_file: cx.new(|c| TextInput::with_placeholder("/path/to/ca.pem", c)),
             nearby: Vec::new(),
             scan: None,
             scan_error: None,
@@ -729,38 +728,13 @@ impl Servers {
         }
         if form.url.read(cx).text() != profile.url {
             form.token = None;
-            form.ca_file = None;
+            form.ca_file = cx.new(|c| TextInput::with_placeholder("/path/to/ca.pem", c));
         }
         form.name = cx.new(|cx| TextInput::prefilled("Home Pi", profile.name.clone(), cx));
         form.url = cx
             .new(|cx| TextInput::prefilled("https://pi.example.net:8700", profile.url.clone(), cx));
         form.error = None;
         cx.notify();
-    }
-    fn choose_server_ca(&mut self, cx: &mut Context<Self>) {
-        if self.form.as_ref().is_none_or(|form| form.saving) {
-            return;
-        }
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose a trusted CA certificate (PEM)".into()),
-        });
-        cx.spawn(async move |view, cx| {
-            let result = picker.await.map_err(anyhow::Error::from).and_then(|r| r);
-            let _ = view.update(cx, |s, cx| {
-                if let Some(form) = &mut s.form {
-                    match result {
-                        Ok(Some(paths)) => form.ca_file = paths.into_iter().next(),
-                        Ok(None) => {}
-                        Err(error) => form.error = Some(error.to_string()),
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
     fn save_server(&mut self, cx: &mut Context<Self>) {
         let Some(form) = &mut self.form else { return };
@@ -781,7 +755,16 @@ impl Servers {
             cx.notify();
             return;
         };
-        profile.ca_file = form.ca_file.clone();
+        let ca_file = form.ca_file.read(cx).text().trim();
+        if !ca_file.is_empty() {
+            let ca_file = PathBuf::from(ca_file);
+            if !ca_file.is_absolute() {
+                form.error = Some("Enter an absolute path to the CA certificate.".into());
+                cx.notify();
+                return;
+            }
+            profile.ca_file = Some(ca_file);
+        }
         form.saving = true;
         form.error = None;
         cx.notify();
@@ -1284,7 +1267,11 @@ impl Servers {
                     )),
             );
         }
-        for (title, field) in [("Name", &form.name), ("Server URL", &form.url)] {
+        for (title, field) in [
+            ("Name", &form.name),
+            ("Server URL", &form.url),
+            ("CA certificate path (optional)", &form.ca_file),
+        ] {
             card = card.child(
                 column()
                     .gap(px(space::XS))
@@ -1337,23 +1324,6 @@ impl Servers {
                             colors.muted,
                         )),
                 ),
-        );
-        card = card.child(
-            row()
-                .gap(px(space::MD))
-                .child(
-                    action(colors, "choose-server-ca", "Choose CA certificate", false)
-                        .on_click(cx.listener(|s, _, _, cx| s.choose_server_ca(cx))),
-                )
-                .child(label(
-                    form.ca_file
-                        .as_ref()
-                        .and_then(|path| path.file_name())
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "Optional for private servers".into()),
-                    text::SMALL,
-                    colors.muted,
-                )),
         );
         if let Some(e) = &form.error {
             card = card.child(label(e.clone(), text::UI, colors.warning));
