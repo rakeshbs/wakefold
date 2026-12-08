@@ -15,6 +15,7 @@ base64 = "0.22"
 cap-fs-ext = "4"
 cap-std = "4"
 getrandom = "0.4"
+mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 schemars = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 hyper = { version = "1", features = ["http1", "server"] }

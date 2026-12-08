@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use crate::DaemonError;
+use crate::{DaemonError, discovery};
 use axum::Router;
 use hyper::server::conn::http1;
 use hyper_util::{
@@ -30,11 +30,13 @@ pub(crate) struct RemoteConfig {
     certificate_chain: PathBuf,
     private_key: PathBuf,
     token_file: PathBuf,
+    discovery: Option<discovery::Config>,
 }
 
 pub(crate) struct Remote {
     tls: TlsAcceptor,
     pub(crate) bearer: Arc<str>,
+    discovery: Option<discovery::Config>,
 }
 
 impl RemoteConfig {
@@ -56,6 +58,7 @@ impl RemoteConfig {
         Ok(Remote {
             tls: TlsAcceptor::from(Arc::new(config)),
             bearer: Arc::from(token),
+            discovery: self.discovery,
         })
     }
 }
@@ -67,6 +70,17 @@ impl Remote {
         app: Router,
         stop: CancellationToken,
     ) -> io::Result<()> {
+        let address = listener.local_addr()?;
+        let _advertisement =
+            self.discovery
+                .as_ref()
+                .and_then(|config| match config.advertise(address) {
+                    Ok(advertisement) => Some(advertisement),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not advertise the Wakefold daemon");
+                        None
+                    }
+                });
         let mut connections = JoinSet::new();
         loop {
             tokio::select! {
