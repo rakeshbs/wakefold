@@ -5,6 +5,7 @@ mod chat_ui;
 mod connections;
 mod conversation;
 mod dashboard;
+mod discovery;
 mod dock;
 mod google_docs;
 mod history;
@@ -36,7 +37,8 @@ use dashboard::DashboardState;
 use dock::{Dock, Panel};
 use gpui::component::scroll::ScrollableElement;
 use gpui::{
-    Context, Div, Entity, Focusable, Render, ScrollHandle, Task, Window, div, prelude::*, px, rgb,
+    Context, Div, Entity, Focusable, PathPromptOptions, Render, ScrollHandle, Task, Window, div,
+    prelude::*, px, rgb,
 };
 use home::Home;
 use std::{
@@ -76,6 +78,10 @@ struct AddServer {
     name: Entity<TextInput>,
     url: Entity<TextInput>,
     token: Option<String>,
+    ca_file: Option<PathBuf>,
+    nearby: Vec<Profile>,
+    scan: Option<Task<()>>,
+    scan_error: Option<String>,
     saving: bool,
     error: Option<String>,
 }
@@ -207,11 +213,9 @@ impl Servers {
     fn remember(&mut self, profile: Profile) -> Result<()> {
         if self.profiles.selected.as_deref() == Some(&profile.url)
             && (profile.url == LOCAL
-                || self
-                    .profiles
-                    .servers
-                    .iter()
-                    .any(|p| p.name == profile.name && p.url == profile.url))
+                || self.profiles.servers.iter().any(|p| {
+                    p.name == profile.name && p.url == profile.url && p.ca_file == profile.ca_file
+                }))
         {
             return Ok(());
         }
@@ -329,7 +333,7 @@ impl Servers {
     }
     fn client(profile: &Profile, token: Option<&str>) -> Result<Daemon> {
         let ca = std::env::var_os("WAKEFOLD_CA_FILE").map(PathBuf::from);
-        Daemon::new(profile, token, ca.as_deref())
+        Daemon::new(profile, token, profile.ca_file.as_deref().or(ca.as_deref()))
     }
     fn watch(&mut self, cx: &mut Context<Self>) {
         self.stop_reader();
@@ -685,17 +689,86 @@ impl Servers {
             name: cx.new(|c| TextInput::with_placeholder("Home Pi", c)),
             url: cx.new(|c| TextInput::with_placeholder("https://pi.example.net:8700", c)),
             token: None,
+            ca_file: None,
+            nearby: Vec::new(),
+            scan: None,
+            scan_error: None,
             saving: false,
             error: None,
         });
-        cx.notify()
+        self.scan_nearby(cx);
+    }
+    fn scan_nearby(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else { return };
+        if form.saving || form.scan.is_some() {
+            return;
+        }
+        form.scan_error = None;
+        let discover = self.runtime.spawn(discovery::nearby());
+        form.scan = Some(cx.spawn(async move |view, cx| {
+            let result = discover.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                if let Some(form) = &mut s.form {
+                    form.scan = None;
+                    match result {
+                        Ok(profiles) => form.nearby = profiles,
+                        Err(error) => {
+                            form.scan_error = Some(format!("Discovery unavailable: {error:#}"))
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+    fn select_nearby(&mut self, profile: &Profile, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else { return };
+        if form.saving {
+            return;
+        }
+        if form.url.read(cx).text() != profile.url {
+            form.token = None;
+            form.ca_file = None;
+        }
+        form.name = cx.new(|cx| TextInput::prefilled("Home Pi", profile.name.clone(), cx));
+        form.url = cx
+            .new(|cx| TextInput::prefilled("https://pi.example.net:8700", profile.url.clone(), cx));
+        form.error = None;
+        cx.notify();
+    }
+    fn choose_server_ca(&mut self, cx: &mut Context<Self>) {
+        if self.form.as_ref().is_none_or(|form| form.saving) {
+            return;
+        }
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose a trusted CA certificate (PEM)".into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let result = picker.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let _ = view.update(cx, |s, cx| {
+                if let Some(form) = &mut s.form {
+                    match result {
+                        Ok(Some(paths)) => form.ca_file = paths.into_iter().next(),
+                        Ok(None) => {}
+                        Err(error) => form.error = Some(error.to_string()),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
     fn save_server(&mut self, cx: &mut Context<Self>) {
         let Some(form) = &mut self.form else { return };
         if form.saving {
             return;
         }
-        let profile = match Profile::remote(form.name.read(cx).text(), form.url.read(cx).text()) {
+        let mut profile = match Profile::remote(form.name.read(cx).text(), form.url.read(cx).text())
+        {
             Ok(p) => p,
             Err(e) => {
                 form.error = Some(e.to_string());
@@ -708,6 +781,7 @@ impl Servers {
             cx.notify();
             return;
         };
+        profile.ca_file = form.ca_file.clone();
         form.saving = true;
         form.error = None;
         cx.notify();
@@ -1162,7 +1236,54 @@ impl Servers {
     }
     fn form(&self, form: &AddServer, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
-        let mut card = page(colors, "Add server");
+        let mut card = page(colors, "Add server").child(
+            row()
+                .justify_between()
+                .child(label("Nearby servers", text::UI, colors.muted))
+                .child(
+                    action(
+                        colors,
+                        "scan-nearby",
+                        if form.scan.is_some() {
+                            "Scanning…"
+                        } else {
+                            "Scan again"
+                        },
+                        false,
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| s.scan_nearby(cx))),
+                ),
+        );
+        if let Some(error) = &form.scan_error {
+            card = card.child(label(error.clone(), text::SMALL, colors.warning));
+        } else if form.nearby.is_empty() && form.scan.is_none() {
+            card = card.child(label(
+                "No nearby Wakefold servers found",
+                text::SMALL,
+                colors.muted,
+            ));
+        }
+        for (index, profile) in form.nearby.iter().enumerate() {
+            let picked = profile.clone();
+            card = card.child(
+                row()
+                    .gap(px(space::SM))
+                    .child(
+                        action(
+                            colors,
+                            format!("nearby-server-{index}"),
+                            profile.name.clone(),
+                            false,
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| s.select_nearby(&picked, cx))),
+                    )
+                    .child(label(
+                        profile.url.trim_end_matches('/').to_owned(),
+                        text::SMALL,
+                        colors.muted,
+                    )),
+            );
+        }
         for (title, field) in [("Name", &form.name), ("Server URL", &form.url)] {
             card = card.child(
                 column()
@@ -1216,6 +1337,23 @@ impl Servers {
                             colors.muted,
                         )),
                 ),
+        );
+        card = card.child(
+            row()
+                .gap(px(space::MD))
+                .child(
+                    action(colors, "choose-server-ca", "Choose CA certificate", false)
+                        .on_click(cx.listener(|s, _, _, cx| s.choose_server_ca(cx))),
+                )
+                .child(label(
+                    form.ca_file
+                        .as_ref()
+                        .and_then(|path| path.file_name())
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "Optional for private servers".into()),
+                    text::SMALL,
+                    colors.muted,
+                )),
         );
         if let Some(e) = &form.error {
             card = card.child(label(e.clone(), text::UI, colors.warning));

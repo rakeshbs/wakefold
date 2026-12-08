@@ -2,7 +2,12 @@
 use anyhow::{Context, Result, ensure};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
 pub const LOCAL: &str = "http://127.0.0.1:8700/";
@@ -10,6 +15,8 @@ pub const LOCAL: &str = "http://127.0.0.1:8700/";
 pub struct Profile {
     pub name: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ca_file: Option<PathBuf>,
 }
 impl Profile {
     pub fn local() -> Self {
@@ -21,6 +28,7 @@ impl Profile {
             }
             .into(),
             url: LOCAL.into(),
+            ca_file: None,
         }
     }
     pub fn remote(name: &str, address: &str) -> Result<Self> {
@@ -40,6 +48,7 @@ impl Profile {
         Ok(Self {
             name: name.into(),
             url: url.to_string(),
+            ca_file: None,
         })
     }
     pub fn credential_key(&self) -> String {

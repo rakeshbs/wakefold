@@ -14,5 +14,11 @@
     <string>Paperwing</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Paperwing uses the local network to find and connect to nearby Wakefold servers.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_wakefold._tcp</string>
+    </array>
 </dict>
 </plist>
