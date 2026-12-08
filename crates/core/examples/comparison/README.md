@@ -78,3 +78,20 @@ latency clock still starts at each submission. Storage samples cover the
 runtime's own files. The handoff file models a separate tool sender that
 survives the process restart, and the test stops each process after its
 pending tool calls have been recorded.
+
+## Profiling Wakefold resume
+
+Set `BENCH_PROFILE=1` during Wakefold's resume phase to collect timing events
+for result submission, scheduler dispatch, journal access, and model entry.
+The harness buffers the events and writes them after the measured workload.
+
+```sh
+BENCH_PROFILE=1 BENCH_PHASE=resume "$BENCH_BINARY" > resume.log
+python3 crates/core/examples/comparison/summarize_resume.py resume.log
+```
+
+The summary shows percentiles per stage and the stage breakdown of the actual
+p95 result. To compare storage or delivery wave sizes, clone the prepared state
+after the preparer has exited. Preserve the database and its WAL in each copy,
+reuse the handoff file, and resume one copy per trial. Changing `BENCH_WAVE`
+during resume changes the number of results submitted together.

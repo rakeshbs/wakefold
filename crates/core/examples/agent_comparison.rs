@@ -2,6 +2,8 @@
 
 #[path = "comparison/fixture.rs"]
 mod fixture;
+#[path = "comparison/resume_profile.rs"]
+mod resume_profile;
 
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
@@ -56,6 +58,7 @@ impl Provider for Script<'_> {
             Message::Tool(result) => {
                 let tag = self.replies.check_result(result.value.as_str().unwrap());
                 assert_eq!(result.call_id.as_str(), tag);
+                tracing::trace!(target: "wakefold::resume_profile", stage = "model_entered", tag);
                 self.latency.resume(tag);
                 check_history(tag, request.messages);
                 assert!(
@@ -113,8 +116,10 @@ async fn deliver(
     for item in pending {
         let event = WakeEvent::Webhook(json!(script.replies.tool_result(&item.tag)));
         script.latency.deliver(item.tag.clone());
+        tracing::trace!(target: "wakefold::resume_profile", stage = "delivery_started", tag = item.tag.as_str());
         assert!(ingress.resolve_wait(&item.address, event).unwrap());
     }
+    tracing::trace!(target: "wakefold::resume_profile", stage = "wave_submitted");
     for _ in pending {
         assert!(matches!(outcomes.recv().await.unwrap(), Outcome::Finished));
     }
@@ -196,6 +201,9 @@ fn trim_allocator() {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let settings = Settings::read();
+    let profile = (settings.phase == Phase::Resume
+        && std::env::var("BENCH_PROFILE").as_deref() == Ok("1"))
+    .then(|| resume_profile::ResumeProfile::install(settings.agents));
     let replies = Replies::new();
     let latency = Latencies::default();
     settings.describe("wakefold", &replies);
@@ -218,7 +226,8 @@ async fn main() {
     let scheduler = store.run_admitted_agents(
         NonZeroUsize::new(settings.wave).unwrap(),
         &cancellation,
-        |_| {
+        |run| {
+            tracing::trace!(target: "wakefold::resume_profile", stage = "run_tag", run_id = run.run_id.get(), tag = run.run_key.as_str());
             Some(ScheduledRunConfig::new(
                 &script,
                 &skills,
@@ -268,4 +277,7 @@ async fn main() {
         "done completed={completed} elapsed_s={elapsed:.3} closed_state_kib={}",
         settings.state_kib()
     );
+    if let Some(profile) = profile {
+        profile.write_trace();
+    }
 }

@@ -119,11 +119,10 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                 if journal.prompt()?.is_some_and(|original| original != prompt) {
                     return Err(RunError::ResumePromptMismatch);
                 }
-                (
-                    journal.recovery_entries()?,
-                    Some(journal.run_id),
-                    journal.time_zone()?,
-                )
+                crate::trace_resume(journal.run_id, "journal_read_begin");
+                let entries = journal.recovery_entries()?;
+                crate::trace_resume(journal.run_id, "journal_read_end");
+                (entries, Some(journal.run_id), journal.time_zone()?)
             }
             None => (Vec::new(), None, chrono_tz::UTC),
         };

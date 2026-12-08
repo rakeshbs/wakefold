@@ -549,6 +549,7 @@ impl RunJournal<'_> {
             return Err(RunError::RunWorkspaceMismatch);
         }
         let _driver_lock = self.lock_driver()?;
+        crate::trace_resume(self.run_id, "driver_locked");
         let options = options.with_workspace(self.workspace.clone());
         drive(
             prompt.into(),
@@ -575,6 +576,9 @@ async fn drive(
 
     let durable = journal.is_some();
     let mut run = RunDriver::open(prompt, journal, RunSkills::new(skills, &options)?, &options)?;
+    if let Some(run_id) = run.run_id() {
+        crate::trace_resume(run_id, "replay_finished");
+    }
     let mut context_sizes = crate::context::ContextSizes::default();
     loop {
         check_cancelled(cancellation)?;
@@ -636,7 +640,13 @@ async fn drive(
                     run.state.usage.check_budget(options.token_budget)?;
                 }
                 if !matches!(run.phase, RunPhase::ModelRequested) {
+                    if let Some(run_id) = run.run_id() {
+                        crate::trace_resume(run_id, "model_request_begin");
+                    }
                     run.commit([RunEvent::ModelCallRequested])?;
+                    if let Some(run_id) = run.run_id() {
+                        crate::trace_resume(run_id, "model_request_end");
+                    }
                 }
                 let sequence = run.tail;
                 let mut emit_update = |update: ModelUpdate<'_>| {
@@ -664,6 +674,9 @@ async fn drive(
                 )
                 .await?;
                 run.commit([RunEvent::ModelCallCompleted(turn)])?;
+                if let Some(run_id) = run.run_id() {
+                    crate::trace_resume(run_id, "model_completion_saved");
+                }
             }
             Action::RunTool(call) => {
                 run.state.usage.check_budget(options.token_budget)?;

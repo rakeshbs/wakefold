@@ -63,3 +63,7 @@ pub use wakefold_macros::ToolInput;
 pub use workspace::{
     DeleteChatError, RunWorkspace, SavedChat, UntitledChat, WorkspaceError, WorkspaceStore,
 };
+
+fn trace_resume(run_id: RunId, stage: &'static str) {
+    tracing::trace!(target: "wakefold::resume_profile", run_id = run_id.get(), stage);
+}

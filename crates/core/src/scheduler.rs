@@ -235,6 +235,7 @@ impl WorkspaceStore {
                     if active.insert(ready.run.agent_id) {
                         let config = configure(&ready.run)
                             .ok_or_else(|| SchedulerError::MissingAgent(ready.run.clone()))?;
+                        crate::trace_resume(ready.run.run_id, "driver_queued");
                         running.push(resume(&state, ready, config));
                         if active.len() == max_concurrent.get() {
                             break;
@@ -308,10 +309,11 @@ impl WorkspaceStore {
                     "scheduled run is missing its original prompt",
                 ));
             };
+            let run_id = row.get(6)?;
             ready.push(ReadyRun {
                 run: ScheduledRun {
                     agent_id: row.get(0)?,
-                    run_id: row.get(6)?,
+                    run_id,
                     chat_id: row.get(1)?,
                     run_key: row.get(2)?,
                     parent_agent_id: row.get(5)?,
@@ -323,6 +325,7 @@ impl WorkspaceStore {
                 },
                 prompt,
             });
+            crate::trace_resume(run_id, "runnable_seen");
         }
         Ok(Schedule { ready, delay })
     }
@@ -335,8 +338,11 @@ async fn resume(
 ) -> (ScheduledRun, Result<Option<RunOutcome>, SchedulerError>) {
     let ReadyRun { run, prompt } = ready;
     let result = async {
+        crate::trace_resume(run.run_id, "driver_started");
         let mut store = WorkspaceStore::open(state)?;
+        crate::trace_resume(run.run_id, "workspace_opened");
         let mut journal = store.open_journal(run.chat_id, &run.run_key)?;
+        crate::trace_resume(run.run_id, "journal_opened");
         let outcome = journal
             .run_until_blocked_with_updates(
                 prompt,
@@ -350,6 +356,7 @@ async fn resume(
                 },
             )
             .await;
+        crate::trace_resume(run.run_id, "driver_finished");
         match outcome {
             Ok(outcome) => Ok(Some(outcome)),
             Err(RunError::Journal(JournalError::AlreadyRunning { .. })) => {
