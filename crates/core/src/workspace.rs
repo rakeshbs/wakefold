@@ -2,12 +2,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, TransactionBehavior, params};
 use thiserror::Error;
 
 use crate::{AgentId, ChatId, RunId};
+
+mod checkpoint;
 
 const SCHEMA_VERSION: i64 = 7;
 
@@ -68,10 +71,14 @@ impl RunWorkspace {
 }
 
 /// A blocking SQLite store. Open workspaces before entering the async agent loop.
+///
+/// Writers sync each commit to the write-ahead log.
 #[derive(Debug)]
 pub struct WorkspaceStore {
     pub(crate) connection: Connection,
     pub(crate) state: PathBuf,
+    // Drop the writer before the last worker closes its maintenance connection.
+    _checkpointer: Option<Arc<checkpoint::Worker>>,
 }
 
 /// A root session as it appears in the saved chat list.
@@ -171,10 +178,30 @@ impl WorkspaceStore {
     ///
     /// Returns an error if the directory or database cannot be initialized.
     pub fn open(state_directory: impl AsRef<Path>) -> Result<Self, WorkspaceError> {
-        let state = state_directory.as_ref();
+        Self::open_checkpoint_mode(state_directory.as_ref(), checkpoint::Mode::Inherit)
+    }
+
+    /// Open a workspace with a shared background thread for passive WAL checkpoints.
+    ///
+    /// Open the long-lived store this way first. Subsequent calls to [`Self::open`]
+    /// for this workspace in this process share the worker. Previously opened
+    /// writers retain their own checkpoint settings. The last participating
+    /// store waits for the maintenance connection to close.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the workspace or its checkpoint worker cannot be opened.
+    pub fn open_with_background_checkpoints(
+        state_directory: impl AsRef<Path>,
+    ) -> Result<Self, WorkspaceError> {
+        Self::open_checkpoint_mode(state_directory.as_ref(), checkpoint::Mode::Background)
+    }
+
+    fn open_checkpoint_mode(state: &Path, mode: checkpoint::Mode) -> Result<Self, WorkspaceError> {
         fs::create_dir_all(state)?;
         let state = fs::canonicalize(state)?;
-        let mut connection = Connection::open(state.join("wakefold.sqlite3"))?;
+        let path = state.join("wakefold.sqlite3");
+        let mut connection = Connection::open(&path)?;
         // Concurrent first opens can return SQLITE_BUSY immediately while
         // upgrading the journal mode, even with SQLite's busy handler enabled.
         let started = Instant::now();
@@ -196,7 +223,15 @@ impl WorkspaceStore {
         if schema_version(&connection)? != SCHEMA_VERSION {
             initialize_schema(&mut connection, &state)?;
         }
-        Ok(Self { connection, state })
+        let checkpointer = checkpoint::Worker::for_database(&path, mode)?;
+        if checkpointer.is_some() {
+            connection.pragma_update(None, "wal_autocheckpoint", checkpoint::FOREGROUND_LIMIT)?;
+        }
+        Ok(Self {
+            connection,
+            state,
+            _checkpointer: checkpointer,
+        })
     }
 
     /// Create a chat and return its UUID.
