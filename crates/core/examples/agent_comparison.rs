@@ -221,7 +221,14 @@ async fn main() {
     )];
     let (sender, outcomes) = mpsc::unbounded_channel();
     let cancellation = CancellationToken::new();
-    let store = WorkspaceStore::open(&settings.state).unwrap();
+    let checkpoints = std::env::var("BENCH_CHECKPOINTS").unwrap_or_else(|_| "foreground".into());
+    let store = match checkpoints.as_str() {
+        "foreground" => WorkspaceStore::open(&settings.state),
+        "background" => WorkspaceStore::open_with_background_checkpoints(&settings.state),
+        _ => panic!("BENCH_CHECKPOINTS must be foreground or background"),
+    }
+    .unwrap();
+    println!("checkpoints mode={checkpoints}");
     let start = Instant::now();
     let scheduler = store.run_admitted_agents(
         NonZeroUsize::new(settings.wave).unwrap(),
