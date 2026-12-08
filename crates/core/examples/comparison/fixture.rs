@@ -16,7 +16,11 @@ pub fn tag(agent: usize, turn: usize) -> String {
 }
 
 pub fn turn(tag: &str) -> usize {
-    tag.rsplit_once('-').unwrap().1.parse().unwrap()
+    tag.rsplit_once('-')
+        .expect("case tag ends in a turn number")
+        .1
+        .parse()
+        .expect("turn number is numeric")
 }
 
 pub fn arguments(tag: &str) -> Value {
@@ -45,7 +49,9 @@ impl Replies {
     }
 
     pub fn check_result<'a>(&self, text: &'a str) -> &'a str {
-        let (tag, result) = text.split_once('\n').unwrap();
+        let (tag, result) = text
+            .split_once('\n')
+            .expect("tool result starts with a case tag");
         assert_eq!(result, self.result);
         tag
     }
@@ -63,7 +69,7 @@ impl Settings {
     pub fn read() -> Self {
         let state = PathBuf::from(std::env::var_os("BENCH_STATE").expect("set BENCH_STATE"));
         assert!(
-            state.read_dir().unwrap().next().is_none(),
+            state.read_dir().expect("open BENCH_STATE").next().is_none(),
             "BENCH_STATE must be an empty directory"
         );
         Self {
@@ -86,12 +92,12 @@ impl Settings {
         let available: usize = usage
             .lines()
             .last()
-            .unwrap()
+            .expect("df reports one filesystem for BENCH_STATE")
             .split_whitespace()
             .nth(3)
-            .unwrap()
+            .expect("df reports available space")
             .parse()
-            .unwrap();
+            .expect("available space is numeric");
         assert!(
             available >= self.reserve_kib,
             "available space dropped below {} KiB",
@@ -103,9 +109,9 @@ impl Settings {
         output(Command::new("du").arg("-sk").arg(&self.state))
             .split_whitespace()
             .next()
-            .unwrap()
+            .expect("du reports the allocated size")
             .parse()
-            .unwrap()
+            .expect("allocated size is numeric")
     }
 
     pub fn describe(&self, engine: &str, replies: &Replies) {
@@ -147,9 +153,9 @@ fn count(name: &str, default: usize) -> usize {
 }
 
 fn output(command: &mut Command) -> String {
-    let output = command.output().unwrap();
+    let output = command.output().expect("launch filesystem measurement");
     assert!(output.status.success(), "{command:?} failed");
-    String::from_utf8(output.stdout).unwrap()
+    String::from_utf8(output.stdout).expect("filesystem measurement output is UTF-8")
 }
 
 fn rss(field: &str) -> u64 {
@@ -158,12 +164,12 @@ fn rss(field: &str) -> u64 {
     status
         .lines()
         .find_map(|line| line.strip_prefix(&field))
-        .unwrap()
+        .expect("process status includes memory usage")
         .split_whitespace()
         .next()
-        .unwrap()
+        .expect("process memory usage has a numeric field")
         .parse()
-        .unwrap()
+        .expect("process memory usage is numeric")
 }
 
 #[derive(Default)]
@@ -177,19 +183,24 @@ struct DeliveryTimes {
 
 impl Latencies {
     pub fn deliver(&self, tag: String) {
-        let old = self.0.lock().unwrap().pending.insert(tag, Instant::now());
+        let old = self
+            .0
+            .lock()
+            .expect("delivery timing mutex")
+            .pending
+            .insert(tag, Instant::now());
         assert!(old.is_none(), "duplicate delivery");
     }
 
     pub fn resume(&self, tag: &str) {
         let resumed = Instant::now();
-        let mut times = self.0.lock().unwrap();
+        let mut times = self.0.lock().expect("delivery timing mutex");
         let started = times.pending.remove(tag).expect("delivery before resume");
         times.elapsed.push(resumed - started);
     }
 
     pub fn report(&self, expected: usize) {
-        let mut times = self.0.lock().unwrap();
+        let mut times = self.0.lock().expect("delivery timing mutex");
         assert!(times.pending.is_empty());
         assert_eq!(times.elapsed.len(), expected);
         times.elapsed.sort_unstable();

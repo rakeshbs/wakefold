@@ -109,7 +109,9 @@ impl Tool<ChannelSender> for Lookup {
         call_id: Option<rap_protocol::ProviderCallId>,
         context: &ToolContext<ChannelSender>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let tag = args["arguments"]["case"].as_str().unwrap();
+        let tag = args["arguments"]["case"]
+            .as_str()
+            .expect("lookup receives a case tag");
         assert_eq!(args, fixture::arguments(tag));
         self.pending
             .send(Pending {
@@ -204,11 +206,16 @@ async fn benchmark() {
                         &tag,
                     )
                     .await
-                    .unwrap();
+                    .expect("submit user prompt to Infinity");
             }
             let mut pending = Vec::with_capacity(batch.len());
             for _ in batch.clone() {
-                pending.push(results.recv().await.unwrap());
+                pending.push(
+                    results
+                        .recv()
+                        .await
+                        .expect("receive pending Infinity tool result"),
+                );
             }
             pending.sort_unstable_by(|a, b| a.tag.cmp(&b.tag));
             tokio::time::sleep(fixture::HOLD).await;
@@ -219,7 +226,7 @@ async fn benchmark() {
                     .sender
                     .send_to_input_queue(delivery.message, &dedup)
                     .await
-                    .unwrap();
+                    .expect("deliver tool result to Infinity");
             }
             expected += 2 * batch.len();
             while completions.count.get() < expected {
