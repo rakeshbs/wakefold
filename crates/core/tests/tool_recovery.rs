@@ -43,7 +43,9 @@ fn pause_at(point: &str) {
         return;
     }
     let root = PathBuf::from(std::env::var_os(WORKER_ROOT).unwrap());
-    fs::write(root.join("waiting"), point).unwrap();
+    let marker = root.join("waiting.tmp");
+    fs::write(&marker, point).unwrap();
+    fs::rename(marker, root.join("waiting")).unwrap();
     // Give the parent a bounded window to kill this worker at the requested boundary.
     std::thread::sleep(Duration::from_secs(15));
     panic!("parent did not terminate the worker at {point}");
