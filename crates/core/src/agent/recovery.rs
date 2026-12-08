@@ -11,8 +11,9 @@ use super::{
 use crate::context::Compaction;
 use crate::skill::{LOADER, RunSkills};
 use crate::{
-    AgentId, ArtifactPublication, CancellationToken, JsonValue, Message, ModelTurn, PendingWait,
-    RunEvent, RunId, RunJournal, ToolCall, ToolCallId, ToolError, ToolRecovery, ToolResult, WaitOn,
+    AgentId, ArtifactPublication, CancellationToken, JournalError, JsonValue, Message,
+    ModelResponse, ModelTurn, PendingWait, RunEvent, RunId, RunJournal, ToolCall, ToolCallId,
+    ToolError, ToolRecovery, ToolResult, WaitOn,
 };
 
 /// A durable model-call boundary containing the compacted transcript and run bookkeeping.
@@ -304,6 +305,36 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
             })?;
         self.tail = sequence;
         self.apply(event, false)
+    }
+
+    pub fn complete_model_turn(&mut self, turn: ModelTurn) -> Result<(), RunError> {
+        let mut usage = self.state.usage;
+        if let Some(journal) = &mut self.journal
+            && let ModelResponse::Final(answer) = &turn.response
+            // A reply that fails usage validation must never mark the run completed.
+            && usage.record(turn.usage).is_ok()
+            && !self.options.cancellation.as_ref().is_some_and(CancellationToken::is_cancelled)
+        {
+            let finish = RunEvent::RunFinished(answer.clone());
+            let events = [RunEvent::ModelCallCompleted(turn), finish];
+            match journal.append(self.tail, &events) {
+                Ok(tail) => {
+                    self.tail = tail;
+                    for event in events {
+                        self.apply(event, false)?;
+                    }
+                    return Ok(());
+                }
+                Err(JournalError::Paused) => {
+                    // Pause won the writer lock. Preserve the reply so Resume
+                    // can finish the run without calling the provider again.
+                    let [reply, _] = events;
+                    return self.commit([reply]);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        self.commit([RunEvent::ModelCallCompleted(turn)])
     }
 
     pub fn commit(

@@ -183,6 +183,8 @@ impl Provider for Workflow<'_> {
         };
         if matches!(&response, ModelResponse::ToolCalls { .. }) {
             pause_at("model-response");
+        } else if matches!(&response, ModelResponse::Final(_)) {
+            pause_at("final-response");
         }
         let mut turn = ModelTurn::new(response, Some(TokenUsage::new(1, 1)));
         turn.replay_data = Some(json!({"saved": request.messages.len()}));
@@ -287,7 +289,14 @@ fn process_crashes_at_every_durable_boundary() {
     }
     let baseline = tempfile::tempdir().unwrap();
     fs::write(baseline.path().join("catalog"), "notebook").unwrap();
-    run_workflow(baseline.path(), POLICIES, None).unwrap();
+    static COMMIT_TAILS: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+    run_workflow(baseline.path(), POLICIES, Some(|sequence, events| {
+        if matches!(events.last(), Some(RunEvent::RunFinished(_))) {
+            assert!(matches!(events, [RunEvent::ModelCallCompleted(turn), RunEvent::RunFinished(answer)]
+                if turn.response == ModelResponse::Final(answer.clone())));
+        }
+        COMMIT_TAILS.lock().unwrap().push(sequence);
+    })).unwrap();
     let baseline_events = events(baseline.path());
     let prepared: Vec<_> = baseline_events
         .iter()
@@ -305,15 +314,16 @@ fn process_crashes_at_every_durable_boundary() {
             ("notify".into(), ToolRecovery::StopAfterCrash),
         ]
     );
-    let mut points = baseline_events
-        .iter()
-        .enumerate()
-        .filter(|(_, event)| !matches!(event, RunEvent::SkillLoaded(_)))
-        .map(|(index, _)| format!("commit-{}", index + 1))
+    let mut points = COMMIT_TAILS
+        .lock()
+        .unwrap()
+        .drain(..)
+        .map(|sequence| format!("commit-{sequence}"))
         .collect::<Vec<_>>();
     points.extend(
         [
             "model-response",
+            "final-response",
             "read-effect",
             "reserve-effect",
             "notify-effect",
@@ -349,7 +359,11 @@ fn process_crashes_at_every_durable_boundary() {
             );
             assert_eq!(
                 lines(root.path(), "model-calls").len(),
-                if point == "model-response" { 4 } else { 3 },
+                if matches!(point.as_str(), "model-response" | "final-response") {
+                    4
+                } else {
+                    3
+                },
                 "completed model calls must be reused at {point}"
             );
         }

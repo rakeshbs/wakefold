@@ -14,6 +14,74 @@ use wakefold::{
 const CHAT: wakefold::ChatId = wakefold::ChatId::from_u128(1);
 
 #[test]
+fn failed_finish_insert_rolls_back_the_final_reply() -> Result<(), Box<dyn std::error::Error>> {
+    use wakefold::{RunEvent, WorkspaceStore};
+    let state = tempfile::tempdir()?;
+    let mut store = WorkspaceStore::open(state.path())?;
+    let db = rusqlite::Connection::open(state.path().join("wakefold.sqlite3"))?;
+    db.execute_batch(
+        "CREATE TRIGGER reject_finish BEFORE INSERT ON run_events
+        WHEN json_extract(NEW.event_json, '$.kind') = 'run_finished'
+        BEGIN SELECT RAISE(ABORT, 'injected finish failure'); END;",
+    )?;
+    let mut journal = store.open_journal(CHAT, "run")?;
+    let reply = || {
+        ScriptedProvider::new([ScriptedTurn::new(
+            vec![Message::User("Hello".into())],
+            ModelResponse::Final("Saved".into()),
+        )])
+    };
+    let result = block_on(journal.run_or_resume("Hello", &reply(), &[], RunOptions::new(1)));
+    assert!(
+        matches!(
+            result,
+            Err(RunError::Journal(wakefold::JournalError::Database(_)))
+        ),
+        "{result:?}"
+    );
+    let entries = journal.load_after(0)?;
+    assert!(matches!(entries.as_slice(), [started, requested]
+        if matches!(started.event, RunEvent::RunStarted(_)) && matches!(requested.event, RunEvent::ModelCallRequested)));
+    db.execute_batch("DROP TRIGGER reject_finish")?;
+    assert_eq!(
+        block_on(journal.run_or_resume("Hello", &reply(), &[], RunOptions::new(1)))?.answer,
+        "Saved"
+    );
+    Ok(())
+}
+
+#[test]
+fn final_reply_with_overflowing_usage_cannot_finish_the_run()
+-> Result<(), Box<dyn std::error::Error>> {
+    use wakefold::{RunEvent, WorkspaceStore};
+    let state = tempfile::tempdir()?;
+    let mut store = WorkspaceStore::open(state.path())?;
+    let mut journal = store.open_journal(CHAT, "run")?;
+    let user = Message::User("Hello".into());
+    let progress = ModelResponse::Progress("Working".into());
+    let provider = ScriptedProvider::new([
+        ScriptedTurn::new(vec![user.clone()], progress.clone())
+            .with_usage(TokenUsage::new(u64::MAX, 0)),
+        ScriptedTurn::new(
+            vec![user, Message::Assistant(progress)],
+            ModelResponse::Final("Done".into()),
+        )
+        .with_usage(TokenUsage::new(1, 0)),
+    ]);
+    let result = block_on(journal.run_or_resume("Hello", &provider, &[], RunOptions::new(2)));
+    assert!(
+        matches!(result, Err(RunError::TokenUsageOverflow)),
+        "{result:?}"
+    );
+    let entries = journal.load_after(0)?;
+    assert!(
+        matches!(&entries.last().unwrap().event, RunEvent::ModelCallCompleted(turn)
+        if turn.response == ModelResponse::Final("Done".into()))
+    );
+    Ok(())
+}
+
+#[test]
 fn resumes_after_public_progress_without_treating_it_as_the_answer()
 -> Result<(), Box<dyn std::error::Error>> {
     use wakefold::{ModelTurn, RunEvent, WorkspaceStore};

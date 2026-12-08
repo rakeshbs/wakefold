@@ -129,6 +129,96 @@ async fn pausing_drops_an_in_flight_model_request_and_reuses_its_checkpoint() {
 }
 
 #[test]
+fn paused_final_reply_survives_process_restart() {
+    use wakefold::{ChatId, JournalError, RunEvent, WorkspaceStore};
+
+    const ROOT: &str = "WAKEFOLD_PAUSED_FINAL_REPLY_STATE";
+    let chat = ChatId::from_u128(1);
+    let settings =
+        serde_json::from_value(json!({"model":"test","max_model_turns":2,"token_budget":100}))
+            .unwrap();
+    if let Some(path) = std::env::var_os(ROOT) {
+        let mut writer = WorkspaceStore::open(&path).unwrap();
+        let mut controls = WorkspaceStore::open(&path).unwrap();
+        let (_, id) = controls
+            .queue_chat_turn(chat, "turn", "Hello", &settings, None)
+            .unwrap();
+        let mut journal = writer.open_journal(chat, "turn").unwrap();
+        let entries = journal.load_after(0).unwrap();
+        let RunEvent::StartupContext {
+            instructions,
+            run_details,
+        } = &entries[1].event
+        else {
+            panic!("missing startup context");
+        };
+        let provider = ScriptedProvider::new([ScriptedTurn::new(
+            vec![
+                Message::Developer(instructions.clone()),
+                Message::User("Hello".into()),
+                Message::Developer(run_details.clone()),
+            ],
+            ModelResponse::Final("Saved answer".into()),
+        )]);
+        let result = block_on(journal.run_until_blocked_with_updates(
+            "Hello",
+            &provider,
+            &[],
+            RunOptions::new(2),
+            |_, _| {
+                assert!(controls.set_chat_turn_paused(chat, id, true).unwrap());
+            },
+        ));
+        assert!(
+            matches!(result, Err(RunError::Journal(JournalError::Paused))),
+            "{result:?}"
+        );
+        // Exit with the paused writer still open.
+        std::process::exit(73);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "paused_final_reply_survives_process_restart"])
+        .env(ROOT, dir.path())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73));
+    let mut store = WorkspaceStore::open(dir.path()).unwrap();
+    let (_, id) = store
+        .queue_chat_turn(chat, "turn", "Hello", &settings, None)
+        .unwrap();
+    let no_more_calls = ScriptedProvider::new([]);
+    {
+        let mut journal = store.open_journal(chat, "turn").unwrap();
+        let entries = journal.load_after(0).unwrap();
+        assert!(
+            matches!(&entries.last().unwrap().event, RunEvent::ModelCallCompleted(turn)
+            if turn.response == ModelResponse::Final("Saved answer".into()))
+        );
+        let result =
+            block_on(journal.run_or_resume("Hello", &no_more_calls, &[], RunOptions::new(2)));
+        assert!(matches!(
+            result,
+            Err(RunError::Journal(JournalError::Paused))
+        ));
+    }
+    assert!(store.set_chat_turn_paused(chat, id, false).unwrap());
+    let mut journal = store.open_journal(chat, "turn").unwrap();
+    let report =
+        block_on(journal.run_or_resume("Hello", &no_more_calls, &[], RunOptions::new(2))).unwrap();
+    assert_eq!(report.answer, "Saved answer");
+    let entries = journal.load_after(0).unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|e| matches!(e.event, RunEvent::RunFinished(_)))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn cancellation_drops_the_model_stream_and_suppresses_late_text() {
     let provider = StreamingProvider::default();
     let cancellation = CancellationToken::new();
