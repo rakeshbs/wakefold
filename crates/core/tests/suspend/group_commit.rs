@@ -58,19 +58,57 @@ fn acknowledged_results_survive_process_exit_and_redelivery() {
         .unwrap();
     assert_eq!(status.code(), Some(73));
 
-    let mut store = WorkspaceStore::open(dir.path()).unwrap();
     let writer = WaitResolver::new(WorkspaceStore::open(dir.path()).unwrap()).unwrap();
-    for (chat, wait) in (1..=COUNT).zip(waits) {
+    for wait in waits {
         assert!(
             !block_on(writer.resolve(wait.id, WakeEvent::Webhook(json!("late retry")))).unwrap()
         );
-        let resumed = Workflow {
+    }
+
+    // The writer process and all its in-memory notifications are gone.
+    // A fresh scheduler must discover every committed wake on its startup scan.
+    let providers: Vec<_> = (1..=COUNT)
+        .map(|chat| Workflow {
             tool: "test.wait",
             result: Some(json!(chat as u64)),
-        };
-        assert!(
-            matches!(drive(&mut store, chat, &resumed), RunOutcome::Finished(report) if report.answer == "done")
-        );
+        })
+        .collect();
+    let tool = ExternalWait(WaitOn::Webhook);
+    let tools: [&dyn Tool; 1] = [&tool];
+    let skills = [Skill::new("test", "Test waits", &tools)];
+    let stop = CancellationToken::new();
+    let mut finished = std::collections::HashSet::new();
+    let scheduler = WorkspaceStore::open(dir.path()).unwrap().run_scheduler(
+        ONE,
+        &stop,
+        |run| {
+            ScheduledRunConfig::new(
+                &providers[run.chat_id.as_u128() as usize - 1],
+                &skills,
+                RunOptions::new(4),
+            )
+        },
+        |run, outcome| {
+            assert!(matches!(outcome, RunOutcome::Finished(report) if report.answer == "done"));
+            assert!(finished.insert(run.chat_id));
+            if finished.len() == providers.len() {
+                stop.cancel();
+            }
+        },
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(15), scheduler)
+            .await
+            .unwrap()
+            .unwrap()
+    });
+
+    let mut store = WorkspaceStore::open(dir.path()).unwrap();
+    for chat in 1..=COUNT {
         let events = store
             .open_journal(ChatId::from_u128(chat), "group")
             .unwrap()
