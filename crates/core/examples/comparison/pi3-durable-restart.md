@@ -118,6 +118,27 @@ for its durable WAL commit. Every trial reopened the database and checked all
 These measurements establish a mechanism for the earlier long tail. Its exact
 breakdown cannot be recovered from the original aggregate timings.
 
+## Grouped and individual receipts with scheduler notifications
+
+Both uninstrumented builds used the scheduler at `a852d1c` and received 16 results
+concurrently. The single-result build changed only the writer's `MAX_BATCH` from
+16 to 1. Both used fully synchronous WAL commits and automatic checkpoints on the
+same Pi 3 SD card. Each trial started with a fresh copy of the indicated snapshot.
+The order of the two builds was reversed for the second trial on each snapshot.
+
+| Starting snapshot | Results per transaction | Receipt p95, trial 1 | Receipt p95, trial 2 |
+| --- | --- | ---: | ---: |
+| Earlier preparer, as saved | Up to 16 | 386.4 ms | 117.8 ms |
+| Earlier preparer, as saved | 1 | 614.3 ms | 607.5 ms |
+| WAL positioned at 995 frames | Up to 16 | 635.4 ms | 652.3 ms |
+| WAL positioned at 995 frames | 1 | 2,152.7 ms | 1,989.5 ms |
+
+The grouped writer drains the results already available and starts the transaction
+immediately, including when only one result is ready. Multiple receipts can share
+one slow sync. Individual commits make queued results wait for each preceding
+transaction's sync. All eight trials verified the 2,560 durable tool results and
+2,560 final replies after reopening the database.
+
 ## Saving semantics
 
 Wakefold returns a delivery receipt after the SQLite transaction commits. Stock Infinity
