@@ -390,8 +390,5 @@ fn scheduler_retries_a_resolved_wait_after_a_driver_error() {
     assert!(finished);
 }
 
-#[path = "suspend/capacity.rs"]
-mod capacity;
-
 #[path = "suspend/delivery.rs"]
 mod delivery;

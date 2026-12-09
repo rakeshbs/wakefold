@@ -5,6 +5,13 @@
 /apps/desktop/daemon/src/sandbox/web-app/node_modules/
 /apps/desktop/daemon/src/sandbox/web-app/dist/
 
+# Local performance benchmarks and results
+/benchmarks/
+/crates/core/benches/
+/crates/core/examples/agent_comparison.rs
+/crates/core/examples/comparison/
+/crates/core/tests/suspend/capacity.rs
+
 # macOS metadata
 .DS_Store
 .AppleDouble
