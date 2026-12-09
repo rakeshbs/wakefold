@@ -8,7 +8,9 @@ use serde_json::json;
 
 use crate::{AgentId, JsonValue, Tool, ToolContext, ToolError, ToolOutput, ToolRecovery, ToolSpec};
 
+mod resolver;
 mod store;
+pub use resolver::{WaitDeliveryError, WaitResolver};
 pub(crate) use store::record_transition;
 
 /// What must happen before a suspended tool call can return its result.
