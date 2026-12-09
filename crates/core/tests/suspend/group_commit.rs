@@ -130,3 +130,82 @@ fn acknowledged_results_survive_process_exit_and_redelivery() {
         );
     }
 }
+
+struct PendingModel;
+
+#[async_trait]
+impl Provider for PendingModel {
+    async fn complete_response(&self, _: ModelRequest<'_>) -> Result<ModelResponse, ProviderError> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn scheduler_polls_for_results_committed_in_another_process() {
+    const EXTERNAL_STATE: &str = "WAKEFOLD_EXTERNAL_RESULT_TEST_STATE";
+    if let Some(path) = std::env::var_os(EXTERNAL_STATE) {
+        let mut writer = WorkspaceStore::open(path).unwrap();
+        let wait = suspended(drive(&mut writer, 2, &NoModel));
+        assert!(
+            writer
+                .resolve_wait(&wait.id, WakeEvent::Webhook(json!(2)))
+                .unwrap()
+        );
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = WorkspaceStore::open(dir.path()).unwrap();
+    let waiting = Workflow {
+        tool: "test.wait",
+        result: None,
+    };
+    let first = suspended(drive(&mut store, 1, &waiting));
+    suspended(drive(&mut store, 2, &waiting));
+    assert!(
+        store
+            .resolve_wait(&first.id, WakeEvent::Webhook(json!(1)))
+            .unwrap()
+    );
+
+    let resumed = Workflow {
+        tool: "test.wait",
+        result: Some(json!(2)),
+    };
+    let tool = ExternalWait(WaitOn::Webhook);
+    let tools: [&dyn Tool; 1] = [&tool];
+    let skills = [Skill::new("test", "Test waits", &tools)];
+    let stop = CancellationToken::new();
+    let scheduler = store.run_scheduler(
+        NonZeroUsize::new(2).unwrap(),
+        &stop,
+        |run| {
+            let provider: &dyn Provider = if run.chat_id == ChatId::from_u128(1) {
+                // This schedule read saw only the first run. Its model stays
+                // pending so only a subsequent database poll can discover run 2.
+                let status = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "group_commit::scheduler_polls_for_results_committed_in_another_process",
+                    ])
+                    .env(EXTERNAL_STATE, dir.path())
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+                &PendingModel
+            } else {
+                &resumed
+            };
+            ScheduledRunConfig::new(provider, &skills, RunOptions::new(4))
+        },
+        |run, outcome| {
+            assert_eq!(run.chat_id, ChatId::from_u128(2));
+            assert!(matches!(outcome, RunOutcome::Finished(report) if report.answer == "done"));
+            stop.cancel();
+        },
+    );
+    tokio::time::timeout(Duration::from_secs(15), scheduler)
+        .await
+        .unwrap()
+        .unwrap();
+}
