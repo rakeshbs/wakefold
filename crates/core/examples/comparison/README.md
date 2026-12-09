@@ -111,3 +111,31 @@ p95 result. To compare storage or delivery wave sizes, clone the prepared state
 after the preparer has exited. Preserve the database and its WAL in each copy,
 reuse the handoff file, and resume one copy per trial. Changing `BENCH_WAVE`
 during resume changes the number of results submitted together.
+
+## Raspberry Pi 3 group commit, 2026-12-09
+
+The single-commit control (`6ba8716`) and group-commit build (`e1e6cc8`) used
+the same asynchronous sender and SQLite writer thread. Each fresh process resumed
+a copy of the same database and WAL on the Pi 3 Model B's ext4 SD-card partition.
+The snapshot held 128 agents with 19 completed turns and a pending tool call on
+turn 20. Each trial delivered the same 128 results in waves of 16 and verified
+the restored history, result payload, final reply, and all 2,560 completed turns.
+
+Both builds used SQLite WAL with `synchronous=FULL` and foreground checkpoints.
+Each figure below is the median of four trials per build and delivery mode, run
+in counterbalanced order. The p95 figures cover the time from result submission
+to durable acknowledgement or entry to the next scripted model call. Elapsed
+time covers the full resume phase, including the fixture's hold and settle times.
+
+- **Sequential.** Durable acknowledgement p95 went from 0.253 s to 0.224 s. Model resume p95 went from 1.44 s to 1.48 s (trial ranges 1.37–1.57 s and 1.37–1.52 s). Elapsed time went from 17.20 s to 17.32 s.
+- **Bursts of 16.** Durable acknowledgement p95 went from 2.351 s to 0.093 s. Model resume p95 went from 3.23 s to 2.30 s (trial ranges 3.19–3.57 s and 2.15–2.36 s). Elapsed time went from 17.37 s to 14.00 s.
+
+Separate instrumented runs counted successful sync calls on the SQLite WAL
+across the whole resume process. Sequential delivery used 460 and 463 calls
+in the control and group builds. Bursts used 463 and 279, respectively.
+
+On the same SD card, a separate process exited immediately after acknowledging
+16 deliveries. Reopening the database and retrying those IDs preserved each
+original payload, with one wake and one completion per run. Injecting a SQLite
+error on the second matching wait rolled back the entire group. Retrying the
+group after clearing the error recorded both results once.
