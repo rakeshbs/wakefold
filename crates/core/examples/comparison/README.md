@@ -43,6 +43,25 @@ cargo build --manifest-path "$INFINITY_CHECKOUT/Cargo.toml" --locked --release \
     -p infinity-daemon --example agent_comparison
 ```
 
+The pinned Infinity daemon writes thread history and runtime state with
+`std::fs::write`. For a separate measurement of synchronous file saving, build
+a second binary in a disposable copy of the same checkout with the benchmark
+adapter installed. From the Wakefold repository root, run
+
+```sh
+patch_file="$PWD/crates/core/examples/comparison/infinity-file-sync.patch"
+git -C "$INFINITY_SYNC_CHECKOUT" apply "$patch_file"
+cargo build --manifest-path "$INFINITY_SYNC_CHECKOUT/Cargo.toml" --locked --release \
+    -p infinity-daemon --example agent_comparison
+```
+
+This experimental build writes a temporary JSON file in the destination
+directory, syncs the file, replaces the destination, and syncs its directory
+on each save. A save covers one file. History and runtime state still have
+separate save operations. Both Infinity builds accept deliveries through the
+local runtime's in-memory input channel. Use time to the next model call as
+the comparable latency metric across runtimes.
+
 For each run, set `BENCH_STATE` to a fresh empty directory. Run the two
 binaries separately with identical `BENCH_AGENTS`, `BENCH_TURNS`, and
 `BENCH_WAVE`. Their defaults are 128 agents, 20 turns, and 16 agents per wave.
