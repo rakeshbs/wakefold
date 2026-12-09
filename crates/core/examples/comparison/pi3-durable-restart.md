@@ -79,6 +79,45 @@ The result at total p95 in the notification trace took 78.3 ms. It spent 35.6 ms
 from submission to the commit marker, 2.1 ms getting the driver started and 40.6 ms
 opening the journal, restoring the run and entering the model.
 
+## Why burst receipts sometimes take a second
+
+The previous 1.17 s burst p95 came from three uninstrumented runs on one saved
+history. We repeated the experiment on two newly prepared histories with the same
+128 agents and 20 turns, one made by each scheduler build. Across three uninstrumented
+trials per history, the current build's receipt p95 ranged from **89 to 98 ms**.
+The original burst trials have aggregate timings only.
+
+Separate traces timed queueing, SQLite write-lock acquisition, applying a batch,
+commit, and receipt delivery. On the two fresh histories, the five foreground SD-card
+trials with filesystem tracing had receipt p95 values from 86 to 412 ms. In the
+412 ms sample, 353 ms went into syncing the write-ahead log (WAL). The two RAM
+filesystem controls gave p95 values of 32 and 33 ms. Tracing changes thread scheduling
+and batch sizes, so the uninstrumented runs above serve as the performance baseline.
+
+To test whether a checkpoint could cause a longer stall, we advanced a disposable
+copy's WAL from 479 to 995 frames with repeated writes of the existing SQLite schema
+version. Its agent data stayed identical. The next burst crossed SQLite's default
+1,000-frame checkpoint threshold. A checkpoint copies committed pages from the WAL
+to the main database file. All trials used `synchronous=FULL`.
+
+| Result writer on the same near-threshold copy | Receipt p95, trial 1 | Receipt p95, trial 2 |
+| --- | ---: | ---: |
+| Normal automatic checkpointing | 638.3 ms | 962.6 ms |
+| Automatic checkpointing disabled only on the result writer | 95.8 ms | 152.5 ms |
+
+In the 962.6 ms trace, the first burst split into transactions of 2 and 14 results.
+The first spent **641 ms** syncing the main database. The p95 result belonged to the
+second transaction. It spent 677.1 ms queued, 0.3 ms acquiring the write lock,
+25.0 ms applying the transaction's changes, 260.0 ms committing and 0.2 ms receiving
+the acknowledgement. Its commit included a **223 ms** main-database sync and 31 ms
+of WAL syncs. All 16 receipts in that wave took over 500 ms. In the diagnostic
+variant, other connections still performed checkpoints and each receipt still waited
+for its durable WAL commit. Every trial reopened the database and checked all
+2,560 tool results and final replies.
+
+These measurements establish a mechanism for the earlier long tail. Its exact
+breakdown cannot be recovered from the original aggregate timings.
+
 ## Saving semantics
 
 Wakefold returns a delivery receipt after the SQLite transaction commits. Stock Infinity
