@@ -673,7 +673,7 @@ async fn drive(
                     ),
                 )
                 .await?;
-                run.complete_model_turn(turn)?;
+                run.commit([RunEvent::ModelCallCompleted(turn)])?;
                 if let Some(run_id) = run.run_id() {
                     crate::trace_resume(run_id, "model_completion_saved");
                 }

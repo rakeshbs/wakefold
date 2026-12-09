@@ -14,7 +14,7 @@ use wakefold::{
 const CHAT: wakefold::ChatId = wakefold::ChatId::from_u128(1);
 
 #[test]
-fn failed_finish_insert_rolls_back_the_final_reply() -> Result<(), Box<dyn std::error::Error>> {
+fn saved_final_reply_survives_a_failed_finish_insert() -> Result<(), Box<dyn std::error::Error>> {
     use wakefold::{RunEvent, WorkspaceStore};
     let state = tempfile::tempdir()?;
     let mut store = WorkspaceStore::open(state.path())?;
@@ -39,14 +39,21 @@ fn failed_finish_insert_rolls_back_the_final_reply() -> Result<(), Box<dyn std::
         ),
         "{result:?}"
     );
-    let entries = journal.load_after(0)?;
-    assert!(matches!(entries.as_slice(), [started, requested]
-        if matches!(started.event, RunEvent::RunStarted(_)) && matches!(requested.event, RunEvent::ModelCallRequested)));
+    assert!(matches!(
+        journal.load_after(0)?.as_slice(),
+        [_, _, reply] if matches!(&reply.event, RunEvent::ModelCallCompleted(turn)
+            if turn.response == ModelResponse::Final("Saved".into()))
+    ));
+    drop(journal);
+    drop(store);
     db.execute_batch("DROP TRIGGER reject_finish")?;
-    assert_eq!(
-        block_on(journal.run_or_resume("Hello", &reply(), &[], RunOptions::new(1)))?.answer,
-        "Saved"
-    );
+    drop(db);
+    let mut store = WorkspaceStore::open(state.path())?;
+    let mut journal = store.open_journal(CHAT, "run")?;
+    let no_more_replies = ScriptedProvider::new([]);
+    let report =
+        block_on(journal.run_or_resume("Hello", &no_more_replies, &[], RunOptions::new(1)))?;
+    assert_eq!(report.answer, "Saved");
     Ok(())
 }
 

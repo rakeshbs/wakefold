@@ -292,13 +292,17 @@ fn process_crashes_at_every_durable_boundary() {
     let baseline = tempfile::tempdir().unwrap();
     fs::write(baseline.path().join("catalog"), "notebook").unwrap();
     static COMMIT_TAILS: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
-    run_workflow(baseline.path(), POLICIES, Some(|sequence, events| {
-        if matches!(events.last(), Some(RunEvent::RunFinished(_))) {
-            assert!(matches!(events, [RunEvent::ModelCallCompleted(turn), RunEvent::RunFinished(answer)]
-                if turn.response == ModelResponse::Final(answer.clone())));
-        }
-        COMMIT_TAILS.lock().unwrap().push(sequence);
-    })).unwrap();
+    run_workflow(
+        baseline.path(),
+        POLICIES,
+        Some(|sequence, events| {
+            if matches!(events.last(), Some(RunEvent::RunFinished(_))) {
+                assert!(matches!(events, [RunEvent::RunFinished(_)]));
+            }
+            COMMIT_TAILS.lock().unwrap().push(sequence);
+        }),
+    )
+    .unwrap();
     let baseline_events = events(baseline.path());
     let prepared: Vec<_> = baseline_events
         .iter()
