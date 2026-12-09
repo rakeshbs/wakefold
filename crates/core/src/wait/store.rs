@@ -107,11 +107,7 @@ impl WorkspaceStore {
         let tx = JournalTransaction::begin(&mut self.connection)?;
         let pending = resolve_in_transaction(&tx, wait_id, event)?;
         tx.commit()?;
-        let recorded = acknowledge(pending);
-        if recorded {
-            self.scheduler_wake.notify_waiters();
-        }
-        Ok(recorded)
+        Ok(acknowledge(pending))
     }
 
     pub(super) fn resolve_waits(
@@ -123,11 +119,7 @@ impl WorkspaceStore {
             .map(|(id, event)| resolve_in_transaction(&tx, &id, event))
             .collect::<Result<Vec<_>, _>>()?;
         tx.commit()?;
-        let recorded: Vec<_> = pending.into_iter().map(acknowledge).collect();
-        if recorded.contains(&true) {
-            self.scheduler_wake.notify_waiters();
-        }
-        Ok(recorded)
+        Ok(pending.into_iter().map(acknowledge).collect())
     }
 
     /// Find recorded tool approval requests, including requests saved before a restart.

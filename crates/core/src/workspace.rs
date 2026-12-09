@@ -1,14 +1,12 @@
 //! Persistent chat workspaces and their run metadata.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, TransactionBehavior, params};
 use thiserror::Error;
-use tokio::sync::Notify;
 
 use crate::{AgentId, ChatId, RunId};
 
@@ -79,22 +77,8 @@ impl RunWorkspace {
 pub struct WorkspaceStore {
     pub(crate) connection: Connection,
     pub(crate) state: PathBuf,
-    pub(crate) scheduler_wake: Arc<Notify>,
     // Drop the writer before the last worker closes its maintenance connection.
     _checkpointer: Option<Arc<checkpoint::Worker>>,
-}
-
-// Stores opened separately by the scheduler and result writers share a wakeup.
-fn scheduler_wake(state: &Path) -> Arc<Notify> {
-    static SIGNALS: Mutex<BTreeMap<PathBuf, Weak<Notify>>> = Mutex::new(BTreeMap::new());
-    let mut signals = SIGNALS.lock().expect("scheduler wakeup registry poisoned");
-    if let Some(signal) = signals.get(state).and_then(Weak::upgrade) {
-        return signal;
-    }
-    signals.retain(|_, weak| weak.strong_count() > 0);
-    let signal = Arc::new(Notify::new());
-    signals.insert(state.to_owned(), Arc::downgrade(&signal));
-    signal
 }
 
 /// A root session as it appears in the saved chat list.
@@ -245,7 +229,6 @@ impl WorkspaceStore {
         }
         Ok(Self {
             connection,
-            scheduler_wake: scheduler_wake(&state),
             state,
             _checkpointer: checkpointer,
         })

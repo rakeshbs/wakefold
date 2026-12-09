@@ -114,7 +114,6 @@ fn commit_deliveries(store: &mut WorkspaceStore, queued: impl Iterator<Item = De
 mod tests {
     use super::*;
     use crate::{ChatId, PendingWait, RunEvent, WaitOn};
-    use futures_util::FutureExt;
     use serde_json::json;
 
     #[test]
@@ -168,21 +167,15 @@ mod tests {
              BEGIN SELECT RAISE(ABORT, 'injected wake failure'); END;",
             )
             .unwrap();
-        let rollback = store.scheduler_wake.notified();
         assert!(batch().all(|receipt| matches!(receipt, Err(WaitDeliveryError::Journal(_)))));
-        assert!(rollback.now_or_never().is_none());
         store
             .connection
             .execute_batch("DROP TRIGGER fail_second")
             .unwrap();
-        let committed = store.scheduler_wake.notified();
         assert_eq!(
             batch().collect::<Result<Vec<_>, _>>().unwrap(),
             [true, false, false, true]
         );
-        assert!(committed.now_or_never().is_some());
-        let duplicates = store.scheduler_wake.notified();
         assert!(batch().all(|receipt| !receipt.unwrap()));
-        assert!(duplicates.now_or_never().is_none());
     }
 }

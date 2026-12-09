@@ -20,7 +20,7 @@ use crate::{
     RunOptions, RunOutcome, Skill, WorkspaceError, WorkspaceStore,
 };
 
-// Polling also discovers writes from other processes and changes to the wall clock.
+// Independent store handles and wall-clock adjustments can change the next wake time.
 const MAX_IDLE_DELAY: Duration = Duration::from_millis(250);
 const MIN_IDLE_DELAY: Duration = Duration::from_millis(1);
 
@@ -137,9 +137,8 @@ impl WorkspaceStore {
     ///
     /// At most `max_concurrent` runs are active at once. Cancelling the scheduler
     /// drops its active drivers, which can be recovered from the journal. A
-    /// suspended run holds no driver and uses no slot. A wait delivery committed
-    /// in this process wakes the scheduler. While idle it also polls for work
-    /// at least every 250 ms, including writes from other processes.
+    /// suspended run holds no driver and uses no slot. The scheduler checks
+    /// independent database writers at least every 250 ms while idle.
     ///
     /// # Errors
     ///
@@ -204,7 +203,6 @@ impl WorkspaceStore {
         mut on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
     ) -> Result<(), SchedulerError> {
         let state = self.state.clone();
-        let scheduler_wake = self.scheduler_wake.clone();
         let mut store = self;
         let (requests, commands) =
             mpsc::channel::<oneshot::Sender<Result<Schedule, JournalError>>>();
@@ -221,9 +219,6 @@ impl WorkspaceStore {
         let mut active = HashSet::new();
         let mut delay = MIN_IDLE_DELAY;
         while !cancellation.is_cancelled() {
-            // notify_waiters reaches this future from construction. A commit racing
-            // the schedule read is either visible to the query or triggers a rescan.
-            let notified = scheduler_wake.notified();
             if active.len() < max_concurrent.get() {
                 let (reply, response) = oneshot::channel();
                 requests
@@ -250,17 +245,15 @@ impl WorkspaceStore {
             }
             let next = async {
                 if active.len() == max_concurrent.get() {
-                    return running.next().await;
-                }
-                let notified = pin!(notified);
-                let rescan = select(notified, Delay::new(delay));
-                if running.is_empty() {
-                    rescan.await;
-                    return None;
-                }
-                match select(running.next(), rescan).await {
-                    Either::Left((result, _)) => result,
-                    Either::Right(_) => None,
+                    running.next().await
+                } else if running.is_empty() {
+                    Delay::new(delay).await;
+                    None
+                } else {
+                    match select(running.next(), Delay::new(delay)).await {
+                        Either::Left((result, _)) => result,
+                        Either::Right(_) => None,
+                    }
                 }
             };
             let Either::Left((completed, _)) =
@@ -385,64 +378,4 @@ async fn resume(
     }
     .await;
     (run, result)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{PendingWait, RunEvent, WaitOn, WakeEvent};
-    use futures_util::FutureExt;
-    use serde_json::json;
-
-    #[test]
-    fn committed_result_wakes_sleepers_and_survives_the_read_to_sleep_race() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut scheduler = WorkspaceStore::open(dir.path()).unwrap();
-        let mut writer = WorkspaceStore::open(dir.path().join(".")).unwrap();
-        let other = WorkspaceStore::open(dir.path().join("other")).unwrap();
-        let mut journal = writer.open_journal(ChatId::from_u128(1), "run").unwrap();
-        journal
-            .append(
-                0,
-                &[
-                    RunEvent::RunStarted("wait".into()),
-                    RunEvent::WaitStarted(PendingWait {
-                        id: "result".into(),
-                        on: WaitOn::Webhook,
-                    }),
-                ],
-            )
-            .unwrap();
-
-        let signal = scheduler.scheduler_wake.clone();
-        let mut sleeping = pin!(signal.notified());
-        assert!(sleeping.as_mut().now_or_never().is_none());
-        let between_read_and_sleep = signal.notified();
-        let unrelated = other.scheduler_wake.notified();
-        assert!(
-            scheduler
-                .read_schedule(NonZeroUsize::MIN, false)
-                .unwrap()
-                .ready
-                .is_empty()
-        );
-
-        let event = WakeEvent::Webhook(json!(42));
-        assert!(writer.resolve_wait("result", event.clone()).unwrap());
-        assert!(sleeping.now_or_never().is_some());
-        assert!(between_read_and_sleep.now_or_never().is_some());
-        assert!(unrelated.now_or_never().is_none());
-        assert_eq!(
-            scheduler
-                .read_schedule(NonZeroUsize::MIN, false)
-                .unwrap()
-                .ready
-                .len(),
-            1
-        );
-
-        let duplicate = signal.notified();
-        assert!(!writer.resolve_wait("result", event).unwrap());
-        assert!(duplicate.now_or_never().is_none());
-    }
 }
