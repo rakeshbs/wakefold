@@ -109,13 +109,6 @@ each run to compare peak storage as well as resume latency.
 The daemon enables this same worker when its JSON configuration contains
 the top-level setting `"background_checkpoints": true` at startup.
 
-For Wakefold result-writer comparisons, set `BENCH_DELIVERY=sequential` to
-await each durable receipt before submitting the next result. Set
-`BENCH_DELIVERY=burst16` for up to 16 outstanding receipts. These modes use a
-sender independent of the scheduler and also report submission-to-receipt
-latency (`ack`). Keep `BENCH_WAVE=16` for both modes. Leaving `BENCH_DELIVERY`
-unset uses the original synchronous fixture for comparisons with Infinity.
-
 ## Profiling Wakefold resume
 
 Set `BENCH_PROFILE=1` during Wakefold's resume phase to collect timing events

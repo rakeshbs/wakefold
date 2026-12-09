@@ -6,7 +6,6 @@ mod fixture;
 mod resume_profile;
 
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -16,12 +15,12 @@ use tokio::sync::mpsc;
 use wakefold::{
     AgentSettings, CancellationToken, ChatId, JsonValue, Message, ModelRequest, ModelResponse,
     Provider, ProviderError, RunOptions, RunOutcome, ScheduledRunConfig, Skill, Tool, ToolCall,
-    ToolContext, ToolError, ToolOutput, ToolSpec, WaitOn, WaitResolver, WakeEvent, WorkspaceStore,
+    ToolContext, ToolError, ToolOutput, ToolSpec, WaitOn, WakeEvent, WorkspaceStore,
 };
 
 struct Script<'a> {
     replies: &'a Replies,
-    latency: &'a Arc<Latencies>,
+    latency: &'a Latencies,
 }
 
 fn check_history(tag: &str, messages: &[Message]) {
@@ -107,78 +106,18 @@ enum Outcome {
     Finished,
 }
 
-// Keep the external sender independent of the single-threaded agent scheduler.
-struct ResultWriter {
-    resolver: WaitResolver,
-    width: usize,
-    receipts: Arc<Latencies>,
-}
-
-impl ResultWriter {
-    fn from_env(settings: &Settings) -> Option<Self> {
-        let width = match std::env::var("BENCH_DELIVERY").as_deref() {
-            Err(std::env::VarError::NotPresent) => return None,
-            Ok("sequential") => 1,
-            Ok("burst16") => 16,
-            _ => panic!("BENCH_DELIVERY must be sequential or burst16"),
-        };
-        println!("result_writer max_in_flight={width}");
-        Some(Self {
-            resolver: WaitResolver::new(WorkspaceStore::open(&settings.state).unwrap()).unwrap(),
-            width,
-            receipts: Arc::default(),
-        })
-    }
-
-    async fn submit(&self, pending: &[PendingResult], script: &Script<'_>) {
-        let items: Vec<_> = pending
-            .iter()
-            .map(|item| {
-                (
-                    item.tag.clone(),
-                    item.address.clone(),
-                    WakeEvent::Webhook(json!(script.replies.tool_result(&item.tag))),
-                )
-            })
-            .collect();
-        let resolver = self.resolver.clone();
-        let latency = Arc::clone(script.latency);
-        let receipts = self.receipts.clone();
-        let width = self.width;
-        tokio::task::spawn_blocking(move || {
-            for chunk in items.chunks(width) {
-                let deliveries = chunk.iter().map(|(tag, id, event)| async {
-                    tracing::trace!(target: "wakefold::resume_profile", stage = "delivery_started", tag = tag.as_str());
-                    latency.deliver(tag.clone());
-                    receipts.deliver(tag.clone());
-                    assert!(resolver.resolve(id.clone(), event.clone()).await.unwrap());
-                    receipts.resume(tag);
-                });
-                futures_executor::block_on(futures_util::future::join_all(deliveries));
-            }
-        })
-        .await
-        .unwrap();
-    }
-}
-
 async fn deliver(
     pending: &[PendingResult],
     script: &Script<'_>,
     ingress: &mut WorkspaceStore,
-    writer: Option<&ResultWriter>,
     outcomes: &mut mpsc::UnboundedReceiver<Outcome>,
 ) {
     tokio::time::sleep(fixture::HOLD).await;
-    if let Some(writer) = writer {
-        writer.submit(pending, script).await;
-    } else {
-        for item in pending {
-            let event = WakeEvent::Webhook(json!(script.replies.tool_result(&item.tag)));
-            script.latency.deliver(item.tag.clone());
-            tracing::trace!(target: "wakefold::resume_profile", stage = "delivery_started", tag = item.tag.as_str());
-            assert!(ingress.resolve_wait(&item.address, event).unwrap());
-        }
+    for item in pending {
+        let event = WakeEvent::Webhook(json!(script.replies.tool_result(&item.tag)));
+        script.latency.deliver(item.tag.clone());
+        tracing::trace!(target: "wakefold::resume_profile", stage = "delivery_started", tag = item.tag.as_str());
+        assert!(ingress.resolve_wait(&item.address, event).unwrap());
     }
     tracing::trace!(target: "wakefold::resume_profile", stage = "wave_submitted");
     for _ in pending {
@@ -193,24 +132,13 @@ async fn workload(
     cancellation: &CancellationToken,
     start: Instant,
 ) {
-    let writer = ResultWriter::from_env(settings);
     let mut ingress = WorkspaceStore::open(&settings.state).unwrap();
     if settings.phase == Phase::Resume {
         for pending in settings.read_pending().chunks(settings.wave) {
-            deliver(
-                pending,
-                script,
-                &mut ingress,
-                writer.as_ref(),
-                &mut outcomes,
-            )
-            .await;
+            deliver(pending, script, &mut ingress, &mut outcomes).await;
         }
         tokio::time::sleep(fixture::SETTLE).await;
         settings.sample(settings.agents);
-        if let Some(writer) = writer {
-            writer.receipts.report_as("ack", settings.expected());
-        }
         cancellation.cancel();
         return;
     }
@@ -250,21 +178,11 @@ async fn workload(
             if settings.park(turn) {
                 parked.extend(pending);
             } else {
-                deliver(
-                    &pending,
-                    script,
-                    &mut ingress,
-                    writer.as_ref(),
-                    &mut outcomes,
-                )
-                .await;
+                deliver(&pending, script, &mut ingress, &mut outcomes).await;
             }
         }
         tokio::time::sleep(fixture::SETTLE).await;
         settings.sample(batch.end);
-    }
-    if let Some(writer) = writer {
-        writer.receipts.report_as("ack", settings.expected());
     }
     if settings.phase == Phase::Prepare {
         settings.exit_with_pending(&parked, script.latency, start);
@@ -287,7 +205,7 @@ async fn main() {
         && std::env::var("BENCH_PROFILE").as_deref() == Ok("1"))
     .then(|| resume_profile::ResumeProfile::install(settings.agents));
     let replies = Replies::new();
-    let latency = Arc::new(Latencies::default());
+    let latency = Latencies::default();
     settings.describe("wakefold", &replies);
     settings.check_space();
     let script = Script {

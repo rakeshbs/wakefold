@@ -305,15 +305,11 @@ impl Latencies {
     }
 
     pub fn report(&self, expected: usize) {
-        self.report_as("resume", expected);
-    }
-
-    pub fn report_as(&self, metric: &str, expected: usize) {
         let mut times = self.0.lock().expect("delivery timing mutex");
         assert!(times.pending.is_empty());
         assert_eq!(times.elapsed.len(), expected);
         if expected == 0 {
-            println!("{metric} samples=0");
+            println!("resume samples=0");
             return;
         }
         times.elapsed.sort_unstable();
@@ -321,7 +317,7 @@ impl Latencies {
             times.elapsed[(expected * percent).div_ceil(100) - 1].as_secs_f64() * 1_000.0
         };
         println!(
-            "{metric} samples={expected} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3}",
+            "resume samples={expected} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3}",
             percentile(50),
             percentile(95),
             percentile(99),

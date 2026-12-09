@@ -46,7 +46,7 @@ async fn serve_runtime(
         stop.clone(),
         remote.as_ref().map(|r| r.bearer.clone()),
         replies.clone(),
-    )?;
+    );
     let http = async {
         let result = match remote {
             Some(remote) => remote.serve(listener, app, stop.clone()).await,

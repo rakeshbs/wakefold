@@ -1,12 +1,11 @@
 use std::process::Command;
 
-use futures_util::future::join_all;
-use wakefold::{ChatId, WaitResolver};
+use wakefold::ChatId;
 
 use super::*;
 
 const COUNT: u128 = 16;
-const CHILD_STATE: &str = "WAKEFOLD_GROUP_COMMIT_TEST_STATE";
+const CHILD_STATE: &str = "WAKEFOLD_DELIVERY_TEST_STATE";
 
 fn drive(store: &mut WorkspaceStore, chat: u128, provider: &dyn Provider) -> RunOutcome {
     let tool = ExternalWait(WaitOn::Webhook);
@@ -26,14 +25,15 @@ fn drive(store: &mut WorkspaceStore, chat: u128, provider: &dyn Provider) -> Run
 fn acknowledged_results_survive_process_exit_and_redelivery() {
     if let Some(path) = std::env::var_os(CHILD_STATE) {
         let mut store = WorkspaceStore::open(&path).unwrap();
-        let writer = WaitResolver::new(WorkspaceStore::open(&path).unwrap()).unwrap();
-        let deliveries = (1..=COUNT).map(|chat| {
+        for chat in 1..=COUNT {
             let wait = suspended(drive(&mut store, chat, &NoModel));
-            writer.resolve(wait.id, WakeEvent::Webhook(json!(chat as u64)))
-        });
-        let receipts = block_on(join_all(deliveries));
-        assert!(receipts.into_iter().all(|receipt| receipt.unwrap()));
-        // Skip Rust destructors, including the writer join and SQLite's last close.
+            assert!(
+                store
+                    .resolve_wait(&wait.id, WakeEvent::Webhook(json!(chat as u64)))
+                    .unwrap()
+            );
+        }
+        // Exit before SQLite's final close.
         std::process::exit(73);
     }
 
@@ -51,22 +51,24 @@ fn acknowledged_results_survive_process_exit_and_redelivery() {
     let status = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "group_commit::acknowledged_results_survive_process_exit_and_redelivery",
+            "delivery::acknowledged_results_survive_process_exit_and_redelivery",
         ])
         .env(CHILD_STATE, dir.path())
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(73));
 
-    let writer = WaitResolver::new(WorkspaceStore::open(dir.path()).unwrap()).unwrap();
+    let mut writer = WorkspaceStore::open(dir.path()).unwrap();
     for wait in waits {
         assert!(
-            !block_on(writer.resolve(wait.id, WakeEvent::Webhook(json!("late retry")))).unwrap()
+            !writer
+                .resolve_wait(&wait.id, WakeEvent::Webhook(json!("late retry")))
+                .unwrap()
         );
     }
+    drop(writer);
 
-    // The writer process and all its in-memory notifications are gone.
-    // A fresh scheduler must discover every committed wake on its startup scan.
+    // A fresh scheduler must discover every committed result on its startup scan.
     let providers: Vec<_> = (1..=COUNT)
         .map(|chat| Workflow {
             tool: "test.wait",
@@ -186,7 +188,7 @@ async fn scheduler_polls_for_results_committed_in_another_process() {
                 let status = Command::new(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
-                        "group_commit::scheduler_polls_for_results_committed_in_another_process",
+                        "delivery::scheduler_polls_for_results_committed_in_another_process",
                     ])
                     .env(EXTERNAL_STATE, dir.path())
                     .status()

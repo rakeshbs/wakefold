@@ -213,15 +213,8 @@ fn external_events_only_resolve_matching_waits_once() {
         };
         assert!(!store.resolve_wait(&wait.id, wrong).unwrap());
         assert!(!store.resolve_wait("other-wait", event.clone()).unwrap());
-        let writer =
-            wakefold::WaitResolver::new(WorkspaceStore::open(root.path()).unwrap()).unwrap();
-        let (first, duplicate) = block_on(async {
-            tokio::join!(
-                writer.resolve(wait.id.clone(), event.clone()),
-                writer.resolve(wait.id.clone(), event)
-            )
-        });
-        assert_ne!(first.unwrap(), duplicate.unwrap());
+        assert!(store.resolve_wait(&wait.id, event.clone()).unwrap());
+        assert!(!store.resolve_wait(&wait.id, event).unwrap());
         let outcome = run(
             &mut store,
             &Workflow {
@@ -400,5 +393,5 @@ fn scheduler_retries_a_resolved_wait_after_a_driver_error() {
 #[path = "suspend/capacity.rs"]
 mod capacity;
 
-#[path = "suspend/group_commit.rs"]
-mod group_commit;
+#[path = "suspend/delivery.rs"]
+mod delivery;

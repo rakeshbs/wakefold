@@ -159,6 +159,9 @@ the native Infinity preparation.
 
 ## Reproducing the comparison
 
+Use the Wakefold commits identified in each experiment to reproduce its measurements.
+The result-writer experiments use the delivery modes present in those revisions.
+
 Build the [matched benchmark adapters](README.md) and the file-sync variant using the
 instructions in that guide. Prepare each native engine with `BENCH_AGENTS=128`,
 `BENCH_TURNS=20`, `BENCH_WAVE=16`, and `BENCH_PHASE=prepare`. Use

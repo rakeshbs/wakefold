@@ -104,22 +104,34 @@ impl WorkspaceStore {
     ///
     /// Returns a journal error if the transaction cannot be committed.
     pub fn resolve_wait(&mut self, wait_id: &str, event: WakeEvent) -> Result<bool, JournalError> {
+        let approval = match &event {
+            WakeEvent::Approval { approved } => Some(*approved),
+            _ => None,
+        };
+        let (source, payload) = event.into_result();
         let tx = JournalTransaction::begin(&mut self.connection)?;
-        let pending = resolve_in_transaction(&tx, wait_id, event)?;
+        let pending: Option<(RunId, AgentId, u64)> = tx
+            .sql()
+            .query_row(
+                "SELECT run_id, agent_id, wait_event_sequence FROM agent_runs
+                 WHERE wait_id = ?1
+                   AND (wait_kind = ?2 OR (?2 = 'approval' AND wait_kind = 'tool_approval'))",
+                params![wait_id, source],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        if let Some((run_id, _, sequence)) = pending {
+            record_wake(&tx, run_id, sequence, wait_id.into(), payload)?;
+            crate::trace_resume(run_id, "wake_commit_begin");
+        }
         tx.commit()?;
-        Ok(acknowledge(pending))
-    }
-
-    pub(super) fn resolve_waits(
-        &mut self,
-        events: impl Iterator<Item = (String, WakeEvent)>,
-    ) -> Result<Vec<bool>, JournalError> {
-        let tx = JournalTransaction::begin(&mut self.connection)?;
-        let pending = events
-            .map(|(id, event)| resolve_in_transaction(&tx, &id, event))
-            .collect::<Result<Vec<_>, _>>()?;
-        tx.commit()?;
-        Ok(pending.into_iter().map(acknowledge).collect())
+        if let Some((run_id, _, _)) = pending {
+            crate::trace_resume(run_id, "wake_commit_end");
+        }
+        if let (Some((_, agent_id, _)), Some(approved)) = (pending, approval) {
+            tracing::info!(target: "wakefold::journal", %agent_id, wait_id, approved, "approval decision committed");
+        }
+        Ok(pending.is_some())
     }
 
     /// Find recorded tool approval requests, including requests saved before a restart.
@@ -191,53 +203,6 @@ impl WorkspaceStore {
         tx.commit()?;
         Ok(count)
     }
-}
-
-struct ResolvedWait {
-    run_id: RunId,
-    approval: Option<(AgentId, String, bool)>,
-}
-
-fn resolve_in_transaction(
-    tx: &JournalTransaction<'_>,
-    wait_id: &str,
-    event: WakeEvent,
-) -> Result<Option<ResolvedWait>, JournalError> {
-    let approval = match &event {
-        WakeEvent::Approval { approved } => Some(*approved),
-        _ => None,
-    };
-    let (source, payload) = event.into_result();
-    let pending: Option<(RunId, AgentId, u64)> = tx
-        .sql()
-        .query_row(
-            "SELECT run_id, agent_id, wait_event_sequence FROM agent_runs
-             WHERE wait_id = ?1
-               AND (wait_kind = ?2 OR (?2 = 'approval' AND wait_kind = 'tool_approval'))",
-            params![wait_id, source],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
-    let Some((run_id, agent_id, sequence)) = pending else {
-        return Ok(None);
-    };
-    record_wake(tx, run_id, sequence, wait_id.into(), payload)?;
-    crate::trace_resume(run_id, "wake_commit_begin");
-    Ok(Some(ResolvedWait {
-        run_id,
-        approval: approval.map(|approved| (agent_id, wait_id.to_owned(), approved)),
-    }))
-}
-
-fn acknowledge(pending: Option<ResolvedWait>) -> bool {
-    let Some(wait) = pending else {
-        return false;
-    };
-    crate::trace_resume(wait.run_id, "wake_commit_end");
-    if let Some((agent_id, wait_id, approved)) = wait.approval {
-        tracing::info!(target: "wakefold::journal", %agent_id, wait_id, approved, "approval decision committed");
-    }
-    true
 }
 
 fn record_wake(

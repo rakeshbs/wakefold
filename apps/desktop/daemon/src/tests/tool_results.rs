@@ -36,7 +36,7 @@ async fn http_result_is_durable_and_specific_to_webhook_waits() -> Result<(), Da
         CancellationToken::new(),
         Some("test-token".into()),
         Default::default(),
-    )?;
+    );
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let addr = listener.local_addr()?;
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
