@@ -44,8 +44,40 @@ to complete the burst workload as the file-sync variant.
 In a separate profiled trial, the result at p95 took 263 ms from submission to model
 entry. The result committed after 17 ms. Another 211 ms elapsed before the driver
 started, followed by 35 ms to reach the model. Across all 128 deliveries, the median
-commit-to-driver interval was 207 ms. Wakefold's idle scheduler polls for writes from
+commit-to-driver interval was 207 ms. In that build the idle scheduler polled for writes from
 other connections with a maximum delay of 250 ms. [Scheduler](../../src/scheduler.rs)
+
+## Waking the scheduler after commit
+
+Wakefold at `a852d1c` signals the scheduler when a writer in the same process commits a
+tool result. The scheduler still reads SQLite on startup and polls for writes from
+other processes. The comparison used the previous polling build as its control. Both
+used group commit, foreground checkpoints and SQLite WAL with `synchronous=FULL`.
+
+Each run restarted from a fresh ext4 SD-card copy of the same 128-agent snapshot.
+The preparer exited with code 73 while the database was open. The figures are medians
+of three trials per build and wave size, with the run order varied between trials.
+Receipt measures submission to acknowledgement by the writer. Resume measures
+submission to the next scripted model call. Wall time covers all 128 completions.
+
+| Results per wave | Scheduler | Receipt p95 | Resume p50 | Resume p95 | Wall time |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Polling | 30.2 ms | 257.8 ms | 269.5 ms | 43.73 s |
+| 1 | Notify after commit | 31.2 ms | 53.1 ms | 70.5 ms | 18.06 s |
+| 16 | Polling | 1,497.5 ms | 819.2 ms | 2,233.9 ms | 13.91 s |
+| 16 | Notify after commit | 1,170.2 ms | 724.2 ms | 2,082.4 ms | 12.72 s |
+
+Single-result p95 ranged from 265–271 ms with polling and 67–79 ms with notification.
+For bursts the corresponding ranges were 2.19–2.28 s and 2.06–2.26 s. A separate process
+reopened each timed database and verified all 2,560 tool results and 2,560 final replies.
+
+In separate single-result traces, the median time from the writer's commit marker to
+driver start fell from 207.5 ms to 2.3 ms. This interval was measurable for 127 of
+128 results in each build. For the other result the scheduler had already seen the
+committed row and started the driver before the writer logged its marker.
+The result at total p95 in the notification trace took 78.3 ms. It spent 35.6 ms
+from submission to the commit marker, 2.1 ms getting the driver started and 40.6 ms
+opening the journal, restoring the run and entering the model.
 
 ## Saving semantics
 
