@@ -31,12 +31,8 @@ async fn serve_runtime(
     if runtime.remote.is_none() && !listener.local_addr()?.ip().is_loopback() {
         return Err("daemon listener must be loopback".into());
     }
-    let store = if runtime.background_checkpoints {
-        WorkspaceStore::open_with_background_checkpoints(&runtime.state_directory)?
-    } else {
-        WorkspaceStore::open(&runtime.state_directory)?
-    };
-    tracing::info!(address = %listener.local_addr()?, background_checkpoints = runtime.background_checkpoints, "daemon started");
+    let store = WorkspaceStore::open(&runtime.state_directory)?;
+    tracing::info!(address = %listener.local_addr()?, "daemon started");
     let remote = runtime.remote.take();
     let replies = ReplyStreams::default();
     let app = api::router(

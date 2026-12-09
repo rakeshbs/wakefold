@@ -100,15 +100,6 @@ runtime's own files. The handoff file models a separate tool sender that
 survives the process restart, and the test stops each process after its
 pending tool calls have been recorded.
 
-For a matched comparison of Wakefold's SQLite checkpoint modes, use the same
-binary and a fresh copy of the prepared database and WAL for each resume.
-Set `BENCH_CHECKPOINTS=foreground` (the default) or
-`BENCH_CHECKPOINTS=background`. Both modes use fully synchronous commits.
-Alternate their order on the same storage device and sample the WAL during
-each run to compare peak storage as well as resume latency.
-The daemon enables this same worker when its JSON configuration contains
-the top-level setting `"background_checkpoints": true` at startup.
-
 ## Profiling Wakefold resume
 
 Set `BENCH_PROFILE=1` during Wakefold's resume phase to collect timing events
