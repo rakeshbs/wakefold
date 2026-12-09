@@ -399,3 +399,6 @@ fn scheduler_retries_a_resolved_wait_after_a_driver_error() {
 
 #[path = "suspend/capacity.rs"]
 mod capacity;
+
+#[path = "suspend/group_commit.rs"]
+mod group_commit;
