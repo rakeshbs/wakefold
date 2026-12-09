@@ -23,7 +23,7 @@ def read_cases(lines):
             if traces:
                 yield label, traces
             labels = fields(line)
-            label = labels.get("label", labels.get("engine", "resume"))
+            label = labels.get("label") or labels.get("engine") or labels.get("build", "resume")
             traces = []
         elif line.startswith("trace "):
             traces.append(fields(line))
@@ -53,6 +53,12 @@ def measurements(events):
             wave = []
     assert not wave and sum(len(group) for _, group in waves) == len(tags)
 
+    # A poll can see a committed result while the writer is still returning.
+    # Split a wave into serial phases only when every wave followed that order.
+    overlapping = any(
+        runs[tags[tag]["run"]]["driver_started"] < submitted
+        for submitted, group in waves for tag in group
+    )
     rows = []
     for submitted, group in waves:
         ordered = sorted(group, key=lambda tag: runs[tags[tag]["run"]]["driver_started"])
@@ -65,16 +71,21 @@ def measurements(events):
             start, model = run["driver_started"], timestamp["model_entered"]
             if previous_end > start:
                 earlier_finishes = None
-            row = {
-                "result submission": run["wake_commit_end"] - timestamp["delivery_started"],
-                "rest of wave submitted": submitted - run["wake_commit_end"],
-                "scheduler to first driver": first - submitted,
-                "waiting behind wave peers": start - first,
+            if overlapping:
+                row = {"submission to driver start": start - timestamp["delivery_started"]}
+            else:
+                row = {
+                    "result submission": run["wake_commit_end"] - timestamp["delivery_started"],
+                    "rest of wave submitted": submitted - run["wake_commit_end"],
+                    "scheduler to first driver": first - submitted,
+                    "waiting behind wave peers": start - first,
+                }
+            row.update({
                 "workspace and journal open": run["journal_read_begin"] - start,
                 "journal read and decode": run["journal_read_end"] - run["journal_read_begin"],
                 "apply journal and restore": run["replay_finished"] - run["journal_read_end"],
                 "record request and enter model": model - run["replay_finished"],
-            }
+            })
             total = model - timestamp["delivery_started"]
             assert sum(row.values()) == total and all(value >= 0 for value in row.values())
             rows.append({
@@ -82,6 +93,7 @@ def measurements(events):
                 "position": position,
                 "total": total,
                 "phases": row,
+                "dispatch after commit": start - run["wake_commit_end"],
                 "wake commit": run["wake_commit_end"] - run["wake_commit_begin"],
                 "model request write": run["model_request_end"] - run["model_request_begin"],
                 "own finish": run["driver_finished"] - model,
@@ -105,6 +117,12 @@ def print_summary(label, rows):
     print(f"{'Total submission to model':31} {percentile(totals, 50) / 1e6:10.2f} "
           f"{tail['total'] / 1e6:10.2f} {tail['total'] / 1e6:18.2f}")
     print(f"Total p95 sample {tail['tag']}, starts #{tail['position']} in its wave.")
+    gaps = [row["dispatch after commit"] for row in rows if row["dispatch after commit"] >= 0]
+    if gaps:
+        print(f"Writer commit marker to driver start: median {median(gaps) / 1e6:.2f} ms"
+              f" for {len(gaps)} of {len(rows)} resumes.")
+    if len(gaps) < len(rows):
+        print(f"Resumes with driver start before the writer's commit marker: {len(rows) - len(gaps)}.")
     for key in ("wake commit", "model request write", "own finish"):
         values = [row[key] for row in rows]
         print(f"{key}: median {median(values) / 1e6:.2f} ms, p95 {percentile(values, 95) / 1e6:.2f} ms")
