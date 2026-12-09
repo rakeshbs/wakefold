@@ -6,6 +6,7 @@ mod dynamic;
 mod openui;
 mod pdf;
 mod reply_stream;
+mod tool_results;
 mod web_app;
 
 use std::collections::BTreeMap;

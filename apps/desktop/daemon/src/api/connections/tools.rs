@@ -822,7 +822,8 @@ mod tests {
             CancellationToken::new(),
             None,
             Default::default(),
-        );
+        )
+        .unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let url = format!(
             "http://{}/connections/accounts/account/google-docs/doc-1",

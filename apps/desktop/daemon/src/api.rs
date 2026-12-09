@@ -20,7 +20,8 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 use wakefold::{
     AgentId, ArtifactRevision, CancellationToken, ChatId, ClientMessageError, DeleteChatError,
-    PendingWait, QueueRunError, RunEvent, RunEventPage, RunId, WakeEvent, WorkspaceStore,
+    PendingWait, QueueRunError, RunEvent, RunEventPage, RunId, WaitResolver, WakeEvent,
+    WorkspaceStore,
 };
 
 const PAGE_SIZE: NonZeroUsize = NonZeroUsize::new(128).expect("page size is nonzero");
@@ -30,6 +31,7 @@ const DRAFT_INTERVAL: Duration = Duration::from_millis(40);
 #[derive(Clone)]
 struct AppState {
     store: Arc<Mutex<WorkspaceStore>>,
+    wait_resolver: WaitResolver,
     workspace_root: std::path::PathBuf,
     defaults: Arc<wakefold::AgentSettings>,
     chat_models: Arc<Vec<&'static str>>,
@@ -81,8 +83,9 @@ pub(crate) fn router(
     stop: CancellationToken,
     bearer: Option<Arc<str>>,
     replies: crate::reply_stream::ReplyStreams,
-) -> Router {
-    Router::new()
+) -> Result<Router, crate::DaemonError> {
+    let wait_resolver = WaitResolver::new(WorkspaceStore::open(&runtime.state_directory)?)?;
+    Ok(Router::new()
         .merge(connections::routes())
         .route(
             "/models",
@@ -118,6 +121,7 @@ pub(crate) fn router(
             "/chats/{chat_id}/dashboards/{agent_id}/{dashboard_id}/bundle/{revision}",
             get(app_draft),
         )
+        .route("/waits/{wait_id}/result", post(deliver_tool_result))
         .route("/approvals", get(pending_approvals))
         .route("/approvals/{wait_id}", post(resolve_approval))
         .route(
@@ -136,6 +140,7 @@ pub(crate) fn router(
         .layer(middleware::from_fn_with_state(bearer, authorize))
         .with_state(AppState {
             store: Arc::new(Mutex::new(store)),
+            wait_resolver,
             workspace_root,
             defaults: Arc::new(runtime.defaults.clone()),
             chat_models: Arc::new(
@@ -150,7 +155,7 @@ pub(crate) fn router(
             management: runtime.management.clone(),
             connections: runtime.connections.clone(),
             stop,
-        })
+        }))
 }
 
 async fn dashboard_drafts(
@@ -764,6 +769,21 @@ async fn pending_approvals(State(state): State<AppState>) -> Result<Json<Vec<App
         .await
 }
 
+/// The request body is the tool's JSON result. A retried or unmatched wait
+/// receives the same disposition as the core wait resolver.
+async fn deliver_tool_result(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let recorded = state
+        .wait_resolver
+        .resolve(id, WakeEvent::Webhook(payload))
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(json!({ "recorded": recorded })))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApprovalDecision {
@@ -775,26 +795,24 @@ async fn resolve_approval(
     State(state): State<AppState>,
     Json(decision): Json<ApprovalDecision>,
 ) -> Result<StatusCode, ApiError> {
-    state
-        .database(move |store| {
-            if store
-                .resolve_wait(
-                    &id,
-                    WakeEvent::Approval {
-                        approved: decision.approved,
-                    },
-                )
-                .map_err(ApiError::internal)?
-            {
-                Ok(StatusCode::NO_CONTENT)
-            } else {
-                Err(ApiError(
-                    StatusCode::NOT_FOUND,
-                    "approval is no longer pending",
-                ))
-            }
-        })
+    let recorded = state
+        .wait_resolver
+        .resolve(
+            id,
+            WakeEvent::Approval {
+                approved: decision.approved,
+            },
+        )
         .await
+        .map_err(ApiError::internal)?;
+    if recorded {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "approval is no longer pending",
+        ))
+    }
 }
 
 #[derive(Deserialize)]
