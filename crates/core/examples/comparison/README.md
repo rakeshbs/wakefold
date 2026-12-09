@@ -71,6 +71,8 @@ directory on a different filesystem to measure its impact on latency.
 
 ## Process restart
 
+[Pi 3 results for Wakefold, native Infinity, and file-synced Infinity](pi3-durable-restart.md)
+
 Set `BENCH_HANDOFF` to a new file in a directory outside `BENCH_STATE`.
 The harness uses that file to hold the external tool deliveries. Each
 adapter uses its own handoff file and state directory.
