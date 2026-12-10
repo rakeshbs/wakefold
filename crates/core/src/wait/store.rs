@@ -127,6 +127,7 @@ impl WorkspaceStore {
         tx.commit()?;
         if let Some((run_id, _, _)) = pending {
             crate::trace_resume(run_id, "wake_commit_end");
+            self.scheduler_wake.notify_waiters();
         }
         if let (Some((_, agent_id, _)), Some(approved)) = (pending, approval) {
             tracing::info!(target: "wakefold::journal", %agent_id, wait_id, approved, "approval decision committed");

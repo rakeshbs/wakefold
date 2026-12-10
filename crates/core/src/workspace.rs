@@ -1,11 +1,14 @@
 //! Persistent chat workspaces and their run metadata.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, TransactionBehavior, params};
 use thiserror::Error;
+use tokio::sync::Notify;
 
 use crate::{AgentId, ChatId, RunId};
 
@@ -72,6 +75,20 @@ impl RunWorkspace {
 pub struct WorkspaceStore {
     pub(crate) connection: Connection,
     pub(crate) state: PathBuf,
+    pub(crate) scheduler_wake: Arc<Notify>,
+}
+
+// Independently opened handles for the same workspace share a wake-up signal.
+fn scheduler_wake(state: &Path) -> Arc<Notify> {
+    static SIGNALS: Mutex<BTreeMap<PathBuf, Weak<Notify>>> = Mutex::new(BTreeMap::new());
+    let mut signals = SIGNALS.lock().expect("scheduler wake-up registry poisoned");
+    if let Some(signal) = signals.get(state).and_then(Weak::upgrade) {
+        return signal;
+    }
+    signals.retain(|_, signal| signal.strong_count() > 0);
+    let signal = Arc::new(Notify::new());
+    signals.insert(state.to_owned(), Arc::downgrade(&signal));
+    signal
 }
 
 /// A root session as it appears in the saved chat list.
@@ -196,7 +213,11 @@ impl WorkspaceStore {
         if schema_version(&connection)? != SCHEMA_VERSION {
             initialize_schema(&mut connection, &state)?;
         }
-        Ok(Self { connection, state })
+        Ok(Self {
+            connection,
+            scheduler_wake: scheduler_wake(&state),
+            state,
+        })
     }
 
     /// Create a chat and return its UUID.
