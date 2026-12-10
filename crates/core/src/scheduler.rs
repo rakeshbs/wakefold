@@ -173,8 +173,15 @@ impl WorkspaceStore {
         configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
         on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
     ) -> Result<(), SchedulerError> {
-        self.drive_scheduler(false, max_concurrent, cancellation, configure, on_outcome)
-            .await
+        self.drive_scheduler(
+            false,
+            max_concurrent,
+            cancellation,
+            configure,
+            on_outcome,
+            Err,
+        )
+        .await
     }
 
     /// Drive admitted agents using their saved settings and the host's provider lookup.
@@ -191,8 +198,41 @@ impl WorkspaceStore {
         configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
         on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
     ) -> Result<(), SchedulerError> {
-        self.drive_scheduler(true, max_concurrent, cancellation, configure, on_outcome)
-            .await
+        self.run_admitted_agents_with_failure_handler(
+            max_concurrent,
+            cancellation,
+            configure,
+            on_outcome,
+            Err,
+        )
+        .await
+    }
+
+    /// Drive admitted agents and let the host handle individual run failures.
+    ///
+    /// `on_failure` receives [`SchedulerError::MissingAgent`] and [`SchedulerError::Resume`].
+    /// A handler that continues should resolve the failed run before returning
+    /// so it is no longer selected by the scheduler.
+    ///
+    /// # Errors
+    /// Returns a scheduler infrastructure error or an error from `on_failure`.
+    pub async fn run_admitted_agents_with_failure_handler<'a>(
+        self,
+        max_concurrent: NonZeroUsize,
+        cancellation: &CancellationToken,
+        configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
+        on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
+        on_failure: impl FnMut(SchedulerError) -> Result<(), SchedulerError>,
+    ) -> Result<(), SchedulerError> {
+        self.drive_scheduler(
+            true,
+            max_concurrent,
+            cancellation,
+            configure,
+            on_outcome,
+            on_failure,
+        )
+        .await
     }
 
     async fn drive_scheduler<'a>(
@@ -202,6 +242,7 @@ impl WorkspaceStore {
         cancellation: &CancellationToken,
         mut configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
         mut on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
+        mut on_failure: impl FnMut(SchedulerError) -> Result<(), SchedulerError>,
     ) -> Result<(), SchedulerError> {
         let state = self.state.clone();
         let scheduler_wake = self.scheduler_wake.clone();
@@ -237,14 +278,18 @@ impl WorkspaceStore {
                 let schedule = response.map_err(|_| SchedulerError::WorkerStopped)??;
                 delay = schedule.delay;
                 for ready in schedule.ready {
-                    if active.insert(ready.run.agent_id) {
-                        let config = configure(&ready.run)
-                            .ok_or_else(|| SchedulerError::MissingAgent(ready.run.clone()))?;
-                        crate::trace_resume(ready.run.run_id, "driver_queued");
-                        running.push(resume(&state, ready, config));
-                        if active.len() == max_concurrent.get() {
-                            break;
-                        }
+                    if active.contains(&ready.run.agent_id) {
+                        continue;
+                    }
+                    let Some(config) = configure(&ready.run) else {
+                        on_failure(SchedulerError::MissingAgent(ready.run))?;
+                        continue;
+                    };
+                    active.insert(ready.run.agent_id);
+                    crate::trace_resume(ready.run.run_id, "driver_queued");
+                    running.push(resume(&state, ready, config));
+                    if active.len() == max_concurrent.get() {
+                        break;
                     }
                 }
             }
@@ -270,8 +315,11 @@ impl WorkspaceStore {
             };
             if let Some((run, result)) = completed {
                 active.remove(&run.agent_id);
-                if let Some(outcome) = result? {
-                    on_outcome(&run, &outcome);
+                match result {
+                    Ok(Some(outcome)) => on_outcome(&run, &outcome),
+                    Ok(None) => {}
+                    Err(error @ SchedulerError::Resume { .. }) => on_failure(error)?,
+                    Err(error) => return Err(error),
                 }
             }
         }

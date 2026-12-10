@@ -5,7 +5,7 @@ use std::path::Path;
 
 use tokio::net::TcpListener;
 use wakefold::{
-    CancellationToken, ScheduledRun, ScheduledRunConfig, SchedulerError, Skill, Tool,
+    CancellationToken, JournalError, RunError, ScheduledRunConfig, SchedulerError, Skill, Tool,
     WorkspaceStore,
 };
 
@@ -141,64 +141,67 @@ async fn drive(
             (settings, (root, child))
         })
         .collect();
-    while !stop.is_cancelled() {
-        let scheduler = WorkspaceStore::open(&runtime.state_directory)?;
-        let result = scheduler
-            .run_admitted_agents(
-                runtime.max_concurrent,
-                stop,
-                |run| {
-                    tracing::info!(agent_id = %run.agent_id, run_id = %run.run_id,
-                        parent_agent_id = run.parent_agent_id.map(tracing::field::display),
-                        chat_id = %run.chat_id, "dispatching ready run");
-                    let settings = run.settings.as_deref()?;
-                    let profile = runtime.profiles.get(settings)?;
-                    let provider = match run.model_override.as_deref() {
-                        Some(model) => runtime.chat_models.get(model)?.as_ref(),
-                        None => profile.provider.as_ref(),
-                    };
-                    let (root, child) = shared_skills.get(settings)?;
-                    Some(
-                        ScheduledRunConfig::new(
-                            provider,
-                            if run.parent_agent_id.is_some() {
-                                child
-                            } else {
-                                root
-                            },
-                            profile.options.clone(),
-                        )
-                        .with_model_updates(replies.publish(run.run_id)),
+    WorkspaceStore::open(&runtime.state_directory)?
+        .run_admitted_agents_with_failure_handler(
+            runtime.max_concurrent,
+            stop,
+            |run| {
+                tracing::info!(agent_id = %run.agent_id, run_id = %run.run_id,
+                    parent_agent_id = run.parent_agent_id.map(tracing::field::display),
+                    chat_id = %run.chat_id, "dispatching ready run");
+                let settings = run.settings.as_deref()?;
+                let profile = runtime.profiles.get(settings)?;
+                let provider = match run.model_override.as_deref() {
+                    Some(model) => runtime.chat_models.get(model)?.as_ref(),
+                    None => profile.provider.as_ref(),
+                };
+                let (root, child) = shared_skills.get(settings)?;
+                Some(
+                    ScheduledRunConfig::new(
+                        provider,
+                        if run.parent_agent_id.is_some() {
+                            child
+                        } else {
+                            root
+                        },
+                        profile.options.clone(),
                     )
-                },
-                |_, _| {},
-            )
-            .await;
-        let (run, error) = match result {
-            Ok(()) => return Ok(()),
-            Err(SchedulerError::Resume { run, source }) => (run, source.to_string()),
-            Err(SchedulerError::MissingAgent(run)) => {
-                let message = format!("no agent configuration for run {}", run.run_key);
-                (run, message)
-            }
-            Err(error) => return Err(error.into()),
-        };
-        tracing::warn!(
-            agent_id = %run.agent_id,
-            run_id = %run.run_id,
-            chat_id = %run.chat_id,
-            run_key = run.run_key.as_str(),
-            "run execution failed"
-        );
-        fail_run(&runtime.state_directory, &run, error)?;
-    }
+                    .with_model_updates(replies.publish(run.run_id)),
+                )
+            },
+            |_, _| {},
+            |error| fail_run(&runtime.state_directory, error),
+        )
+        .await?;
     Ok(())
 }
 
-fn fail_run(state: &Path, run: &ScheduledRun, error: String) -> Result<(), DaemonError> {
+fn fail_run(state: &Path, error: SchedulerError) -> Result<(), SchedulerError> {
+    let (run, message) = match error {
+        SchedulerError::Resume { run, source }
+            if !matches!(
+                source.as_ref(),
+                RunError::Journal(JournalError::Database(_))
+            ) =>
+        {
+            (run, source.to_string())
+        }
+        SchedulerError::MissingAgent(run) => {
+            let message = format!("no agent configuration for run {}", run.run_key);
+            (run, message)
+        }
+        error => return Err(error),
+    };
+    tracing::warn!(
+        agent_id = %run.agent_id,
+        run_id = %run.run_id,
+        chat_id = %run.chat_id,
+        run_key = run.run_key.as_str(),
+        "run execution failed"
+    );
     let mut store = WorkspaceStore::open(state)?;
     store
         .open_journal(run.chat_id, &run.run_key)?
-        .record_failure(error)?;
+        .record_failure(message)?;
     Ok(())
 }

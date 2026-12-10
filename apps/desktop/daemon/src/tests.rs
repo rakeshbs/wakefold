@@ -6,6 +6,7 @@ mod dynamic;
 mod openui;
 mod pdf;
 mod reply_stream;
+mod scheduler;
 mod tool_results;
 mod web_app;
 
