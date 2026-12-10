@@ -10,7 +10,7 @@ use rusqlite::{Connection, ErrorCode, TransactionBehavior, params};
 use thiserror::Error;
 use tokio::sync::Notify;
 
-use crate::{AgentId, ChatId, RunId};
+use crate::{AgentId, ChatId, RunId, ScheduledRun};
 
 const SCHEMA_VERSION: i64 = 7;
 
@@ -302,12 +302,34 @@ impl WorkspaceStore {
         run_key: &str,
     ) -> Result<crate::RunJournal<'_>, WorkspaceError> {
         let (run_id, run) = self.open_workspace(chat_id, run_key)?;
-        let locks = self.state.join("run-locks");
+        Self::journal(&mut self.connection, &self.state, run_id, run)
+    }
+
+    // A scheduled run already has metadata, so opening its journal needs no write transaction.
+    pub(crate) fn open_scheduled_journal<'a>(
+        connection: &'a mut Connection,
+        state: &Path,
+        run: &ScheduledRun,
+    ) -> Result<Option<crate::RunJournal<'a>>, WorkspaceError> {
+        if find_run(connection, run.chat_id, &run.run_key)? != Some((run.run_id, run.agent_id)) {
+            return Ok(None);
+        }
+        let workspace = Self::materialize_workspace(state, run.chat_id, run.agent_id)?;
+        Self::journal(connection, state, run.run_id, workspace).map(Some)
+    }
+
+    fn journal<'a>(
+        connection: &'a mut Connection,
+        state: &Path,
+        run_id: RunId,
+        run: RunWorkspace,
+    ) -> Result<crate::RunJournal<'a>, WorkspaceError> {
+        let locks = state.join("run-locks");
         fs::create_dir_all(&locks)?;
         let lock_path = locks.join(run.agent_id().get().to_string());
-        let artifact_directory = crate::artifact::directory(&self.state);
+        let artifact_directory = crate::artifact::directory(state);
         Ok(crate::RunJournal::new(
-            &mut self.connection,
+            connection,
             run_id,
             run,
             lock_path,
@@ -351,8 +373,17 @@ impl WorkspaceStore {
             (insert_run(&tx, chat_id, agent_id, run_key, None)?, agent_id)
         };
         tx.commit()?;
+        let workspace = Self::materialize_workspace(&self.state, chat_id, agent_id)?;
+        Ok((run_id, workspace))
+    }
+
+    fn materialize_workspace(
+        state: &Path,
+        chat_id: ChatId,
+        agent_id: AgentId,
+    ) -> Result<RunWorkspace, WorkspaceError> {
         let workspace = RunWorkspace {
-            chat_root: self.state.join("workspaces").join(chat_id.to_string()),
+            chat_root: state.join("workspaces").join(chat_id.to_string()),
             agent_id,
         };
         fs::create_dir_all(
@@ -360,7 +391,7 @@ impl WorkspaceStore {
                 .chat_root
                 .join(workspace.agent_relative_directory()),
         )?;
-        Ok((run_id, workspace))
+        Ok(workspace)
     }
 }
 

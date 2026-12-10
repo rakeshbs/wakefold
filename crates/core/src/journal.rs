@@ -18,7 +18,9 @@ use crate::{
     WorkspaceStore,
 };
 
+mod worker;
 mod write;
+pub(crate) use worker::{JournalWriteSession, JournalWriter};
 pub(crate) use write::JournalTransaction;
 
 /// A completed storage boundary in the life of one run.
@@ -157,6 +159,9 @@ pub enum JournalError {
     /// The operating system could not open or lock the run's lock file.
     #[error("run lock: {0}")]
     Lock(#[from] std::io::Error),
+    /// The workspace journal worker stopped before returning a write result.
+    #[error("workspace journal worker stopped")]
+    WriterStopped,
     /// SQLite could not complete the operation.
     #[error("run journal database: {0}")]
     Database(#[from] rusqlite::Error),
@@ -177,6 +182,41 @@ pub struct RunJournal<'a> {
 }
 
 impl<'a> RunJournal<'a> {
+    pub(crate) async fn write<T, E>(
+        &mut self,
+        session: Option<&JournalWriteSession<'_>>,
+        operation: impl FnOnce(&mut RunJournal<'_>) -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<JournalError> + Send + 'static,
+    {
+        let Some(session) = session else {
+            return operation(self);
+        };
+        let run_id = self.run_id;
+        let workspace = self.workspace.clone();
+        let lock_path = self.lock_path.clone();
+        let artifact_directory = self.artifact_directory.clone();
+        let hook = self.commit_hook;
+        let lock = session.lock.clone();
+        session
+            .writer
+            .submit(move |store| {
+                // Keep the driver lock until the operation finishes even if the caller is dropped.
+                let _lock = lock;
+                let mut journal = RunJournal::new(
+                    &mut store.connection,
+                    run_id,
+                    workspace,
+                    lock_path,
+                    artifact_directory,
+                );
+                journal.commit_hook = hook;
+                operation(&mut journal)
+            })
+            .await
+    }
     pub(crate) fn new(
         connection: &'a mut Connection,
         run_id: RunId,

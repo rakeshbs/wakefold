@@ -7,11 +7,13 @@ use recovery::{RunDriver, RunPhase};
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::pin;
+use std::sync::Arc;
 
 use futures_util::future::{Either, select};
 
 use thiserror::Error;
 
+use crate::journal::{JournalWriteSession, JournalWriter};
 use crate::skill::{LOADER, RunSkills, ToolExecution};
 use crate::{
     CancellationToken, Message, ModelRequest, ModelRetryPolicy, ModelUpdate, PendingWait, Provider,
@@ -458,6 +460,7 @@ pub async fn run_streaming_with_options(
             }
         },
         None,
+        None,
     )
     .await?
     .into_report()
@@ -541,6 +544,19 @@ impl RunJournal<'_> {
         options: RunOptions,
         on_update: impl FnMut(u64, ModelUpdate<'_>) + Send,
     ) -> Result<RunOutcome, RunError> {
+        self.run_until_blocked_with_writer(prompt, provider, skills, options, on_update, None)
+            .await
+    }
+
+    pub(crate) async fn run_until_blocked_with_writer(
+        &mut self,
+        prompt: impl Into<String> + Send,
+        provider: &dyn Provider,
+        skills: &[Skill<'_>],
+        options: RunOptions,
+        on_update: impl FnMut(u64, ModelUpdate<'_>) + Send,
+        writer: Option<&JournalWriter>,
+    ) -> Result<RunOutcome, RunError> {
         if options
             .workspace
             .as_ref()
@@ -548,7 +564,11 @@ impl RunJournal<'_> {
         {
             return Err(RunError::RunWorkspaceMismatch);
         }
-        let _driver_lock = self.lock_driver()?;
+        let driver_lock = Arc::new(self.lock_driver()?);
+        let writes = writer.map(|writer| JournalWriteSession {
+            writer,
+            lock: driver_lock.clone(),
+        });
         crate::trace_resume(self.run_id, "driver_locked");
         let options = options.with_workspace(self.workspace.clone());
         drive(
@@ -558,6 +578,7 @@ impl RunJournal<'_> {
             options,
             on_update,
             Some(self),
+            writes,
         )
         .await
     }
@@ -570,12 +591,20 @@ async fn drive(
     options: RunOptions,
     mut on_update: impl FnMut(u64, ModelUpdate<'_>) + Send,
     journal: Option<&mut RunJournal<'_>>,
+    writes: Option<JournalWriteSession<'_>>,
 ) -> Result<RunOutcome, RunError> {
     let cancellation = options.cancellation.as_ref();
     check_cancelled(cancellation)?;
 
     let durable = journal.is_some();
-    let mut run = RunDriver::open(prompt, journal, RunSkills::new(skills, &options)?, &options)?;
+    let mut run = RunDriver::open(
+        prompt,
+        journal,
+        RunSkills::new(skills, &options)?,
+        &options,
+        writes,
+    )
+    .await?;
     if let Some(run_id) = run.run_id() {
         crate::trace_resume(run_id, "replay_finished");
     }
@@ -636,14 +665,14 @@ async fn drive(
                         ),
                     )
                     .await?;
-                    run.compact(compaction, summary)?;
+                    run.compact(compaction, summary).await?;
                     run.state.usage.check_budget(options.token_budget)?;
                 }
                 if !matches!(run.phase, RunPhase::ModelRequested) {
                     if let Some(run_id) = run.run_id() {
                         crate::trace_resume(run_id, "model_request_begin");
                     }
-                    run.commit([RunEvent::ModelCallRequested])?;
+                    run.commit([RunEvent::ModelCallRequested]).await?;
                     if let Some(run_id) = run.run_id() {
                         crate::trace_resume(run_id, "model_request_end");
                     }
@@ -673,7 +702,7 @@ async fn drive(
                     ),
                 )
                 .await?;
-                run.commit([RunEvent::ModelCallCompleted(turn)])?;
+                run.commit([RunEvent::ModelCallCompleted(turn)]).await?;
                 if let Some(run_id) = run.run_id() {
                     crate::trace_resume(run_id, "model_completion_saved");
                 }
@@ -684,7 +713,7 @@ async fn drive(
                     && let Err(error) = run.skills.validate_call(call, run.loaded_at_request)
                 {
                     let rejection = run.tool_rejection(call, error);
-                    run.commit([rejection])?;
+                    run.commit([rejection]).await?;
                     continue;
                 }
                 if call.name != LOADER {
@@ -704,7 +733,7 @@ async fn drive(
                                     });
                                 }
                                 let request = run.approval_request(call)?;
-                                run.commit([request])?;
+                                run.commit([request]).await?;
                                 continue;
                             }
                             RunPhase::ToolPrepared {
@@ -719,7 +748,7 @@ async fn drive(
                     }
                 }
                 if matches!(run.phase, RunPhase::Ready | RunPhase::ToolApproved) {
-                    run.prepare_tool_call(call.clone())?;
+                    run.prepare_tool_call(call.clone()).await?;
                     continue;
                 }
                 let context = ToolContext::new(
@@ -734,7 +763,7 @@ async fn drive(
                         Ok(execution) => execution,
                         Err(error) if error.rejected_before_execution() => {
                             let rejection = run.tool_rejection(call, error);
-                            run.commit([rejection])?;
+                            run.commit([rejection]).await?;
                             continue;
                         }
                         Err(source) => {
@@ -746,9 +775,10 @@ async fn drive(
                     };
                 match execution {
                     ToolExecution::SpawnAgent(task) => {
-                        run.commit_tool_effect(|tx, id, key, _| {
+                        run.commit_tool_effect(move |tx, id, key, _| {
                             crate::dynamic::spawn(tx, id, key, &task)
-                        })?
+                        })
+                        .await?
                     }
                     ToolExecution::CheckMailbox {
                         from_agent_id: sender,
@@ -757,7 +787,7 @@ async fn drive(
                         let run_id = run.run_id().ok_or(RunError::WaitRequiresJournal {
                             name: "mailbox.receive".into(),
                         })?;
-                        run.commit_tool_effect(|tx, _, _, seq| {
+                        run.commit_tool_effect(move |tx, _, _, seq| {
                             Ok(crate::mailbox::take_message(
                                 tx,
                                 run_id,
@@ -766,9 +796,10 @@ async fn drive(
                                 seq,
                             )?
                             .unwrap_or(crate::JsonValue::Null))
-                        })?
+                        })
+                        .await?
                     }
-                    ToolExecution::Completed(events) => run.commit(events)?,
+                    ToolExecution::Completed(events) => run.commit(events).await?,
                     ToolExecution::PublishArtifact(publication) => {
                         run.publish_artifact(publication, cancellation).await?;
                     }
@@ -785,7 +816,7 @@ async fn drive(
                                 .into(),
                             on,
                         };
-                        run.commit([RunEvent::WaitStarted(wait)])?;
+                        run.commit([RunEvent::WaitStarted(wait)]).await?;
                     }
                     ToolExecution::SendMessage {
                         to_agent_id,
@@ -804,11 +835,15 @@ async fn drive(
                             message_id,
                             to_agent_id,
                             payload,
-                        }])?;
+                        }])
+                        .await?;
                     }
                 }
             }
-            Action::Finish(answer) => run.commit([RunEvent::RunFinished(answer.to_owned())])?,
+            Action::Finish(answer) => {
+                run.commit([RunEvent::RunFinished(answer.to_owned())])
+                    .await?
+            }
         }
     }
 }

@@ -1,5 +1,7 @@
 //! Apply run events and resume execution from the latest journal checkpoint.
 
+use crate::journal::JournalWriteSession;
+
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
@@ -97,6 +99,7 @@ pub(super) enum RunPhase {
 /// Fresh and resumed runs advance through the same event transitions.
 pub(super) struct RunDriver<'a, 'db, 'skills> {
     pub(super) journal: Option<&'a mut RunJournal<'db>>,
+    writes: Option<JournalWriteSession<'a>>,
     pub(super) tail: u64,
     options: &'a RunOptions,
     pub state: RunState,
@@ -108,11 +111,12 @@ pub(super) struct RunDriver<'a, 'db, 'skills> {
 }
 
 impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
-    pub fn open(
+    pub async fn open(
         prompt: String,
         mut journal: Option<&'a mut RunJournal<'db>>,
         skills: RunSkills<'skills>,
         options: &'a RunOptions,
+        writes: Option<JournalWriteSession<'a>>,
     ) -> Result<Self, RunError> {
         let (entries, run_id, time_zone) = match &mut journal {
             Some(journal) => {
@@ -128,6 +132,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
         };
         let mut run = Self {
             journal,
+            writes,
             tail: 0,
             options,
             state: RunState::default(),
@@ -137,7 +142,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
             time_zone,
         };
         if entries.is_empty() {
-            run.commit([RunEvent::RunStarted(prompt)])?;
+            run.commit([RunEvent::RunStarted(prompt)]).await?;
             return Ok(run);
         }
         for entry in entries {
@@ -172,7 +177,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
         }
     }
 
-    pub fn prepare_tool_call(&mut self, call: ToolCall) -> Result<(), RunError> {
+    pub async fn prepare_tool_call(&mut self, call: ToolCall) -> Result<(), RunError> {
         let recovery = self
             .skills
             .recovery(&call)
@@ -185,6 +190,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
             recovery,
             tool_call_key: new_event_id(),
         }])
+        .await
     }
 
     pub fn tool_rejection(&self, call: &ToolCall, error: ToolError) -> RunEvent {
@@ -219,7 +225,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
         }
     }
 
-    pub fn compact(
+    pub async fn compact(
         &mut self,
         compaction: Compaction<'_>,
         summary: ModelTurn,
@@ -236,6 +242,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
             state,
             loaded_skill_names: self.skills.loaded().to_vec(),
         })])
+        .await
     }
 
     pub async fn publish_artifact(
@@ -269,7 +276,12 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
             cancellation,
         )
         .await??;
-        let (sequence, events) = journal.commit_artifact(self.tail, call.id.clone(), copy)?;
+        let (tail, call_id) = (self.tail, call.id.clone());
+        let (sequence, events) = journal
+            .write(self.writes.as_ref(), move |journal| {
+                journal.commit_artifact(tail, call_id, copy)
+            })
+            .await?;
         self.tail = sequence;
         for event in events {
             self.apply(event, false)?;
@@ -277,14 +289,16 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
         Ok(())
     }
 
-    pub fn commit_tool_effect(
+    pub async fn commit_tool_effect(
         &mut self,
         effect: impl FnOnce(
             &crate::journal::JournalTransaction<'_>,
             AgentId,
             &str,
             u64,
-        ) -> Result<JsonValue, crate::JournalError>,
+        ) -> Result<JsonValue, crate::JournalError>
+        + Send
+        + 'static,
     ) -> Result<(), RunError> {
         let RunPhase::ToolPrepared {
             call,
@@ -298,24 +312,35 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
             .journal
             .as_mut()
             .ok_or(RunError::InvalidJournal("tool requires a durable journal"))?;
-        let (sequence, event) =
-            journal.commit_tool_result(self.tail, call.id.clone(), |tx, id| {
-                effect(tx, id, tool_call_key, self.tail + 1)
-            })?;
+        let (tail, call_id, tool_call_key) = (self.tail, call.id.clone(), tool_call_key.clone());
+        let (sequence, event) = journal
+            .write(self.writes.as_ref(), move |journal| {
+                journal.commit_tool_result(tail, call_id, |tx, id| {
+                    effect(tx, id, &tool_call_key, tail + 1)
+                })
+            })
+            .await?;
         self.tail = sequence;
         self.apply(event, false)
     }
 
-    pub fn commit(
+    pub async fn commit(
         &mut self,
-        events: impl AsRef<[RunEvent]> + IntoIterator<Item = RunEvent>,
+        events: impl AsRef<[RunEvent]> + IntoIterator<Item = RunEvent> + Send + 'static,
     ) -> Result<(), RunError> {
-        let mailbox_wake = if let Some(journal) = &mut self.journal {
-            let (sequence, wake) = journal.append_with_mailbox_wake(self.tail, events.as_ref())?;
+        let (events, mailbox_wake) = if let Some(journal) = &mut self.journal {
+            let tail = self.tail;
+            let (sequence, events, wake) = journal
+                .write(self.writes.as_ref(), move |journal| {
+                    let (sequence, wake) =
+                        journal.append_with_mailbox_wake(tail, events.as_ref())?;
+                    Ok::<_, crate::JournalError>((sequence, events, wake))
+                })
+                .await?;
             self.tail = sequence;
-            wake
+            (events, wake)
         } else {
-            None
+            (events, None)
         };
         for event in events.into_iter().chain(mailbox_wake) {
             self.apply(event, false)?;

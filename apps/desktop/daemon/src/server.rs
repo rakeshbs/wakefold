@@ -1,13 +1,8 @@
 //! Daemon lifecycle and scheduler integration.
 
 use std::collections::BTreeMap;
-use std::path::Path;
-
 use tokio::net::TcpListener;
-use wakefold::{
-    CancellationToken, JournalError, RunError, ScheduledRunConfig, SchedulerError, Skill, Tool,
-    WorkspaceStore,
-};
+use wakefold::{CancellationToken, ScheduledRunConfig, Skill, Tool, WorkspaceStore};
 
 use crate::config::Runtime;
 use crate::reply_stream::ReplyStreams;
@@ -142,7 +137,7 @@ async fn drive(
         })
         .collect();
     WorkspaceStore::open(&runtime.state_directory)?
-        .run_admitted_agents_with_failure_handler(
+        .run_admitted_agents_recording_failures(
             runtime.max_concurrent,
             stop,
             |run| {
@@ -170,38 +165,7 @@ async fn drive(
                 )
             },
             |_, _| {},
-            |error| fail_run(&runtime.state_directory, error),
         )
         .await?;
-    Ok(())
-}
-
-fn fail_run(state: &Path, error: SchedulerError) -> Result<(), SchedulerError> {
-    let (run, message) = match error {
-        SchedulerError::Resume { run, source }
-            if !matches!(
-                source.as_ref(),
-                RunError::Journal(JournalError::Database(_))
-            ) =>
-        {
-            (run, source.to_string())
-        }
-        SchedulerError::MissingAgent(run) => {
-            let message = format!("no agent configuration for run {}", run.run_key);
-            (run, message)
-        }
-        error => return Err(error),
-    };
-    tracing::warn!(
-        agent_id = %run.agent_id,
-        run_id = %run.run_id,
-        chat_id = %run.chat_id,
-        run_key = run.run_key.as_str(),
-        "run execution failed"
-    );
-    let mut store = WorkspaceStore::open(state)?;
-    store
-        .open_journal(run.chat_id, &run.run_key)?
-        .record_failure(message)?;
     Ok(())
 }

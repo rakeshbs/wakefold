@@ -12,8 +12,10 @@ use futures_channel::oneshot;
 use futures_timer::Delay;
 use futures_util::future::{Either, select};
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
+use crate::journal::JournalWriter;
 use crate::wait::current_millis;
 use crate::{
     AgentId, CancellationToken, ChatId, JournalError, ModelUpdate, Provider, RunError, RunId,
@@ -94,8 +96,8 @@ pub enum SchedulerError {
     /// A database operation on the wait queue failed.
     #[error(transparent)]
     Journal(#[from] JournalError),
-    /// The scheduler could not start its SQLite worker.
-    #[error("could not start scheduler storage worker")]
+    /// The scheduler could not start a SQLite worker.
+    #[error("could not start a scheduler storage worker")]
     StartWorker(#[source] std::io::Error),
     /// The storage worker exited without returning a response.
     #[error("scheduler storage worker stopped")]
@@ -140,6 +142,7 @@ impl WorkspaceStore {
     /// suspended run holds no driver and uses no slot. A wait delivery committed
     /// in this process wakes the scheduler. While idle it also polls for work
     /// at least every 250 ms, including writes from other processes.
+    /// Scheduled agents await their journal commits on a shared workspace writer.
     ///
     /// # Errors
     ///
@@ -179,7 +182,7 @@ impl WorkspaceStore {
             cancellation,
             configure,
             on_outcome,
-            Err,
+            Some(Err),
         )
         .await
     }
@@ -230,7 +233,31 @@ impl WorkspaceStore {
             cancellation,
             configure,
             on_outcome,
-            on_failure,
+            Some(on_failure),
+        )
+        .await
+    }
+
+    /// Drive admitted agents and record individual run failures in their journals.
+    ///
+    /// Failure records use the same workspace writer as other journal commits.
+    ///
+    /// # Errors
+    /// Returns an error if the scheduler cannot access storage or record a failure.
+    pub async fn run_admitted_agents_recording_failures<'a>(
+        self,
+        max_concurrent: NonZeroUsize,
+        cancellation: &CancellationToken,
+        configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
+        on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
+    ) -> Result<(), SchedulerError> {
+        self.drive_scheduler(
+            true,
+            max_concurrent,
+            cancellation,
+            configure,
+            on_outcome,
+            None::<fn(SchedulerError) -> Result<(), SchedulerError>>,
         )
         .await
     }
@@ -242,10 +269,12 @@ impl WorkspaceStore {
         cancellation: &CancellationToken,
         mut configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
         mut on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
-        mut on_failure: impl FnMut(SchedulerError) -> Result<(), SchedulerError>,
+        mut on_failure: Option<impl FnMut(SchedulerError) -> Result<(), SchedulerError>>,
     ) -> Result<(), SchedulerError> {
         let state = self.state.clone();
         let scheduler_wake = self.scheduler_wake.clone();
+        let writer = JournalWriter::open(&state)?;
+        let record_failures = on_failure.is_none();
         let mut store = self;
         let (requests, commands) =
             mpsc::channel::<oneshot::Sender<Result<Schedule, JournalError>>>();
@@ -281,13 +310,16 @@ impl WorkspaceStore {
                     if active.contains(&ready.run.agent_id) {
                         continue;
                     }
-                    let Some(config) = configure(&ready.run) else {
+                    let config = configure(&ready.run);
+                    if config.is_none()
+                        && let Some(on_failure) = &mut on_failure
+                    {
                         on_failure(SchedulerError::MissingAgent(ready.run))?;
                         continue;
-                    };
+                    }
                     active.insert(ready.run.agent_id);
                     crate::trace_resume(ready.run.run_id, "driver_queued");
-                    running.push(resume(&state, ready, config));
+                    running.push(drive_run(&state, &writer, ready, config, record_failures));
                     if active.len() == max_concurrent.get() {
                         break;
                     }
@@ -315,14 +347,19 @@ impl WorkspaceStore {
             };
             if let Some((run, result)) = completed {
                 active.remove(&run.agent_id);
-                match result {
-                    Ok(Some(outcome)) => on_outcome(&run, &outcome),
-                    Ok(None) => {}
-                    Err(error @ SchedulerError::Resume { .. }) => on_failure(error)?,
-                    Err(error) => return Err(error),
+                match (result, &mut on_failure) {
+                    (Ok(Some(outcome)), _) => on_outcome(&run, &outcome),
+                    (Ok(None), _) => {}
+                    (Err(error @ SchedulerError::Resume { .. }), Some(on_failure)) => {
+                        on_failure(error)?;
+                    }
+                    (Err(error), _) => return Err(error),
                 }
             }
         }
+        // Complete any transactions already submitted by drivers dropped on shutdown.
+        drop(running);
+        writer.submit(|_| Ok::<_, JournalError>(())).await?;
         Ok(())
     }
 
@@ -386,20 +423,92 @@ impl WorkspaceStore {
     }
 }
 
+async fn drive_run(
+    state: &Path,
+    writer: &JournalWriter,
+    ready: ReadyRun,
+    config: Option<ScheduledRunConfig<'_>>,
+    record_failures: bool,
+) -> (ScheduledRun, Result<Option<RunOutcome>, SchedulerError>) {
+    let (run, result) = match config {
+        Some(config) => resume(state, writer, ready, config).await,
+        None => {
+            let error = SchedulerError::MissingAgent(ready.run.clone());
+            (ready.run, Err(error))
+        }
+    };
+    let result = match result {
+        Err(error @ (SchedulerError::MissingAgent(_) | SchedulerError::Resume { .. }))
+            if record_failures =>
+        {
+            record_run_failure(writer, error).await.map(|()| None)
+        }
+        result => result,
+    };
+    (run, result)
+}
+
+async fn record_run_failure(
+    writer: &JournalWriter,
+    error: SchedulerError,
+) -> Result<(), SchedulerError> {
+    let (run, message) = match error {
+        SchedulerError::Resume { run, source }
+            if !matches!(
+                source.as_ref(),
+                RunError::Journal(JournalError::Database(_))
+            ) =>
+        {
+            (run, source.to_string())
+        }
+        SchedulerError::MissingAgent(run) => {
+            let message = format!("no agent configuration for run {}", run.run_key);
+            (run, message)
+        }
+        error => return Err(error),
+    };
+    tracing::warn!(
+        agent_id = %run.agent_id,
+        run_id = %run.run_id,
+        chat_id = %run.chat_id,
+        run_key = run.run_key.as_str(),
+        "run execution failed"
+    );
+    writer
+        .submit(move |store| {
+            if let Some(mut journal) =
+                WorkspaceStore::open_scheduled_journal(&mut store.connection, &store.state, &run)?
+            {
+                journal.record_failure(message)?;
+            }
+            Ok(())
+        })
+        .await
+}
+
 async fn resume(
     state: &Path,
+    writer: &JournalWriter,
     ready: ReadyRun,
     mut config: ScheduledRunConfig<'_>,
 ) -> (ScheduledRun, Result<Option<RunOutcome>, SchedulerError>) {
     let ReadyRun { run, prompt } = ready;
     let result = async {
         crate::trace_resume(run.run_id, "driver_started");
-        let mut store = WorkspaceStore::open(state)?;
+        let mut connection = Connection::open_with_flags(
+            state.join("wakefold.sqlite3"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(WorkspaceError::from)?;
         crate::trace_resume(run.run_id, "workspace_opened");
-        let mut journal = store.open_journal(run.chat_id, &run.run_key)?;
+        let Some(mut journal) =
+            WorkspaceStore::open_scheduled_journal(&mut connection, state, &run)?
+        else {
+            return Ok(None);
+        };
         crate::trace_resume(run.run_id, "journal_opened");
         let outcome = journal
-            .run_until_blocked_with_updates(
+            .run_until_blocked_with_writer(
                 prompt,
                 config.provider,
                 config.skills,
@@ -409,6 +518,7 @@ async fn resume(
                         observe(sequence, update);
                     }
                 },
+                Some(writer),
             )
             .await;
         crate::trace_resume(run.run_id, "driver_finished");
@@ -423,6 +533,9 @@ async fn resume(
                 RunError::Stopped
                 | RunError::Journal(JournalError::Paused | JournalError::RunEnded { .. }),
             ) => Ok(None),
+            Err(RunError::Journal(JournalError::WriterStopped)) => {
+                Err(JournalError::WriterStopped.into())
+            }
             // An already-dispatched tool can fail after a new message retired its run.
             Err(_) if journal.ended()? => Ok(None),
             Err(source) => Err(SchedulerError::Resume {
@@ -438,9 +551,102 @@ async fn resume(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PendingWait, RunEvent, WaitOn, WakeEvent};
+    use crate::{
+        ModelRequest, ModelResponse, PendingWait, ProviderError, RunEvent, WaitOn, WakeEvent,
+    };
+    use async_trait::async_trait;
     use futures_util::FutureExt;
     use serde_json::json;
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    struct GatedModel {
+        started: Notify,
+        release: Notify,
+        returned: Notify,
+    }
+
+    #[async_trait]
+    impl Provider for GatedModel {
+        async fn complete_response(
+            &self,
+            _: ModelRequest<'_>,
+        ) -> Result<ModelResponse, ProviderError> {
+            self.started.notify_one();
+            self.release.notified().await;
+            self.returned.notify_one();
+            Ok(ModelResponse::Final("done".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn another_agent_advances_while_a_journal_commit_waits_for_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut locker = WorkspaceStore::open(dir.path()).unwrap();
+        let scheduler = WorkspaceStore::open(dir.path()).unwrap();
+        let results = WorkspaceStore::open(dir.path()).unwrap();
+        let chats = [ChatId::from_u128(1), ChatId::from_u128(2)];
+        let runs = chats.map(|chat| {
+            let mut journal = locker.open_journal(chat, "turn").unwrap();
+            journal
+                .append(0, &[RunEvent::RunStarted("run".into())])
+                .unwrap();
+            journal.run_id
+        });
+        let first = GatedModel::default();
+        let second = GatedModel::default();
+        let stop = CancellationToken::new();
+        let mut finished = 0;
+        let scheduler = scheduler.run_scheduler(
+            NonZeroUsize::new(2).unwrap(),
+            &stop,
+            |run| {
+                let provider = if run.chat_id == chats[0] {
+                    &first
+                } else {
+                    &second
+                };
+                ScheduledRunConfig::new(provider, &[], RunOptions::new(1))
+            },
+            |_, outcome| {
+                assert!(matches!(outcome, RunOutcome::Finished(_)));
+                finished += 1;
+                if finished == 2 {
+                    stop.cancel();
+                }
+            },
+        );
+        let exercise = async {
+            first.started.notified().await;
+            second.started.notified().await;
+            let blocking_write = locker
+                .connection
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            first.release.notify_one();
+            first.returned.notified().await;
+            second.release.notify_one();
+            second.returned.notified().await;
+            for run in runs {
+                let page = results
+                    .run_event_page(run, 0, NonZeroUsize::new(8).unwrap())
+                    .unwrap()
+                    .unwrap();
+                assert!(matches!(
+                    page.entries.last().unwrap().event,
+                    RunEvent::ModelCallRequested
+                ));
+            }
+            blocking_write.rollback().unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(scheduler, exercise)
+        })
+        .await
+        .expect("both agents should continue while the database writer is held");
+        result.unwrap();
+        assert_eq!(finished, 2);
+    }
 
     #[test]
     fn committed_result_wakes_sleepers_and_survives_the_read_to_sleep_race() {
