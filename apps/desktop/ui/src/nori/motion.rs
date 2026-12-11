@@ -763,6 +763,7 @@ impl Motion {
         };
         let joy = pose.joy.max(retained);
         let cheerful = !concerned && !sleeping;
+        let surprised = matches!(cue, Some(Action::Flinch | Action::Peek));
         let (ax, ay) = (attention.x.clamp(-1., 1.), attention.y.clamp(-1., 1.));
         FaceTargets([
             // x: where the face sits on the sheet
@@ -850,11 +851,18 @@ impl Motion {
                 + tilt * 0.45,
             if intent.tool { 1. } else { 0. },
             if sleeping { 1. } else { 0. },
-            // cheeks
+            // Cheek opacity follows the expression, independently of blinks.
             if cheerful {
-                ((joy.max(if happy { 0.55 } else { 0. }) - 0.25) / 0.75).clamp(0., 1.)
+                let warmth = if surprised {
+                    0.6
+                } else if happy {
+                    0.4
+                } else {
+                    0.
+                };
+                0.12 + 0.37 * joy.max(warmth).min(1.)
             } else {
-                0.
+                0.06
             },
             // smirk
             if cheerful { joy * 0.55 * direction } else { 0. },
@@ -1244,6 +1252,28 @@ mod tests {
         assert!(motion.entrance().is_some_and(|e| e.eyes == 1.));
         run(&mut motion, 0.12);
         assert!(motion.entrance().is_none());
+    }
+
+    #[test]
+    fn blush_warms_on_surprise_and_joy_then_fades() {
+        let mut m = Motion::new(Intent::default(), 0);
+        let rest = m.face.cheeks.position;
+        assert!(rest < 0.15);
+        m.poke(70., 50.);
+        run(&mut m, 0.3);
+        let surprised = m.face.cheeks.position;
+        assert!(surprised > 2. * rest);
+        run(&mut m, 1.);
+        assert!(m.face.cheeks.near(rest, 0.01));
+        m.react("success", Action::Celebrate, 1.);
+        run(&mut m, 0.5);
+        assert!(m.face.cheeks.position > surprised);
+        m.set_intent(Intent {
+            expression: Expression::Concerned,
+            ..Intent::default()
+        });
+        run(&mut m, 0.5);
+        assert!(m.face.cheeks.position < rest);
     }
 
     #[test]

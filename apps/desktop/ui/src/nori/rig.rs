@@ -48,8 +48,6 @@ const EYE_W: f32 = 6.;
 const EYE_H: f32 = 8.;
 const MOUTH_Y: f32 = 10.;
 const MOUTH_W: f32 = 3.2;
-const BLUSH: f32 = 0.45;
-const ALWAYS_BLUSHING: f32 = 0.55;
 
 /// Let a small portrait keep its expression as the sheet shrinks. Blend
 /// between sizes so the eyes don't pop during the hop into a conversation.
@@ -443,12 +441,11 @@ impl Rig {
                     );
                 }
             }
-            let blush = BLUSH * 1.1 * s.cheeks.max(ALWAYS_BLUSHING * (1. - closed * 0.5));
             let cheek = Rgba {
                 r: 1.,
                 g: 96. / 255.,
                 b: 128. / 255.,
-                a: blush.clamp(0., 1.),
+                a: s.cheeks,
             };
             pen.fill(
                 &ellipse(
