@@ -441,23 +441,23 @@ impl Servers {
         let mut body = column().min_w_0();
         if let Some(Preview::Html(document, mode)) = preview {
             body = body.p_3().gap_2();
-            let review = *mode == HtmlMode::Page && self.html.can_review();
-            if review || document.app.is_some() {
-                let actions = row()
-                    .gap_2()
-                    .flex_wrap()
-                    .when(review, |row| row.child(self.review_button(panel, cx)))
-                    .when(document.app.is_some(), |row| {
-                        let document = document.clone();
-                        row.child(
+            if document.app.is_some() {
+                let document = document.clone();
+                body = body.child(
+                    row()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
                             action(colors, "open-app-browser", "Open in browser", false).on_click(
                                 cx.listener(move |s, _, _, cx| {
                                     s.open_html_in_browser(document.clone(), cx)
                                 }),
                             ),
                         )
-                    });
-                body = body.child(actions);
+                        .when(*mode == HtmlMode::Page && self.html.can_review(), |row| {
+                            row.child(self.review_button(panel, cx))
+                        }),
+                );
             }
         } else if !matches!(preview, Some(Preview::Pdf(_))) {
             body = body.p(px(space::XL)).gap_3();
@@ -469,43 +469,42 @@ impl Servers {
         }
         match preview {
             Some(Preview::Html(doc, mode)) => {
-                if doc.app.is_some() {
-                    return body
-                        .children(self.review_controls(panel, cx))
-                        .flex_1()
-                        .min_h_0()
-                        .child(self.html.element(cx));
-                }
-                let mut tabs = row().gap_1();
-                for (choice, title) in [
-                    (HtmlMode::Page, "Preview"),
-                    (
-                        HtmlMode::Source,
-                        if doc.input.is_some() {
-                            "dashboard.html"
-                        } else {
-                            "View source"
-                        },
-                    ),
-                    (HtmlMode::Input, "input.json"),
-                ] {
-                    if choice == HtmlMode::Input && doc.input.is_none() {
-                        continue;
+                if doc.app.is_none() {
+                    let mut tabs = row().gap_1().flex_wrap();
+                    for (choice, title) in [
+                        (HtmlMode::Page, "Preview"),
+                        (
+                            HtmlMode::Source,
+                            if doc.input.is_some() {
+                                "dashboard.html"
+                            } else {
+                                "View source"
+                            },
+                        ),
+                        (HtmlMode::Input, "input.json"),
+                    ] {
+                        if choice == HtmlMode::Input && doc.input.is_none() {
+                            continue;
+                        }
+                        tabs = tabs.child(action(colors, title, title, *mode == choice).on_click(
+                            cx.listener(move |s, _, _, cx| {
+                                s.dock.set_html_mode(choice);
+                                cx.notify();
+                            }),
+                        ));
                     }
-                    tabs = tabs.child(action(colors, title, title, *mode == choice).on_click(
-                        cx.listener(move |s, _, _, cx| {
-                            s.dock.set_html_mode(choice);
-                            cx.notify();
-                        }),
-                    ));
+                    if *mode == HtmlMode::Page && self.html.can_review() {
+                        tabs = tabs.child(self.review_button(panel, cx));
+                    }
+                    body = body.child(tabs);
                 }
-                body = body.child(tabs);
-                if *mode == HtmlMode::Page {
+                if doc.app.is_some() || *mode == HtmlMode::Page {
+                    // The native preview paints over GPUI. Reserve space for its bottom bar.
                     return body
-                        .children(self.review_controls(panel, cx))
                         .flex_1()
                         .min_h_0()
-                        .child(self.html.element(cx));
+                        .child(self.html.element(cx))
+                        .children(self.review_controls(panel, cx));
                 }
                 let content = if *mode == HtmlMode::Input {
                     doc.input.as_deref().unwrap_or_default()

@@ -170,3 +170,17 @@ test("reduced motion keeps selection and save instant", async t => {
   await frame.locator("html > div[aria-hidden=true]:not(:has(img))").waitFor({state:"detached"});
   assert.equal(await animations(), 0);
 });
+
+test("choosing a saved note in the bar reveals its offscreen target", async t => {
+  const {page, frame} = await preview(t);
+  await page.evaluate(id => window.setWakefoldReview(id, {}, false, null, ["#first"]), session);
+  const pin = frame.getByRole("button", {name:"Edit note 1"});
+  await pin.waitFor();
+  await frame.locator("body").evaluate(() => scrollTo(0, 500));
+  await pin.waitFor({state:"detached"});
+  await page.evaluate(id => window.setWakefoldReview(id, null, false, {type:"locate", index:0}), session);
+  await page.waitForFunction(() => window.messages.length);
+  const {target, bounds} = await last(page);
+  assert.equal(target.selector, "#first");
+  assert.ok(bounds && bounds.top >= 0);
+});

@@ -34,11 +34,26 @@ pub(super) struct Review {
     input: String,
     target: Option<ElementTarget>,
     notes: Vec<Note>,
+    expanded: bool,
     request: Option<Uuid>,
     status: Option<&'static str>,
 }
 
 impl Review {
+    fn new(panel: Panel) -> Self {
+        Self {
+            panel,
+            session: Uuid::new_v4(),
+            open: true,
+            input: String::new(),
+            target: None,
+            notes: Vec::new(),
+            expanded: false,
+            request: None,
+            status: None,
+        }
+    }
+
     fn note_index(&self, selector: &str) -> Option<usize> {
         self.notes
             .iter()
@@ -79,6 +94,9 @@ impl Review {
             return;
         }
         let removed = self.notes.remove(index);
+        if self.notes.is_empty() {
+            self.expanded = false;
+        }
         if self
             .target
             .as_ref()
@@ -109,6 +127,7 @@ impl Servers {
     fn toggle_review(&mut self, panel: Panel, cx: &mut Context<Self>) {
         if let Some(review) = self.review.as_mut().filter(|r| r.panel == panel) {
             review.open = !review.open;
+            review.expanded = false;
             if review.open {
                 review.session = Uuid::new_v4();
             } else {
@@ -118,16 +137,7 @@ impl Servers {
             if self.review.as_ref().is_some_and(|r| r.request.is_some()) {
                 return;
             }
-            self.review = Some(Review {
-                panel,
-                session: Uuid::new_v4(),
-                open: true,
-                input: String::new(),
-                target: None,
-                notes: Vec::new(),
-                request: None,
-                status: None,
-            });
+            self.review = Some(Review::new(panel));
         }
         cx.notify();
     }
@@ -148,6 +158,7 @@ impl Servers {
         let Some(review) = &mut self.review else {
             return;
         };
+        review.expanded = false;
         review.save_note();
         let existing = review
             .note_index(&target.selector)
@@ -254,6 +265,7 @@ impl Servers {
             && let Some(review) = &mut self.review
         {
             review.request = Some(request);
+            review.expanded = false;
             review.status = None;
         }
     }
@@ -335,85 +347,161 @@ impl Servers {
                     .chat
                     .is_some_and(|chat| self.pending_request(&self.active.url, chat).is_none())
                 && (ready || !review.notes.is_empty()));
-        let question = if queued {
-            if retry {
-                "Couldn’t confirm the send. Retry your changes."
+        let count = review.notes.len();
+        let mut bar = row()
+            .min_h(px(crate::style::height::BUTTON))
+            .gap_2()
+            .justify_between()
+            .flex_wrap();
+        if queued || count == 0 {
+            let message = if retry {
+                "Couldn’t confirm the send"
+            } else if queued {
+                "Applying changes…"
+            } else if writing {
+                "Editing a note"
             } else {
-                "Nori is applying your changes…"
-            }
-        } else if review.notes.len() == MAX_NOTES {
-            "Apply your notes to continue."
+                "Select an element to edit"
+            };
+            bar = bar.child(label(message, text::SMALL, colors.muted).px_2());
         } else {
-            "Select an element to edit"
-        };
+            let count_label = if count == 1 {
+                "1 note".to_owned()
+            } else {
+                format!("{count} notes")
+            };
+            let disclosure = hit("review-notes")
+                .role(gpui::Role::Button)
+                .aria_label(format!("Review {count_label}"))
+                .px_2()
+                .h(px(crate::style::height::BUTTON))
+                .gap_2()
+                .hover(move |s| s.bg(rgb(colors.tint)))
+                .child(heading(colors, count_label, text::SMALL))
+                .child(
+                    if review.expanded {
+                        Icon::Down
+                    } else {
+                        Icon::Right
+                    }
+                    .draw(12., colors.muted),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    if let Some(review) = &mut s.review {
+                        review.expanded = !review.expanded;
+                        cx.notify();
+                    }
+                }));
+            bar = bar.child(disclosure);
+        }
+        if can_apply {
+            bar = bar.child(
+                action(
+                    colors,
+                    "apply-review",
+                    if retry { "Retry" } else { "Apply changes" },
+                    true,
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.apply_review(cx))),
+            );
+        }
         let mut controls = column()
             .id("artifact-review")
             .debug_selector(|| "artifact-review".into())
-            .overflow_hidden()
+            .max_w_full()
+            .min_w_0()
+            .p_1()
             .gap_1()
-            .p_2()
             .border_1()
-            .rounded_md()
+            .rounded_xl()
             .border_color(rgb(colors.border))
             .bg(rgb(colors.surface))
-            .child(
-                row()
-                    .min_h(px(crate::style::height::BUTTON))
-                    .gap_2()
-                    .justify_between()
-                    .child(label(question, text::SMALL, colors.muted))
-                    .when(can_apply, |actions| {
-                        actions.child(
-                            action(
-                                colors,
-                                "apply-review",
-                                if retry { "Retry" } else { "Apply changes" },
-                                true,
-                            )
-                            .debug_selector(|| "apply-review".into())
-                            .on_click(cx.listener(|s, _, _, cx| s.apply_review(cx))),
-                        )
-                    }),
-            );
+            .shadow_sm();
         if let Some(status) = review.status {
-            controls = controls.child(label(status, text::SMALL, colors.warning));
+            controls = controls.child(label(status, text::SMALL, colors.warning).px_2());
+        } else if !queued && count == MAX_NOTES {
+            controls = controls.child(
+                label(
+                    "Apply or remove a note to add more.",
+                    text::SMALL,
+                    colors.muted,
+                )
+                .px_2(),
+            );
         }
-        if !review.notes.is_empty() {
-            controls = controls.child(column().gap_1().children(
-                review.notes.iter().enumerate().map(|(i, note)| {
+        if review.expanded && !queued {
+            let list = column()
+                .id("review-list")
+                .max_h(px(154.))
+                .overflow_y_scroll()
+                .children(review.notes.iter().enumerate().map(|(i, note)| {
                     row()
+                        .min_w_0()
+                        .flex_none()
                         .gap_1()
                         .child(
-                            label(
-                                format!("{} · {} · {}", i + 1, note.target.label, note.change),
-                                text::SMALL,
-                                colors.muted,
-                            )
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                        )
-                        .when(!queued, |line| {
-                            line.child(
-                                icon_button(
-                                    format!("remove-review-note-{i}"),
-                                    Icon::Close,
-                                    "Remove note",
-                                    colors,
+                            hit(format!("locate-review-note-{i}"))
+                                .role(gpui::Role::Button)
+                                .aria_label(format!("Edit note {}", i + 1))
+                                .min_w_0()
+                                .flex_1()
+                                .gap_2()
+                                .p_1()
+                                .hover(move |s| s.bg(rgb(colors.tint)))
+                                .child(
+                                    row()
+                                        .size(px(21.))
+                                        .rounded_full()
+                                        .justify_center()
+                                        .flex_none()
+                                        .bg(rgb(colors.accent))
+                                        .child(label(
+                                            (i + 1).to_string(),
+                                            text::SMALL,
+                                            colors.on_accent,
+                                        )),
                                 )
-                                .on_click(cx.listener(
-                                    move |s, _, _, cx| {
-                                        if let Some(review) = &mut s.review {
-                                            review.remove_note(i, &mut s.html, cx);
-                                        }
-                                    },
-                                )),
+                                .child(
+                                    column()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            heading(colors, note.target.label.clone(), text::SMALL)
+                                                .truncate(),
+                                        )
+                                        .child(
+                                            label(note.change.clone(), text::SMALL, colors.muted)
+                                                .truncate(),
+                                        ),
+                                )
+                                .on_click(
+                                    cx.listener(move |s, _, _, cx| s.html.locate_note(i, cx)),
+                                ),
+                        )
+                        .child(
+                            icon_button(
+                                format!("remove-review-note-{i}"),
+                                Icon::Close,
+                                "Remove note",
+                                colors,
                             )
-                        })
-                }),
-            ));
+                            .on_click(cx.listener(
+                                move |s, _, _, cx| {
+                                    if let Some(review) = &mut s.review {
+                                        review.remove_note(i, &mut s.html, cx);
+                                    }
+                                },
+                            )),
+                        )
+                }));
+            controls = controls.w(px(360.)).child(list);
         }
-        Some(controls)
+        Some(
+            column()
+                .flex_none()
+                .items_center()
+                .child(controls.child(bar)),
+        )
     }
 }
 
@@ -438,18 +526,67 @@ fn review_prompt(file: &crate::connection::ArtifactRevision, notes: &[Note]) -> 
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn review_bar_expands_and_removes_notes_in_a_narrow_preview(cx: &mut gpui::TestAppContext) {
+        struct Fixture(Entity<Servers>);
+        const PANEL: Panel = Panel::File(42, 1);
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.update(cx, |servers, cx| {
+                    column()
+                        .size_full()
+                        .justify_end()
+                        .children(servers.review_controls(PANEL, cx))
+                })
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let servers = cx.new(|cx| {
+                let mut servers = Servers::with_settings(Runtime::new().unwrap(), None, cx);
+                servers.load = None;
+                let mut review = Review::new(PANEL);
+                for i in 0..2 {
+                    review.target = Some(ElementTarget {
+                        selector: format!("#button{i}"),
+                        label: format!("Button {i}"),
+                        tag: "button".into(),
+                    });
+                    review.input = "Increase contrast for this button".repeat(5);
+                    review.save_note();
+                }
+                servers.review = Some(review);
+                servers
+            });
+            cx.observe(&servers, |_, _, cx| cx.notify()).detach();
+            Fixture(servers)
+        });
+        cx.simulate_resize(gpui::size(px(280.), px(400.)));
+        cx.run_until_parked();
+        let collapsed = cx.debug_bounds("artifact-review").unwrap();
+        assert!(collapsed.size.height < px(60.));
+        assert!(cx.debug_bounds("remove-review-note-0").is_none());
+        let disclosure = cx.debug_bounds("review-notes").unwrap();
+        cx.simulate_click(disclosure.center(), Default::default());
+        cx.run_until_parked();
+        let expanded = cx.debug_bounds("artifact-review").unwrap();
+        assert!(expanded.size.height > collapsed.size.height);
+        assert!(expanded.size.width <= px(280.));
+        for _ in 0..2 {
+            let remove = cx.debug_bounds("remove-review-note-0").unwrap();
+            assert!(expanded.contains(&remove.center()));
+            cx.simulate_click(remove.center(), Default::default());
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("review-notes").is_none());
+        assert_eq!(
+            cx.debug_bounds("artifact-review").unwrap().size.height,
+            collapsed.size.height
+        );
+    }
+
     #[test]
     fn a_saved_note_keeps_its_number_even_when_full() {
-        let mut review = Review {
-            panel: Panel::File(42, 1),
-            session: Uuid::new_v4(),
-            open: true,
-            input: String::new(),
-            target: None,
-            notes: Vec::new(),
-            request: None,
-            status: None,
-        };
+        let mut review = Review::new(Panel::File(42, 1));
         let mut save = |i: usize, change: &str| {
             review.target = Some(ElementTarget {
                 selector: format!("#item{i}"),

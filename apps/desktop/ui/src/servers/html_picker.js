@@ -388,6 +388,14 @@ function installWakefoldPicker(send) {
         setPins(selectors);
         loadPortrait();
       }
+      if (command?.type === 'locate') {
+        const element = pins[command.index]?.target;
+        if (element?.isConnected) {
+          element.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
+          select(element, {});
+        }
+        return;
+      }
       if (!selected || command?.selection !== selection) return;
       if (command.type === 'resize') {
         editorHeight = clamp(command.height, 130, 260);

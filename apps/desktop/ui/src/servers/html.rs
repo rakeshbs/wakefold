@@ -27,6 +27,7 @@ enum PickerCommand {
     Clear { selection: u64, saved: bool },
     Resize { selection: u64, height: u16 },
     Read { selection: u64 },
+    Locate { index: usize },
 }
 
 #[cfg(target_os = "macos")]
@@ -323,6 +324,13 @@ impl HtmlSurface {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (session, review, cx);
+    }
+
+    pub(super) fn locate_note(&self, index: usize, cx: &mut Context<Servers>) {
+        #[cfg(target_os = "macos")]
+        self.update_picker(Some(PickerCommand::Locate { index }), cx);
+        #[cfg(not(target_os = "macos"))]
+        let _ = (index, cx);
     }
 
     #[cfg(target_os = "macos")]
