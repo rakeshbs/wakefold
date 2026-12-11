@@ -1,6 +1,6 @@
 {
   "name": "paperwing-openui-tests",
   "private": true,
-  "scripts": { "test": "node --test replies.test.cjs" },
+  "scripts": { "test": "node --test replies.test.cjs artifact-edit.test.cjs" },
   "devDependencies": { "playwright-core": "1.65.2" }
 }

@@ -3,7 +3,7 @@ function installWakefoldPicker(send) {
   let session, hovered, selected, outline, pin, nori, flight, destination;
   let portraits, facing = 'right';
   let selection = 0, reduced = false, pickedAt, lastBounds, layoutFrame = 0;
-  let resizeObserver, pageObserver;
+  let resizeObserver, pageObserver, editorHeight;
   const clamp = (n, lo, hi) => Math.max(lo, Math.min(n, hi));
   const transform = (x, y, angle = 0) => `translate3d(${x}px,${y}px,0) rotate(${angle}deg)`;
   const easeOutBack = t => {
@@ -63,23 +63,30 @@ function installWakefoldPicker(send) {
     if (!selected?.isConnected || innerWidth < 1 || innerHeight < 1) return null;
     const r = selected.getBoundingClientRect();
     if (r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) return null;
-    const width = Math.min(268, Math.max(1, innerWidth - 74));
-    const height = Math.min(144, Math.max(1, innerHeight - 12));
-    const size = Math.min(46, innerWidth * .16);
+    const pad = 7, gap = 9;
+    const size = Math.min(44, innerWidth * .15);
+    const width = Math.min(292, Math.max(1, innerWidth - 2 * pad - size - 3));
+    const height = Math.min(editorHeight, Math.max(1, innerHeight - 2 * pad));
+    const blockWidth = width + size + 3;
     const x = clamp(r.left + r.width * pickedAt.x, 0, innerWidth);
     const y = clamp(r.top + r.height * pickedAt.y, 0, innerHeight);
-    const dialogOnLeft = x > innerWidth / 2;
-    const blockWidth = width + size + 4;
-    const left = clamp(x - (dialogOnLeft ? blockWidth - size / 2 : size / 2), 6, innerWidth - blockWidth - 6);
-    const below = r.height < innerHeight / 2 ? r.bottom + 6 : y + 12;
-    const above = r.height < innerHeight / 2 ? r.top - height - 6 : y - height - 12;
-    const fitsBelow = below + height <= innerHeight - 6;
-    const moreRoomBelow = innerHeight - below > above + height;
-    const preferredTop = fitsBelow || (above < 6 && moreRoomBelow) ? below : above;
-    const top = clamp(preferredTop, 6, innerHeight - height - 6);
+    const fitX = left => clamp(left, pad, innerWidth - pad - blockWidth);
+    const fitY = top => clamp(top, pad, innerHeight - pad - height);
+    // Keep the whole group (including Nori) outside the target. When
+    // the target fills the viewport, protect the point the person picked.
+    const right = innerWidth - r.right, below = innerHeight - r.bottom;
+    const horizontal = Math.max(right, r.left) >= blockWidth + gap + pad;
+    const vertical = Math.max(below, r.top) >= height + gap + pad;
+    const dialogOnLeft = horizontal ? r.left > right : x > innerWidth / 2;
+    const left = horizontal
+      ? fitX(dialogOnLeft ? r.left - gap - blockWidth : r.right + gap)
+      : fitX(x - (dialogOnLeft ? blockWidth - size / 2 : size / 2));
+    const top = horizontal ? fitY(y - 24)
+      : vertical ? fitY(below >= height + gap + pad ? r.bottom + gap : r.top - gap - height)
+      : fitY(y < innerHeight / 2 ? y + gap : y - gap - height);
     faceNori(dialogOnLeft ? 'left' : 'right');
     placeNori(dialogOnLeft ? left + width + 4 : left, top + 3, travel, size);
-    return {left: (dialogOnLeft ? left : left + size + 4) / innerWidth, top: top / innerHeight,
+    return {left: (dialogOnLeft ? left : left + size + 3) / innerWidth, top: top / innerHeight,
       width: width / innerWidth, height: height / innerHeight};
   }
   function layout() {
@@ -165,6 +172,7 @@ function installWakefoldPicker(send) {
          y: clamp((event.clientY - rect.top) / (rect.height || 1), 0, 1)}
       : {x: .5, y: .5};
     selection++;
+    editorHeight = 138;
     paint();
     const bounds = position(true);
     lastBounds = JSON.stringify(bounds);
@@ -209,12 +217,15 @@ function installWakefoldPicker(send) {
     paint();
   }, true);
   for (const name of ['resize', 'scroll']) addEventListener(name, scheduleLayout, true);
-  return (next, nextPortraits, reduce, clear) => {
+  return (next, nextPortraits, reduce, command) => {
     portraits = nextPortraits;
     if (reduce && !reduced) flight?.cancel();
     reduced = reduce;
     if (session === next) {
-      if (selected && clear === selection) {
+      if (selected && command?.selection === selection && command.type === 'resize') {
+        editorHeight = clamp(command.height, 130, 260);
+        scheduleLayout();
+      } else if (selected && command?.selection === selection && command.type === 'clear') {
         resizeObserver.unobserve(selected);
         hovered = selected = undefined;
         paint();

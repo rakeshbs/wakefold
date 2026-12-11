@@ -5,39 +5,61 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
   * { box-sizing:border-box }
-  html, body { margin:0; height:100%; background:transparent; font:13px -apple-system,system-ui,sans-serif; color:var(--text) }
-  form { margin:0; height:100%; padding:10px 12px; display:flex; flex-direction:column; gap:5px;
-    border:1px solid var(--border); border-radius:12px; background:var(--surface); overflow:auto }
-  h1 { font-size:13px; font-weight:650; line-height:1.25; margin:0 }
-  #target { color:var(--muted); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
-  textarea { width:100%; flex:1; min-height:1.5em; resize:none; padding:6px 7px; color:inherit; background:var(--surface);
-    border:1px solid var(--border); border-radius:5px; font:inherit }
+  html, body { margin:0; height:100%; background:transparent; font:13px/1.4 -apple-system,system-ui,sans-serif; color:var(--text) }
+  body { padding:3px }
+  form { margin:0; max-height:100%; padding:10px; display:grid; gap:8px;
+    border:1px solid var(--border); border-radius:13px; background:var(--surface);
+    box-shadow:0 1px 3px #0002; overflow:auto }
+  #target { min-width:0; color:var(--muted); font-size:12px; font-weight:500;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  textarea { width:100%; min-height:44px; max-height:142px; resize:none; padding:4px 0;
+    color:inherit; background:transparent; border:0; font:inherit }
+  textarea::placeholder { color:var(--muted) }
   :focus-visible { outline:2px solid var(--accent); outline-offset:-1px }
-  footer { display:flex; justify-content:flex-end; gap:6px }
-  button { font:600 11px -apple-system,system-ui; padding:5px 9px; border:1px solid var(--border);
-    border-radius:5px; color:var(--text); background:var(--surface); cursor:pointer }
-  button[type=submit] { background:var(--accent); color:var(--on-accent); border-color:transparent }
+  textarea:focus-visible { outline:0 }
+  form:focus-within { border-color:var(--accent) }
+  footer { display:flex; justify-content:flex-end; gap:6px; flex-wrap:wrap }
+  button { font:550 12px/1.35 -apple-system,system-ui,sans-serif; padding:6px 10px;
+    border:0; border-radius:7px; color:inherit; background:transparent; cursor:pointer }
+  button:hover:not(:disabled) { filter:brightness(.94); background-color:var(--border) }
+  button[type=submit], button[type=submit]:hover:not(:disabled) { background:var(--accent); color:var(--on-accent); border-color:transparent }
   button:disabled { opacity:.5; cursor:default }
   @media (prefers-reduced-motion:no-preference) {
-    form { animation:arrive 160ms ease-out both }
+    form.motion { animation:arrive 155ms cubic-bezier(.2,.75,.3,1) both }
     @keyframes arrive { from {opacity:0;transform:translateY(3px)} }
   }
 </style>
 <body>
-<form role="dialog" aria-labelledby="question" aria-describedby="target">
-  <h1 id="question">What would you like to change here?</h1>
+<form role="dialog" aria-label="Edit selected element" aria-describedby="target">
   <div id="target"></div>
   <textarea aria-label="Describe your change" placeholder="Describe your change…"></textarea>
   <footer><button type="button">Cancel</button><button type="submit" disabled>Save note</button></footer>
 </form>
 <script>
-  const {label, colors} = __DIALOG__;
+  const {label, colors, reduced} = __DIALOG__;
   for (const [name, value] of Object.entries(colors)) document.documentElement.style.setProperty('--' + name, value);
   const field = document.querySelector('textarea');
+  const form = document.querySelector('form');
+  form.classList.toggle('motion', !reduced);
   const save = document.querySelector('button[type=submit]');
   document.getElementById('target').textContent = label;
   const post = type => window.ipc.postMessage(JSON.stringify({type, text:field.value}));
-  field.addEventListener('input', () => { save.disabled = !field.value.trim(); post('input'); });
+  let lastHeight = 0;
+  function fit() {
+    field.style.height = '0px';
+    field.style.height = (field.scrollHeight + 2) + 'px';
+    const height = form.scrollHeight + 8;
+    if (height !== lastHeight) {
+      lastHeight = height;
+      window.ipc.postMessage(JSON.stringify({type:'resize', height}));
+    }
+  }
+  field.addEventListener('input', () => {
+    save.disabled = !field.value.trim();
+    fit();
+    post('input');
+  });
+  new ResizeObserver(fit).observe(document.body);
   document.querySelector('form').onsubmit = event => { event.preventDefault(); if (field.value.trim()) post('save'); };
   document.querySelector('button[type=button]').onclick = () => post('cancel');
   field.onkeydown = event => {

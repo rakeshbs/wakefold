@@ -22,18 +22,12 @@ impl DialogBounds {
 }
 
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(tag = "type", rename_all = "lowercase")]
 pub(in crate::servers) enum DialogAction {
-    Input,
-    Save,
+    Input { text: String },
+    Save { text: String },
     Cancel,
-}
-
-#[derive(serde::Deserialize)]
-struct DialogMessage {
-    #[serde(rename = "type")]
-    action: DialogAction,
-    text: String,
+    Resize { height: u16 },
 }
 
 pub(super) struct ReviewDialog {
@@ -55,12 +49,12 @@ impl HtmlSurface {
         let session = self.picker_session.context("Missing edit session")?;
         let colors = crate::theme::palette(cx);
         let hex = |color: u32| format!("#{color:06x}");
-        let config = serde_json::json!({"label":label,"colors":{
+        let config = serde_json::json!({"label":label,"reduced":cx.reduce_motion(),"colors":{
             "text":hex(colors.text), "muted":hex(colors.muted), "border":hex(colors.border),
             "accent":hex(colors.accent), "on-accent":hex(colors.on_accent), "surface":hex(colors.surface)
         }}).to_string().replace('<', "\\u003c");
         let page = include_str!("../review_dialog.html").replace("__DIALOG__", &config);
-        let (tx, mut rx) = mpsc::unbounded_channel::<DialogMessage>();
+        let (tx, mut rx) = mpsc::unbounded_channel::<DialogAction>();
         let builder = wry::WebViewBuilder::new()
             .with_incognito(true)
             .with_transparent(true)
@@ -96,7 +90,7 @@ impl HtmlSurface {
                     {
                         return false;
                     }
-                    s.review_dialog_action(selection, message.action, message.text, cx);
+                    s.review_dialog_action(selection, message, cx);
                     true
                 });
                 if !matches!(current, Ok(true)) {
@@ -131,9 +125,18 @@ impl HtmlSurface {
         }
     }
 
+    pub(in crate::servers) fn resize_dialog(
+        &self,
+        selection: u64,
+        height: u16,
+        cx: &mut Context<Servers>,
+    ) {
+        self.update_picker(Some(PickerCommand::Resize { selection, height }), cx);
+    }
+
     pub(in crate::servers) fn clear_dialog(&mut self, selection: u64, cx: &mut Context<Servers>) {
         self.dismiss_dialog(cx);
-        self.update_picker(Some(selection), cx);
+        self.update_picker(Some(PickerCommand::Clear { selection }), cx);
     }
 }
 
@@ -168,7 +171,7 @@ mod tests {
             serde_json::from_str::<PickerMessage>(r#"{"type":"save","text":"example"}"#).is_err()
         );
         assert!(
-            serde_json::from_str::<DialogMessage>(
+            serde_json::from_str::<DialogAction>(
                 r#"{"type":"review-position","selection":1,"bounds":null}"#
             )
             .is_err()

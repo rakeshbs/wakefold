@@ -19,6 +19,14 @@ mod dialog;
 pub(super) use dialog::{DialogAction, DialogBounds};
 
 #[cfg(target_os = "macos")]
+#[derive(serde::Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum PickerCommand {
+    Clear { selection: u64 },
+    Resize { selection: u64, height: u16 },
+}
+
+#[cfg(target_os = "macos")]
 enum ReviewEvent {
     Loaded,
     Picker(PickerMessage),
@@ -295,13 +303,13 @@ impl HtmlSurface {
     }
 
     #[cfg(target_os = "macos")]
-    fn update_picker(&self, clear: Option<u64>, cx: &mut Context<Servers>) {
+    fn update_picker(&self, command: Option<PickerCommand>, cx: &mut Context<Servers>) {
         if let Some(view) = &self.view {
             let portraits = self
                 .picker_session
                 .and(self.portraits.as_ref())
                 .map(|(_, portraits)| portraits);
-            let args = serde_json::json!([self.picker_session, portraits, self.reduced, clear]);
+            let args = serde_json::json!([self.picker_session, portraits, self.reduced, command]);
             let script = format!("window.setWakefoldReview?.(...{args})");
             let _ = view.update(cx, |view, _| view.raw().evaluate_script(&script));
         }

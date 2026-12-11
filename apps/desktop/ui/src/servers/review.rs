@@ -140,16 +140,19 @@ impl Servers {
         &mut self,
         selection: u64,
         action: html::DialogAction,
-        text: String,
         cx: &mut Context<Self>,
     ) {
         let Some(review) = &mut self.review else {
             return;
         };
-        review.input = text;
         match action {
-            html::DialogAction::Input => {}
-            html::DialogAction::Save => {
+            html::DialogAction::Resize { height } => {
+                self.html.resize_dialog(selection, height, cx);
+                return;
+            }
+            html::DialogAction::Input { text } => review.input = text,
+            html::DialogAction::Save { text } => {
+                review.input = text;
                 review.save_note();
                 self.html.clear_dialog(selection, cx);
             }
