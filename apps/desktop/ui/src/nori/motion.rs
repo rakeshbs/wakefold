@@ -51,11 +51,19 @@ pub(crate) struct Intent {
     pub looking_at: Gaze,
     /// Paying attention to the person, as when they type or Nori asks them.
     pub attentive: bool,
+    /// Also detects edits that leave the caret in the same position.
+    pub composer_edit: u64,
     /// Running a tool, which squints the eyes a little.
     pub tool: bool,
     /// Holding still, as on a turn that has finished.
     pub frozen: bool,
     pub work: Option<Work>,
+}
+
+impl Intent {
+    fn listening(&self) -> bool {
+        self.activity == Activity::Idle && self.attentive && self.expression == Expression::Neutral
+    }
 }
 
 /// One part of the sheet a poke can land on.
@@ -168,6 +176,7 @@ pub(crate) struct Motion {
     pub reduced: bool,
     /// When the gaze shifted to a new task, independent of progress updates.
     focus_at: f32,
+    listen_until: f32,
     cue: Option<Playing>,
     seen: VecDeque<String>,
     blinks: BlinkSchedule,
@@ -229,6 +238,7 @@ impl Motion {
             time: 0.,
             reduced: false,
             focus_at: f32::NEG_INFINITY,
+            listen_until: f32::NEG_INFINITY,
             cue: None,
             seen: VecDeque::new(),
             blinks,
@@ -273,6 +283,14 @@ impl Motion {
                 self.time
             };
             self.blinks.defer(self.time + 1.);
+        }
+        if next.listening() && !self.reduced {
+            if self.time >= self.listen_until {
+                self.focus_at = self.time;
+            }
+            self.listen_until = self.time + 0.85;
+        } else {
+            self.listen_until = f32::NEG_INFINITY;
         }
         if next.activity != Activity::Idle {
             self.entered_at = None;
@@ -362,7 +380,7 @@ impl Motion {
         if busy
             || !self.moving()
             || self.intent.activity != Activity::Idle
-            || self.intent.attentive
+            || self.time < self.listen_until + 0.22
             || !self.clicked.is_empty()
             || self.transport != (0., 0.)
         {
@@ -410,7 +428,7 @@ impl Motion {
             (22., 0.32)
         } else if intent.expression == Expression::Happy || self.lingering_happy() {
             (10., 0.15)
-        } else if intent.attentive {
+        } else if self.following_caret(0.22) {
             (16., 0.3)
         } else if self.reading_tool() && self.focus_age() >= 0.22 {
             (19., 0.32)
@@ -426,7 +444,7 @@ impl Motion {
         };
         let mut folds = if intent.activity == Activity::Paused {
             vec![Fold::strip(Place::Bottom, 14., 0., 0.12, 1.)]
-        } else if intent.activity == Activity::Idle && !intent.attentive {
+        } else if intent.activity == Activity::Idle && !self.following_caret(0.) {
             self.clicked.clone()
         } else {
             Vec::new()
@@ -523,6 +541,7 @@ impl Motion {
         self.reduced = reduced;
         if reduced {
             self.focus_at = f32::NEG_INFINITY;
+            self.listen_until = f32::NEG_INFINITY;
             self.touch_attention_until = 0.;
             self.entered_at = None;
             self.blinks.reset();
@@ -598,6 +617,8 @@ impl Motion {
                 x: ((self.contact_point.0 - 70.) / 38.).clamp(-1., 1.),
                 y: ((self.contact_point.1 - 75.) / 50.).clamp(-1., 1.),
             }
+        } else if self.intent.listening() && !self.following_caret(0.) {
+            Gaze::default()
         } else if let Some((x, y)) = self
             .cue
             .as_ref()
@@ -625,16 +646,11 @@ impl Motion {
         }
     }
 
-    /// How much Nori is reading what the person types below it.
-    fn reading(&self) -> f32 {
-        if self.intent.attentive
-            && self.intent.expression != Expression::Curious
+    /// The eyes lead the turn to the caret and the return to eye contact.
+    fn following_caret(&self, delay: f32) -> bool {
+        self.focus_age() >= delay
+            && self.time < self.listen_until + delay
             && self.time >= self.touch_attention_until
-        {
-            ((self.intent.looking_at.y - 0.35) / 0.3).clamp(0., 1.)
-        } else {
-            0.
-        }
     }
 
     fn moving(&self) -> bool {
@@ -663,8 +679,12 @@ impl Motion {
             Some(Action::Peek) => direction,
             _ => 1.,
         };
-        let reading = self.reading();
-        let gaze_x = intent.looking_at.x.clamp(-1., 1.);
+        let listening = self.following_caret(0.1);
+        let gaze_x = if listening {
+            intent.looking_at.x.clamp(-1., 1.)
+        } else {
+            0.
+        };
         let entrance = self.entrance();
         let awake = entrance.map_or(1., |e| e.awaken);
         let weight = entrance.map_or(1., |e| e.gesture_weight);
@@ -678,6 +698,8 @@ impl Motion {
             7.
         } else if intent.activity == Activity::Stopped {
             2.
+        } else if listening {
+            3.
         } else if thinking {
             -1.5
         } else {
@@ -693,8 +715,8 @@ impl Motion {
             -3.
         } else if thinking {
             5. * direction
-        } else if intent.attentive {
-            (5. * direction + gaze_x * 3.) * (1. - reading) + reading * gaze_x * 9.
+        } else if listening {
+            gaze_x * 5.
         } else {
             0.
         };
@@ -705,19 +727,11 @@ impl Motion {
             // Leaning into a trip across the window.
             + (self.transport.0 * 0.006).clamp(-12., 12.);
         Pose {
-            x: reading * gaze_x * 3. * awake
+            x: gaze_x * 2. * awake
                 + action.x * weight * gesture_direction
                 + entrance.map_or(0., |e| e.sway)
                 + shift * 1.2,
-            y: (-shift * 1.8
-                + rest_y
-                + if intent.attentive {
-                    -2. + reading * 6.
-                } else {
-                    0.
-                })
-                * awake
-                + action.y * weight,
+            y: (rest_y - shift * 1.8) * awake + action.y * weight,
             rotation: if working {
                 rotation.clamp(-8., 8.)
             } else {
@@ -740,7 +754,7 @@ impl Motion {
             || (intent.expression == Expression::Asleep && cue == Some(Action::Celebrate));
         let attention = self.attention();
         let direction = self.attention_direction();
-        let reading = self.reading();
+        let listening = self.following_caret(0.);
         let scanning = self.reading_tool();
         let nod = self
             .cue
@@ -791,9 +805,9 @@ impl Motion {
                     0.
                 },
             // gaze x: the eyes within the face
-            ax * if scanning { 3. } else { 1.5 + 1.5 * reading },
+            ax * if scanning || listening { 3. } else { 1.5 },
             // gaze y
-            ay * (1.6 + 0.8 * reading) + nod * 0.9 * (1. - reading),
+            ay * if listening { 2.4 } else { 1.6 } + nod * 0.9,
             // eye width
             if curious { 1.08 } else { 1. } + joy * 0.13,
             // eye height
@@ -814,7 +828,7 @@ impl Motion {
             } else {
                 1.
             }) * (1. - joy * 0.65)
-                * (1. - reading * 0.08),
+                * if listening { 0.92 } else { 1. },
             // smile
             if sleeping {
                 0.25
@@ -846,7 +860,7 @@ impl Motion {
                 1.
             } else if considering {
                 0.55
-            } else if intent.attentive {
+            } else if listening {
                 0.4
             } else {
                 0.
@@ -875,16 +889,16 @@ impl Motion {
         if self.reduced {
             return (0., 0.);
         }
-        let reading = self.reading();
         let bend = (if self.intent.expression == Expression::Curious {
             -4.5 * self.attention_direction()
+        } else if self.following_caret(0.22) {
+            -self.intent.looking_at.x.clamp(-1., 1.) * 2.
         } else {
             0.
-        }) - reading * self.intent.looking_at.x.clamp(-1., 1.) * 3.2
-            + (-self.body.rotation.velocity * 0.16
-                - self.body.x.velocity * 0.4
-                - self.transport_accel * 0.0002)
-                .clamp(-9., 9.);
+        }) + (-self.body.rotation.velocity * 0.16
+            - self.body.x.velocity * 0.4
+            - self.transport_accel * 0.0002)
+            .clamp(-9., 9.);
         let curl = (self.body.y.velocity * 0.065 + self.body.sy.velocity * 8.).clamp(-5.5, 5.5);
         (bend, curl)
     }
@@ -1041,6 +1055,38 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listening_returns_to_eye_contact_even_while_the_composer_has_focus() {
+        let mut m = Motion::new(Intent::default(), 0);
+        let mut typed = Intent {
+            attentive: true,
+            composer_edit: 1,
+            looking_at: Gaze { x: -0.8, y: 0.7 },
+            ..Intent::default()
+        };
+        m.set_intent(typed.clone());
+        run(&mut m, 0.0834);
+        assert!(m.face.gaze_x.position < -0.7);
+        assert_eq!(m.body.rotation.position, 0.);
+        run(&mut m, 0.6);
+        assert!(m.body.rotation.position < -3.);
+        // A replacement at the same column is still typing.
+        typed.composer_edit += 1;
+        m.set_intent(typed.clone());
+        run(&mut m, 0.5);
+        assert!(m.look().x < -0.7);
+        for _ in 0..90 {
+            m.set_intent(typed.clone());
+            m.advance(1. / 60.);
+        }
+        assert!(m.look().x.abs() < 0.01 && m.look().y.abs() < 0.01);
+        assert!(m.body.rotation.near(0., 0.01));
+        typed.composer_edit += 1;
+        m.set_intent(typed);
+        run(&mut m, 0.5);
+        assert!(m.look().x < -0.7);
+    }
 
     #[test]
     fn reading_along_turns_smoothly_and_keeps_its_corner() {

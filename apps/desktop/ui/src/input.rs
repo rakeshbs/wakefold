@@ -38,6 +38,7 @@ pub struct TextInput {
     masked: bool,
     focus_handle: FocusHandle,
     content: SharedString,
+    pub(crate) edit_revision: u64,
     scroll_x: Pixels,
     placeholder: SharedString,
     selected_range: Range<usize>,
@@ -366,6 +367,7 @@ impl EntityInputHandler for TextInput {
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
+        self.edit_revision = self.edit_revision.wrapping_add(1);
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         if let Some(m) = &mut self.multiline {
             m.reveal_caret = true;
@@ -391,6 +393,7 @@ impl EntityInputHandler for TextInput {
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
+        self.edit_revision = self.edit_revision.wrapping_add(1);
         if !new_text.is_empty() {
             self.marked_range = Some(range.start..range.start + new_text.len());
         } else {
@@ -730,6 +733,7 @@ impl TextInput {
             masked: false,
             focus_handle: cx.focus_handle(),
             content: "".into(),
+            edit_revision: 0,
             scroll_x: px(0.),
             placeholder: placeholder.into(),
             selected_range: 0..0,

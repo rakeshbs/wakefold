@@ -565,6 +565,7 @@ impl Servers {
                 Intent {
                     attentive: true,
                     looking_at: Gaze { x, y },
+                    composer_edit: input.edit_revision,
                     ..Intent::default()
                 }
             });
