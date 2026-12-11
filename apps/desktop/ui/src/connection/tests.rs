@@ -31,6 +31,48 @@ fn historical_activity_tolerates_untyped_tool_fields() {
     assert!(Vec::<Run>::deserialize(&snapshot).is_err());
 }
 
+#[test]
+fn only_new_journal_events_request_fresh_data() {
+    let event = |kind: &str, data| Event {
+        sequence: 5,
+        run_id: 1,
+        event: EventBody {
+            kind: kind.into(),
+            data,
+        },
+    };
+    for change in [
+        event("artifact_published", json!({})),
+        event("wait_started", json!({"on":"Message"})),
+        event("woken", json!({"payload":{"option_id":"b"}})),
+        event("tool_call_completed", json!({"value":{"kind":"ui_openui"}})),
+        event("tool_call_completed", json!({"value":{"run_id":2}})),
+    ] {
+        assert!(change.refresh_after(4, None).snapshot);
+        assert!(!change.refresh_after(5, None).snapshot);
+        assert!(!change.refresh_after(4, None).dashboards);
+    }
+    let preview = event(
+        "tool_call_completed",
+        json!({"value":{"kind":"artifact_preview"}}),
+    );
+    assert!(preview.refresh_after(4, None).dashboards);
+    assert!(!preview.refresh_after(4, None).snapshot);
+    assert!(!preview.refresh_after(5, None).dashboards);
+
+    let call = json!({
+        "id":"doc", "name":"openconnector.execute_action",
+        "arguments":{"arguments":{"action":"googledocs.update"}}
+    });
+    let completion = event("tool_call_completed", json!({"call_id":"doc"}));
+    assert!(
+        completion
+            .refresh_after(4, google_doc_call_id(&call))
+            .snapshot
+    );
+    assert!(!completion.refresh_after(4, Some("other")).snapshot);
+}
+
 pub(crate) fn http_fixture(address: SocketAddr) -> Result<Daemon> {
     Ok(Daemon {
         url: Url::parse(&format!("http://{address}/"))?,

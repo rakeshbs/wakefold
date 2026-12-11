@@ -162,6 +162,50 @@ enum EventFrame {
     Live(LiveReply),
 }
 
+/// Changes to server-side data that the journal alone cannot supply.
+#[derive(Default)]
+struct Refresh {
+    snapshot: bool,
+    dashboards: bool,
+}
+
+impl Event {
+    fn refresh_after(&self, saved_sequence: u64, google_doc_call: Option<&str>) -> Refresh {
+        if self.sequence <= saved_sequence {
+            return Refresh::default();
+        }
+        let data = &self.event.data;
+        let mut refresh = Refresh::default();
+        match self.event.kind.as_str() {
+            "tool_call_completed" => {
+                let value = &data["value"];
+                let kind = value["kind"].as_str();
+                let child_launched = saved_sequence != 0 && value["run_id"].is_i64();
+                let doc_changed = google_doc_call.is_some_and(|id| data["call_id"] == id);
+                refresh.snapshot = child_launched
+                    || doc_changed
+                    || matches!(kind, Some("ui_comparison" | "ui_openui"));
+                refresh.dashboards = matches!(kind, Some("dashboard_draft" | "artifact_preview"));
+            }
+            "artifact_published" => refresh.snapshot = true,
+            "wait_started" => refresh.snapshot = data["on"] == "Message",
+            "woken" => refresh.snapshot = data["payload"]["option_id"].is_string(),
+            _ => {}
+        }
+        refresh
+    }
+}
+
+fn google_doc_call_id(call: &Value) -> Option<&str> {
+    let action = call.pointer("/arguments/arguments/action")?.as_str()?;
+    if tool_name(call) == Some("openconnector.execute_action")
+        && (action.starts_with("googledocs.") || !action.contains('.'))
+    {
+        return call["id"].as_str();
+    }
+    None
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ArtifactRevision {
     pub artifact_id: i64,
@@ -658,14 +702,11 @@ impl Daemon {
             time::sleep(Duration::from_secs(2)).await;
         }
     }
-    async fn follow(
+    async fn initial_snapshot(
         &self,
         chat: Option<Uuid>,
-        run: Option<i64>,
-        after: &mut u64,
-        complete: &mut bool,
         updates: &mpsc::Sender<Update>,
-    ) -> Result<()> {
+    ) -> Result<Update> {
         #[derive(Deserialize)]
         struct Catalog {
             models: Vec<String>,
@@ -687,6 +728,18 @@ impl Daemon {
             }
             _ => {}
         }
+        Ok(snapshot)
+    }
+
+    async fn follow(
+        &self,
+        chat: Option<Uuid>,
+        run: Option<i64>,
+        after: &mut u64,
+        complete: &mut bool,
+        updates: &mpsc::Sender<Update>,
+    ) -> Result<()> {
+        let snapshot = self.initial_snapshot(chat, updates).await?;
         let selected = match &snapshot {
             Update::Snapshot { runs, .. } => runs.iter().find(|r| Some(r.run_id) == run),
             _ => None,
@@ -736,41 +789,18 @@ impl Daemon {
                             }
                             let sequence = event.sequence;
                             let terminal = matches!(event.event.kind.as_str(), "run_finished" | "run_failed" | "run_stopped");
-                            let child_launched = saved_sequence != 0 && sequence > saved_sequence
-                                && event.event.kind == "tool_call_completed"
-                                && event.event.data["value"]["run_id"].is_i64();
-                            let dashboard_changed = sequence > saved_sequence
-                                && event.event.kind == "tool_call_completed"
-                                && matches!(event.event.data["value"]["kind"].as_str(), Some("dashboard_draft" | "artifact_preview"));
+                            // A replayed start can identify a completion after the snapshot.
                             if event.event.kind == "tool_call_started" {
-                                let call = &event.event.data["call"];
-                                google_doc_call = call["id"].as_str().filter(|_| {
-                                    tool_name(call) == Some("openconnector.execute_action")
-                                        && call.pointer("/arguments/arguments/action").and_then(Value::as_str)
-                                            .is_some_and(|action| action.starts_with("googledocs.") || !action.contains('.'))
-                                }).map(str::to_owned);
+                                google_doc_call = google_doc_call_id(&event.event.data["call"]).map(str::to_owned);
                             }
-                            let google_doc_changed = sequence > saved_sequence
-                                && event.event.kind == "tool_call_completed"
-                                && google_doc_call.as_deref().is_some_and(|id| event.event.data["call_id"] == id);
-                            let published = sequence > saved_sequence && event.event.kind == "artifact_published";
-                            let ui_changed = sequence > saved_sequence && match event.event.kind.as_str() {
-                                "tool_call_completed" => matches!(
-                                    event.event.data["value"]["kind"].as_str(),
-                                    Some("ui_comparison" | "ui_openui")
-                                ),
-                                "wait_started" => event.event.data["on"] == "Message",
-                                "woken" => event.event.data["payload"]["option_id"].is_string(),
-                                _ => false,
-                            };
+                            let changes = event.refresh_after(saved_sequence, google_doc_call.as_deref());
                             updates.send(Update::Event(event)).await?;
                             *after = sequence;
                             *complete |= terminal;
-                            if child_launched || ui_changed || published || google_doc_changed {
-                                // The live journal signals when a projected run record changes.
+                            if changes.snapshot {
                                 updates.send(self.snapshot(chat).await?).await?;
                             }
-                            if dashboard_changed {
+                            if changes.dashboards {
                                 self.refresh_dashboards(chat, &mut dashboards, updates).await?;
                             }
                         }
