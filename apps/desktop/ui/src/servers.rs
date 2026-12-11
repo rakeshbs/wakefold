@@ -1136,7 +1136,10 @@ impl Servers {
                         .flex_none(),
                 );
             }
-            let status = c.state_label();
+            // The checkmark is enough for a completed chat in the sidebar.
+            let status = c
+                .state_label()
+                .filter(|_| c.latest_status.as_deref() != Some("completed"));
             let (icon, ink) = c.state_style(colors);
             let row_height = if status.is_some() { 44. } else { height::ROW };
             let title = c.title.as_deref().unwrap_or("Empty chat");
@@ -1814,7 +1817,16 @@ mod tests {
             };
             assert!(top(8) < top(9) && top(9) < top(6) && top(6) < top(7));
             if prefix == "chat-state" {
-                assert!(top(7) < top(0));
+                let working_top = top(7);
+                let done = cx
+                    .debug_bounds("chat-row-00000000-0000-0000-0000-000000000000")
+                    .unwrap();
+                assert!(working_top < done.top());
+                assert_eq!(done.size.height, px(height::ROW));
+                assert!(
+                    cx.debug_bounds("chat-state-00000000-0000-0000-0000-000000000000")
+                        .is_none()
+                );
             } else {
                 assert!(
                     cx.debug_bounds("resume-00000000-0000-0000-0000-000000000000")

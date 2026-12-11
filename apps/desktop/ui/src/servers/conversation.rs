@@ -1871,7 +1871,8 @@ impl Servers {
                 activity::Phase::WaitingForMessage => "Nori is waiting for a message",
                 activity::Phase::Waiting => "Nori is waiting",
                 activity::Phase::Queued => "Nori is queued",
-                _ => "Nori is working",
+                // Active work is already described next to the portrait.
+                _ => "",
             }
         } else if !self.conversation.loaded {
             "Loading chat…"
@@ -1982,17 +1983,21 @@ impl Servers {
                 row()
                     .px_1()
                     .gap_2()
-                    .child(dot(if ready { colors.accent } else { colors.warning }))
-                    .child(
-                        label(
-                            if ready { "Ready" } else { status },
-                            text::CAPTION,
-                            colors.muted,
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .truncate(),
-                    )
+                    .justify_end()
+                    .when(!ready || can_send, |row| {
+                        row.child(dot(if ready { colors.accent } else { colors.warning }))
+                            .child(
+                                label(
+                                    if ready { "Ready" } else { status },
+                                    text::CAPTION,
+                                    colors.muted,
+                                )
+                                .debug_selector(|| "composer-status".into())
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                            )
+                    })
                     .children(picker)
                     .when(can_send, |row| {
                         row.child(label(
@@ -3130,6 +3135,7 @@ mod tests {
         assert!(author.right() < phase.left() && phase.right() < summary.left());
         assert!((author.center().y - phase.center().y).abs() <= px(1.));
         assert!(cx.debug_bounds("events-1").is_none());
+        assert!(cx.debug_bounds("composer-status").is_none());
         assert!(cx.debug_bounds("activity-progress-1-2").is_some());
         assert!(cx.debug_bounds("child-2").is_some());
 
@@ -3140,6 +3146,7 @@ mod tests {
             })
         });
         cx.run_until_parked();
+        assert!(cx.debug_bounds("composer-status").is_some());
         assert!(cx.debug_bounds("activity-progress-1-2").is_none());
         assert!(cx.debug_bounds("child-2").is_none());
         let disclosure = cx.debug_bounds("activity-1").unwrap();
