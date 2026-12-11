@@ -102,8 +102,11 @@ impl Servers {
             self.watch(cx);
         }
         self.sync_conversation(cx);
-        for (&id, &revision) in &changes.published {
-            self.open_publication(id, revision, cx);
+        // A new publication stays in the file list while the user inspects a run.
+        if self.inspected_run().is_none() {
+            for (&id, &revision) in &changes.published {
+                self.open_publication(id, revision, cx);
+            }
         }
         self.sync_google_docs(cx);
         self.sync_artifact_review(cx);

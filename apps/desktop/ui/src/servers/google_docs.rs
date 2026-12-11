@@ -74,7 +74,7 @@ impl Servers {
         if !self.chat_visible() {
             return;
         }
-        if let Some(slot) = new.filter(|_| live) {
+        if let Some(slot) = new.filter(|_| live && self.inspected_run().is_none()) {
             self.open_panel(Panel::GoogleDoc(slot), cx);
         } else if let Some(Panel::GoogleDoc(slot)) = self.dock.active {
             self.load_google_doc(slot, cx);

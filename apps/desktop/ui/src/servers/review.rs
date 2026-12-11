@@ -331,7 +331,7 @@ impl Servers {
         if let Some(revised) = revised {
             let showing = self.dock.active == Some(review.panel);
             self.review = None;
-            if showing {
+            if showing && self.inspected_run().is_none() {
                 self.open_panel(Panel::File(id, revised), cx);
             }
         } else if run.finished() {

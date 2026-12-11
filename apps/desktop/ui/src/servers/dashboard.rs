@@ -110,7 +110,9 @@ impl Servers {
         self.dashboard.initialized = true;
         if let Some(Panel::Dashboard(slot)) = self.dock.active {
             self.select_dashboard(slot, cx);
-        } else if let Some(draft) = arrived {
+        } else if let Some(draft) = arrived
+            && self.inspected_run().is_none()
+        {
             self.open_dashboard(&draft, cx);
         }
     }

@@ -60,7 +60,6 @@ impl Servers {
             .active_root()
             .filter(|r| r.status == "paused")
             .map(|r| r.run_id);
-        let inspected_at_send = self.run;
         let draft = self
             .conversation
             .drafts
@@ -77,7 +76,7 @@ impl Servers {
         cx.spawn(async move |view, cx| {
             let result = post.await.map_err(anyhow::Error::from).and_then(|v| v);
             let _ = view.update(cx, |s, cx| {
-                s.prompt_posted(&key, request, inspected_at_send, result, cx);
+                s.prompt_posted(&key, request, result, cx);
             });
         })
         .detach();
@@ -89,7 +88,6 @@ impl Servers {
         &mut self,
         key: &(String, Uuid),
         request: Uuid,
-        inspected_at_send: Option<i64>,
         result: Result<i64>,
         cx: &mut Context<Self>,
     ) {
@@ -102,11 +100,13 @@ impl Servers {
             return;
         };
         match result {
-            Ok(run) if visible && self.run == inspected_at_send => {
-                self.run = Some(run);
-                self.events.clear();
-                self.remember_chat(None);
-                self.watch(cx);
+            Ok(run) if visible => {
+                // Refresh the chat for confirmation without closing an inspection.
+                if self.inspected_run().is_some() || self.run == Some(run) {
+                    self.watch(cx);
+                } else {
+                    self.follow_run(Some(run), cx);
+                }
             }
             Ok(_) => draft.sending = false,
             Err(error) => {
@@ -146,15 +146,6 @@ impl Servers {
             draft.error = None;
         }
         self.resolve_submission(server, chat, Some(accepted_id));
-        if self
-            .profiles
-            .locations
-            .get(server)
-            .and_then(|l| l.inspected_child)
-            .is_none()
-        {
-            self.follow_run(Some(accepted_id), cx);
-        }
     }
 
     fn resolve_submission(&mut self, server: &str, chat: Uuid, accepted_run: Option<i64>) {

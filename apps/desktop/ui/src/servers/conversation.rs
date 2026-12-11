@@ -383,9 +383,34 @@ impl Servers {
             self.events.clear();
             self.conversation.show_events = false;
             self.watch(cx);
+            cx.notify();
         }
-        cx.notify();
     }
+
+    fn is_child_run(&self, id: i64) -> bool {
+        self.runs
+            .iter()
+            .any(|r| r.run_id == id && r.parent_agent_id.is_some())
+    }
+
+    pub(super) fn inspected_run(&self) -> Option<i64> {
+        if self.conversation.show_events
+            && let Some(id) = self.run
+            && self.runs.iter().any(|r| r.run_id == id)
+        {
+            return Some(id);
+        }
+        match self.dock.active {
+            Some(Panel::Child(id)) if self.is_child_run(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn follow_conversation(&mut self, cx: &mut Context<Self>) {
+        let target = self.inspected_run().or_else(|| self.latest_root());
+        self.follow_run(target, cx);
+    }
+
     pub(super) fn latest_root(&self) -> Option<i64> {
         self.runs
             .iter()
@@ -398,7 +423,8 @@ impl Servers {
             return;
         };
         self.ensure_draft(cx);
-        if !self.conversation.loaded {
+        let opening = !self.conversation.loaded;
+        if opening {
             self.conversation.transcript.follow_latest();
             let keys = self
                 .runs
@@ -428,25 +454,16 @@ impl Servers {
         }
         self.conversation.loaded = true;
         self.confirm_submission(&server, chat, cx);
-        if self
-            .run
-            .is_none_or(|id| !self.runs.iter().any(|r| r.run_id == id))
+        // Restore a saved panel once. From then on the visible UI owns the selection.
+        if opening
+            && let Some(location) = self.profiles.locations.get(&server)
+            && location.chat_id == chat
+            && let Some(child) = location.inspected_child
+            && self.is_child_run(child)
         {
-            let child = self
-                .profiles
-                .locations
-                .get(&server)
-                .and_then(|l| l.inspected_child)
-                .filter(|id| {
-                    self.runs
-                        .iter()
-                        .any(|r| r.run_id == *id && r.parent_agent_id.is_some())
-                });
-            if let Some(id) = child {
-                self.open_panel(Panel::Child(id), cx);
-            } else {
-                self.follow_run(self.latest_root(), cx);
-            }
+            self.open_panel(Panel::Child(child), cx);
+        } else {
+            self.follow_conversation(cx);
         }
     }
     pub(super) fn busy(&self) -> bool {
@@ -954,10 +971,12 @@ impl Servers {
         self.run == Some(run) && self.conversation.show_events
     }
     fn toggle_events(&mut self, run: i64, cx: &mut Context<Self>) {
-        let open = self.events_open(run);
-        self.follow_run(Some(run), cx);
-        self.conversation.show_events = !open;
-        if !open {
+        if self.events_open(run) {
+            self.conversation.show_events = false;
+            self.follow_conversation(cx);
+        } else {
+            self.follow_run(Some(run), cx);
+            self.conversation.show_events = true;
             self.conversation.open(format!("events-{run}"));
         }
         cx.notify();
@@ -2155,6 +2174,91 @@ mod tests {
                 assert!(!draft.sending);
                 assert_eq!(server.chat, Some(chat));
             })
+        });
+    }
+
+    #[gpui::test]
+    fn follows_new_turns_unless_inspecting_a_run(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        cx.new(|cx| {
+            let mut s = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
+            s.load = None;
+            let chat = Uuid::new_v4();
+            s.select_chat(chat, cx);
+            s.apply(snapshot(vec![run(1)]), cx);
+            assert_eq!(s.run, Some(1));
+            let version = s.watch_version;
+
+            let mut next = run(2);
+            next.status = "runnable".into();
+            next.outcome = None;
+            next.latest_event = "model_call_requested".into();
+            next.latest_sequence = 2;
+            s.apply(snapshot(vec![run(1), next.clone()]), cx);
+            assert_eq!(s.run, Some(2));
+            s.apply(snapshot(vec![run(1), next]), cx);
+            assert_eq!(s.watch_version, version + 1);
+            s.apply(
+                Update::LiveReply(wakefold_chat_ui::LiveReply {
+                    run_id: 2,
+                    live_reply: Some(wakefold_chat_ui::ReplyDraft {
+                        request_sequence: 2,
+                        text: "From another client".into(),
+                        ..Default::default()
+                    }),
+                }),
+                cx,
+            );
+            assert_eq!(
+                s.conversation.live_reply(&s.runs[1]).unwrap().text,
+                "From another client"
+            );
+
+            s.toggle_events(1, cx);
+            s.apply(snapshot(vec![run(1), run(2), run(3)]), cx);
+            assert!(s.events_open(1));
+            s.toggle_events(1, cx);
+            assert_eq!(s.run, Some(3));
+
+            let mut child = run(4);
+            child.agent_id = 2;
+            child.parent_agent_id = Some(1);
+            child.spawned_by_run_id = Some(3);
+            s.apply(snapshot(vec![run(3), child.clone()]), cx);
+            s.open_panel(Panel::Child(4), cx);
+            let turns = vec![run(3), child, run(5)];
+            let mut published = snapshot(turns.clone());
+            if let Update::Snapshot { artifacts, .. } = &mut published {
+                artifacts.push(crate::connection::ArtifactRevision {
+                    artifact_id: 1,
+                    revision: 1,
+                    run_id: 5,
+                    title: "Report".into(),
+                    filename: "report.txt".into(),
+                    media_type: "text/plain".into(),
+                    size_bytes: 0,
+                });
+            }
+            s.apply(published, cx);
+            assert_eq!(s.dock.active, Some(Panel::Child(4)));
+            assert_eq!(s.run, Some(4));
+            s.toggle_events(3, cx);
+            s.apply(snapshot(turns.clone()), cx);
+            assert!(s.events_open(3));
+            s.toggle_events(3, cx);
+            assert_eq!(s.run, Some(4));
+
+            s.reset_chat_view(Some(chat), cx);
+            s.apply(snapshot(turns), cx);
+            assert_eq!(s.dock.active, Some(Panel::Child(4)));
+            assert_eq!(s.run, Some(4));
+            s.apply(snapshot(vec![run(5)]), cx);
+            assert_eq!(s.run, Some(5));
+            s
         });
     }
 
