@@ -53,7 +53,7 @@ const COLLAPSED_SIDEBAR_WIDTH: f32 = 76.;
 /// Nori's size on the welcome, and beside a turn.
 const WELCOME_SIZE: (f32, f32) = (138., 124.);
 const PORTRAIT_SIZE: (f32, f32) = (58., 50.);
-const CHAT_HEADER_HEIGHT: f32 = 66.;
+const CHAT_HEADER_HEIGHT: f32 = 56.;
 
 enum Status {
     Connecting,
@@ -1572,16 +1572,35 @@ impl Render for Servers {
         if chat_visible {
             let selected = self.dock.active.is_some();
             buttons = buttons.child(crate::motion::pressable(
-                action(colors, "chat-workspace", "Workspace", false)
-                    .flex_row_reverse()
-                    .gap_2()
-                    .child(Icon::Folder.draw(15., colors.accent))
-                    .when(selected, |button| {
-                        button
-                            .text_color(rgb(colors.artifact))
-                            .border_color(rgb(colors.artifact))
-                            .bg(gpui::rgba((colors.artifact << 8) | 0x26))
+                hit("chat-workspace")
+                    .role(gpui::Role::Button)
+                    .aria_label(if selected {
+                        "Close workspace"
+                    } else {
+                        "Open workspace"
                     })
+                    .flex_none()
+                    .gap_2()
+                    .px_2()
+                    .h(px(height::BUTTON))
+                    .hover(move |s| s.bg(rgb(colors.tint)))
+                    .child(Icon::Folder.draw(
+                        15.,
+                        if selected {
+                            colors.artifact
+                        } else {
+                            colors.secondary
+                        },
+                    ))
+                    .child(label(
+                        "Workspace",
+                        text::UI,
+                        if selected {
+                            colors.artifact
+                        } else {
+                            colors.muted
+                        },
+                    ))
                     .tooltip(move |window, cx| {
                         gpui::component::tooltip::Tooltip::new(if selected {
                             "Close workspace"

@@ -31,7 +31,7 @@ impl Artifacts {
     }
 }
 
-fn document_extension(name: &str) -> Option<String> {
+pub(super) fn document_extension(name: &str) -> Option<String> {
     if name == web_app::FILENAME {
         return None;
     }
@@ -196,8 +196,6 @@ impl Servers {
             .px_3()
             .py_2()
             .rounded_lg()
-            .border_1()
-            .border_color(rgb(colors.artifact_border))
             .child(crate::motion::pressable_fill(
                 hit(format!("view-{}-{}", file.artifact_id, file.revision))
                     .min_w_0()
@@ -211,23 +209,16 @@ impl Servers {
                             .child(heading(colors, file.title.clone(), text::BODY).truncate())
                             .child(
                                 label(
-                                    format!("{} · Revision {}", file.filename, file.revision),
+                                    format!("r{} · {}", file.revision, file.filename),
                                     text::SMALL,
                                     colors.muted,
                                 )
                                 .truncate(),
                             ),
                     )
-                    .child(
-                        row()
-                            .rounded_full()
-                            .flex_none()
-                            .h(px(28.))
-                            .px_3()
-                            .items_center()
-                            .bg(rgb(colors.accent))
-                            .child(label("Open", text::UI, colors.on_accent)),
-                    )
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("Open {} revision {}", file.filename, file.revision))
+                    .child(Icon::Right.draw(15., colors.secondary))
                     .on_click(cx.listener(move |s, _, _, cx| s.open_panel(panel, cx))),
                 format!("view-{}-{}", file.artifact_id, file.revision),
                 2.,
@@ -291,8 +282,6 @@ impl Servers {
                     .px_3()
                     .py_2()
                     .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(colors.artifact_border))
                     .hover(|style| style.bg(rgb(colors.tint)))
                     .child(workspace_icon(Icon::File, 35., 18., colors))
                     .child(
@@ -313,8 +302,6 @@ impl Servers {
             list = list.child(
                 row()
                     .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(colors.artifact_border))
                     .pr_2()
                     .child(
                         hit(format!("view-dashboard-{index}"))
@@ -415,10 +402,15 @@ impl Servers {
     ) -> impl IntoElement {
         let file = file.clone();
         let colors = crate::theme::palette(cx);
-        let button = match document_extension(&file.filename).as_deref() {
-            Some("htm" | "html") => action(colors, "open-externally", "Open in browser", false),
-            _ => icon_button("open-externally", Icon::External, "Open in app", colors),
+        let title = if matches!(
+            document_extension(&file.filename).as_deref(),
+            Some("htm" | "html")
+        ) {
+            "Open in browser"
+        } else {
+            "Open in app"
         };
+        let button = icon_button("open-externally", Icon::External, title, colors);
         crate::motion::glowing(
             button.on_click(
                 cx.listener(move |s, _, _, cx| s.transfer_artifact(file.clone(), true, cx)),
@@ -436,52 +428,39 @@ impl Servers {
         cx: &mut Context<Self>,
     ) -> Div {
         let colors = crate::theme::palette(cx);
-        let Some(file) = self
+        if !self
             .artifacts
             .revisions
             .iter()
-            .find(|f| (f.artifact_id, f.revision) == (id, rev))
-        else {
+            .any(|f| (f.artifact_id, f.revision) == (id, rev))
+        {
             return label("Loading revision…", text::BODY, colors.muted);
         };
-        let pdf = matches!(preview, Some(Preview::Pdf(_)));
+
         let panel = Panel::File(id, rev);
         let mut body = column().min_w_0();
-        if !pdf {
-            let mut actions = row()
-                .gap_1()
-                .when(
-                    matches!(preview, Some(Preview::Html(_, HtmlMode::Page)))
-                        && self.html.can_review(),
-                    |actions| actions.child(self.review_button(panel, cx)),
-                )
-                .child(self.pin_artifact_button(file, cx))
-                .child(self.download_button(file, cx))
-                .when(document_extension(&file.filename).is_some(), |r| {
-                    r.child(self.open_external_button(file, cx))
-                });
-            if let Some(Preview::Html(document, _)) = preview
-                && document.app.is_some()
-            {
-                let document = document.clone();
-                actions = actions.child(
-                    action(colors, "open-app-browser", "Open in browser", false).on_click(
-                        cx.listener(move |s, _, _, cx| {
-                            s.open_html_in_browser(document.clone(), cx)
-                        }),
-                    ),
-                );
+        if let Some(Preview::Html(document, mode)) = preview {
+            body = body.p_3().gap_2();
+            let review = *mode == HtmlMode::Page && self.html.can_review();
+            if review || document.app.is_some() {
+                let actions = row()
+                    .gap_2()
+                    .flex_wrap()
+                    .when(review, |row| row.child(self.review_button(panel, cx)))
+                    .when(document.app.is_some(), |row| {
+                        let document = document.clone();
+                        row.child(
+                            action(colors, "open-app-browser", "Open in browser", false).on_click(
+                                cx.listener(move |s, _, _, cx| {
+                                    s.open_html_in_browser(document.clone(), cx)
+                                }),
+                            ),
+                        )
+                    });
+                body = body.child(actions);
             }
-            body = body.p_4().gap_3().child(
-                row()
-                    .child(
-                        heading(colors, file.filename.clone(), text::BODY)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(actions),
-            );
+        } else if !matches!(preview, Some(Preview::Pdf(_))) {
+            body = body.p(px(space::XL)).gap_3();
         }
         if let Some((a, r, msg)) = &self.artifacts.transfer
             && (*a, *r) == (id, rev)

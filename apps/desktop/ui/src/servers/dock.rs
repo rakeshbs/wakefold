@@ -289,7 +289,7 @@ impl Servers {
                     return;
                 };
                 (
-                    format!("{} · r{}", file.title, rev),
+                    format!("{} · r{}", file.filename, rev),
                     artifact_tab_icon(&file.filename),
                 )
             }
@@ -370,7 +370,10 @@ impl Servers {
         };
         let active = tab.panel;
         let mut strip = tab_strip("workspace-tabs")
-            .h(px(36.))
+            .h(px(CHAT_HEADER_HEIGHT))
+            .items_center()
+            .gap_1()
+            .px_2()
             .track_scroll(&self.dock.tab_scroll);
         for t in &self.dock.tabs {
             let panel = t.panel;
@@ -388,7 +391,12 @@ impl Servers {
                 _ => &t.title,
             };
             strip = strip.child(
-                raised_tab(selected, colors)
+                row()
+                    .h(px(34.))
+                    .flex_none()
+                    .rounded_md()
+                    .when(selected, |tab| tab.bg(rgb(colors.tint)))
+                    .hover(move |tab| tab.bg(rgb(colors.tint)))
                     .child(
                         tab_button(
                             format!("tab-{}", panel.id()),
@@ -401,6 +409,8 @@ impl Servers {
                     )
                     .child(
                         hit(format!("close-tab-{}", panel.id()))
+                            .role(gpui::Role::Button)
+                            .aria_label(format!("Close {title}"))
                             .when(selected, |button| {
                                 button.debug_selector(move || {
                                     if matches!(active, Panel::Child(_)) {
@@ -453,16 +463,29 @@ impl Servers {
             .border_l_1()
             .border_color(rgb(colors.border))
             .child(
-                row()
-                    .h(px(CHAT_HEADER_HEIGHT - 36.))
-                    .flex_none()
-                    .px_3()
-                    .justify_between()
-                    .bg(rgb(colors.background))
-                    .child(heading(colors, "Workspace", text::UI))
+                tab_rail(strip, colors)
+                    .pr_2()
+                    .when_some(
+                        if let Panel::File(id, rev) = active {
+                            self.artifacts
+                                .revisions
+                                .iter()
+                                .find(|f| (f.artifact_id, f.revision) == (id, rev))
+                        } else {
+                            None
+                        },
+                        |rail, file| {
+                            rail.child(self.pin_artifact_button(file, cx))
+                                .child(self.download_button(file, cx))
+                                .when(
+                                    super::artifacts::document_extension(&file.filename).is_some(),
+                                    |rail| rail.child(self.open_external_button(file, cx)),
+                                )
+                        },
+                    )
                     .child(
-                        icon_button("close-workspace", Icon::Close, "Close workspace", colors)
-                            .mx_2()
+                        icon_button("close-workspace", Icon::Sidebar, "Hide workspace", colors)
+                            .ml_1()
                             .hover(move |style| style.bg(rgb(colors.tint)))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 if let Some(panel) = s.dock.active {
@@ -471,24 +494,6 @@ impl Servers {
                             })),
                     ),
             )
-            .child(tab_rail(strip, colors).when(
-                matches!(tab.preview, Some(Preview::Pdf(_))),
-                |rail| {
-                    if let Panel::File(id, rev) = active
-                        && let Some(file) = self
-                            .artifacts
-                            .revisions
-                            .iter()
-                            .find(|f| (f.artifact_id, f.revision) == (id, rev))
-                    {
-                        rail.child(self.pin_artifact_button(file, cx))
-                            .child(self.download_button(file, cx))
-                            .child(self.open_external_button(file, cx))
-                    } else {
-                        rail
-                    }
-                },
-            ))
             .child(
                 if matches!(active, Panel::Dashboard(_) | Panel::GoogleDoc(_))
                     || matches!(
@@ -700,6 +705,20 @@ mod tests {
         cx.update(|_, app| assert_eq!(view.read(app).dock.active, Some(Panel::Artifacts)));
         click(cx, "view-1-1");
         cx.update(|_, app| assert_eq!(view.read(app).dock.active, Some(Panel::File(1, 1))));
+        let tab = cx.debug_bounds("tab-file-1-1").unwrap();
+        for name in [
+            "pin-artifact-1-1",
+            "Download-1-1",
+            "open-externally",
+            "close-workspace",
+        ] {
+            let action = cx.debug_bounds(name).unwrap();
+            assert!(
+                (tab.center().y - action.center().y).abs() < px(1.),
+                "{name}"
+            );
+            assert!(tab.right() <= action.left());
+        }
         click(cx, "close-workspace");
         assert!(cx.debug_bounds("workspace-panel").is_none());
 
