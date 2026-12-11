@@ -6,6 +6,8 @@ mod context;
 mod dynamic;
 pub use chrono_tz::Tz as ChatTimeZone;
 pub use dynamic::{AgentSettings, ChatTurnOptions, QueueRunError, SpawnAgent};
+pub use execution::WorkspaceExecution;
+mod execution;
 mod identity;
 mod journal;
 mod mailbox;

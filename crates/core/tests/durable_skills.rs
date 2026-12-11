@@ -446,7 +446,7 @@ fn stop_after_crash_returns_unknown_outcome() {
 }
 
 #[test]
-fn concurrent_driver_is_excluded_until_the_owner_dies() {
+fn workspace_execution_is_excluded_until_the_owner_dies() {
     const CHILD: &str = "WAKEFOLD_RUN_OWNER_TEST";
     struct HoldAtModel<'a>(&'a Path);
     #[async_trait]
@@ -485,7 +485,7 @@ fn concurrent_driver_is_excluded_until_the_owner_dies() {
     let mut owner = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "concurrent_driver_is_excluded_until_the_owner_dies",
+            "workspace_execution_is_excluded_until_the_owner_dies",
         ])
         .env(CHILD, dir.path())
         .spawn()
@@ -508,18 +508,25 @@ fn concurrent_driver_is_excluded_until_the_owner_dies() {
         &[],
         RunOptions::new(1),
     ));
+    let daemon = wakefold::WorkspaceExecution::acquire(dir.path());
     owner.kill().unwrap();
     owner.wait().unwrap();
     assert!(
         matches!(
             result,
-            Err(RunError::Journal(
-                wakefold::JournalError::AlreadyRunning { .. }
-            ))
+            Err(RunError::Journal(wakefold::JournalError::WorkspaceInUse(_)))
         ),
         "{result:?}"
     );
-    assert_eq!(other.unwrap().answer, "done");
+    assert!(matches!(
+        other,
+        Err(RunError::Journal(wakefold::JournalError::WorkspaceInUse(_)))
+    ));
+    assert!(matches!(
+        daemon,
+        Err(wakefold::JournalError::WorkspaceInUse(_))
+    ));
+    assert!(wakefold::WorkspaceExecution::acquire(dir.path()).is_ok());
     let mut recovered = store.open_journal(CHAT, "one").unwrap();
     assert_eq!(
         block_on(recovered.run_or_resume(PROMPT, &Answer, &[], RunOptions::new(1)))

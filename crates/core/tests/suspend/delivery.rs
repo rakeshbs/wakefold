@@ -153,12 +153,13 @@ impl Provider for PendingModel {
 #[tokio::test]
 async fn scheduler_polls_for_results_committed_in_another_process() {
     const EXTERNAL_STATE: &str = "WAKEFOLD_EXTERNAL_RESULT_TEST_STATE";
+    const EXTERNAL_WAIT: &str = "WAKEFOLD_EXTERNAL_RESULT_TEST_WAIT";
     if let Some(path) = std::env::var_os(EXTERNAL_STATE) {
         let mut writer = WorkspaceStore::open(path).unwrap();
-        let wait = suspended(drive(&mut writer, 2, &NoModel));
+        let wait_id = std::env::var(EXTERNAL_WAIT).unwrap();
         assert!(
             writer
-                .resolve_wait(&wait.id, WakeEvent::Webhook(json!(2)))
+                .resolve_wait(&wait_id, WakeEvent::Webhook(json!(2)))
                 .unwrap()
         );
         return;
@@ -171,7 +172,7 @@ async fn scheduler_polls_for_results_committed_in_another_process() {
         result: None,
     };
     let first = suspended(drive(&mut store, 1, &waiting));
-    suspended(drive(&mut store, 2, &waiting));
+    let second = suspended(drive(&mut store, 2, &waiting));
     assert!(
         store
             .resolve_wait(&first.id, WakeEvent::Webhook(json!(1)))
@@ -199,6 +200,7 @@ async fn scheduler_polls_for_results_committed_in_another_process() {
                         "delivery::scheduler_polls_for_results_committed_in_another_process",
                     ])
                     .env(EXTERNAL_STATE, dir.path())
+                    .env(EXTERNAL_WAIT, &second.id)
                     .status()
                     .unwrap();
                 assert!(status.success());

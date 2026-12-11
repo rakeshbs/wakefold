@@ -1,7 +1,6 @@
 //! On-disk daemon configuration and the host tool catalog.
 
 use std::collections::{BTreeMap, btree_map::Entry};
-use std::fs::{self, File};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -140,7 +139,7 @@ pub(crate) struct Runtime {
     pub(crate) sandbox: Option<Arc<Sandbox>>,
     pub(crate) management: std::sync::Arc<management::McpManagement>,
     pub(crate) writer: wakefold::WorkspaceWriter,
-    _state_lock: Arc<File>,
+    pub(crate) execution: wakefold::WorkspaceExecution,
 }
 
 impl Runtime {
@@ -158,16 +157,7 @@ impl Runtime {
             .map(|settings| settings.load(&config.directory))
             .transpose()?;
         // Own the state directory before starting the configured server processes.
-        fs::create_dir_all(&config.state_directory)?;
-        let state_lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(config.state_directory.join("daemon.lock"))?;
-        state_lock
-            .try_lock()
-            .map_err(|error| format!("could not lock Wakefold state directory: {error}"))?;
+        let execution = wakefold::WorkspaceExecution::acquire(&config.state_directory)?;
         crate::private_workspace::migrate(&config.state_directory)?;
 
         let openconnector = match config.openconnector.take() {
@@ -191,13 +181,12 @@ impl Runtime {
                 }
             });
         // Keep the lock while stopping the companion if runtime construction fails.
-        let state_lock = Arc::new(state_lock);
         match Self::build_locked(
             config,
             remote,
             skills,
             provider,
-            state_lock.clone(),
+            execution.clone(),
             connections,
         )
         .await
@@ -220,7 +209,7 @@ impl Runtime {
         remote: Option<crate::remote::Remote>,
         mut skills: BTreeMap<String, RegisteredSkill>,
         mut provider: impl FnMut(&str) -> Result<Box<dyn Provider>, DaemonError>,
-        state_lock: Arc<File>,
+        execution: wakefold::WorkspaceExecution,
         connections: Option<Arc<crate::api::connections::Manager>>,
     ) -> Result<Self, DaemonError> {
         use crate::api::connections::tools;
@@ -535,7 +524,7 @@ impl Runtime {
             #[cfg(feature = "sandbox")]
             sandbox,
             writer,
-            _state_lock: state_lock,
+            execution,
         })
     }
 

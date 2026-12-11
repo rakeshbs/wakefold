@@ -1,7 +1,6 @@
 //! Ordered, append-only storage for agent run transitions.
 
 use std::{
-    fs::{File, TryLockError},
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
@@ -12,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::artifact::SavedArtifact;
+use crate::execution::AgentClaim;
 use crate::mailbox;
 use crate::workspace::WorkspaceSignals;
 use crate::{
@@ -166,8 +166,11 @@ pub enum JournalError {
         /// The requested recipient.
         agent_id: AgentId,
     },
-    /// The operating system could not open or lock the run's lock file.
-    #[error("run lock: {0}")]
+    /// This workspace already has an execution owner or an active scheduler.
+    #[error("workspace {} is already in use for execution", .0.display())]
+    WorkspaceInUse(PathBuf),
+    /// The operating system could not open or lock the workspace's execution file.
+    #[error("workspace execution lock: {0}")]
     Lock(#[from] std::io::Error),
     /// The workspace journal worker stopped before returning a write result.
     #[error("workspace journal worker stopped")]
@@ -194,29 +197,17 @@ pub struct RunJournal<'a> {
 pub(crate) struct JournalTarget {
     pub(crate) run_id: RunId,
     pub(crate) workspace: RunWorkspace,
-    lock_path: PathBuf,
+    state: PathBuf,
     pub(crate) artifact_directory: PathBuf,
     commit_hook: Option<fn(u64, &[RunEvent])>,
     signals: Arc<WorkspaceSignals>,
 }
 
 impl JournalTarget {
-    pub(crate) fn lock_driver(&self) -> Result<File, JournalError> {
-        // Keep a stable inode across runs. The OS releases its lock when the
-        // driver drops this descriptor or the owning process exits.
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&self.lock_path)?;
-        match file.try_lock() {
-            Ok(()) => Ok(file),
-            Err(TryLockError::WouldBlock) => Err(JournalError::AlreadyRunning {
-                agent_id: self.workspace.agent_id(),
-            }),
-            Err(TryLockError::Error(e)) => Err(e.into()),
-        }
+    pub(crate) fn claim_direct(&self) -> Result<AgentClaim, JournalError> {
+        self.signals
+            .direct_execution
+            .claim(&self.state, self.workspace.agent_id())
     }
 }
 
@@ -225,7 +216,7 @@ impl<'a> RunJournal<'a> {
         connection: &'a mut Connection,
         run_id: RunId,
         workspace: RunWorkspace,
-        lock_path: PathBuf,
+        state: PathBuf,
         artifact_directory: PathBuf,
         signals: Arc<WorkspaceSignals>,
     ) -> Self {
@@ -234,7 +225,7 @@ impl<'a> RunJournal<'a> {
             target: Arc::new(JournalTarget {
                 run_id,
                 workspace,
-                lock_path,
+                state,
                 artifact_directory,
                 commit_hook: None,
                 signals,
@@ -394,9 +385,15 @@ impl<'a> RunJournal<'a> {
     ///
     /// # Errors
     ///
-    /// Returns a journal error if the run is active or the write fails.
+    /// Returns a journal error if the agent is active, the workspace has another
+    /// execution owner, or the write fails.
     pub fn record_failure(&mut self, error: String) -> Result<bool, JournalError> {
-        let _driver_lock = self.target.lock_driver()?;
+        let _claim = self.target.claim_direct()?;
+        self.record_idle_failure(error)
+    }
+
+    // The scheduler owns this workspace and still has this agent in its active map.
+    pub(crate) fn record_idle_failure(&mut self, error: String) -> Result<bool, JournalError> {
         let tx = JournalTransaction::begin(self.connection, &self.target.signals)?;
         let Some((sequence, terminal)) = conversation::run_tail(tx.sql(), self.target.run_id)?
         else {

@@ -493,8 +493,10 @@ impl RunJournal<'_> {
     /// Returns [`RunError::ResumePromptMismatch`] if the original prompt differs
     /// and [`RunError::RunWorkspaceMismatch`] if the options specify another run's workspace.
     /// Returns [`RunError::MissingSkillOnResume`] if the catalog omits a previously loaded skill.
-    /// A concurrent driver receives [`crate::JournalError::AlreadyRunning`] inside
-    /// [`RunError::Journal`]. Returns [`RunError::ToolOutcomeUnknown`] if an interrupted
+    /// A concurrent direct driver for this agent in the same process receives
+    /// [`crate::JournalError::AlreadyRunning`]. A scheduler or another process owning
+    /// the workspace causes [`crate::JournalError::WorkspaceInUse`]. These errors
+    /// are wrapped in [`RunError::Journal`]. Returns [`RunError::ToolOutcomeUnknown`] if an interrupted
     /// tool cannot safely retry under its recorded and current recovery policies.
     /// Returns [`RunError::Suspended`] if a tool requests a durable wait.
     /// Other failures are reported as in [`run_with_options`].

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::net::TcpListener;
-use wakefold::{CancellationToken, ScheduledTaskConfig, SharedSkill, WorkspaceStore};
+use wakefold::{CancellationToken, ScheduledTaskConfig, SharedSkill};
 
 use crate::config::Runtime;
 use crate::reply_stream::ReplyStreams;
@@ -153,7 +153,9 @@ async fn drive(
             )
         })
         .collect();
-    WorkspaceStore::open_read_only(&runtime.state_directory)?
+    runtime
+        .execution
+        .open_scheduler_store()?
         .run_admitted_agent_tasks(
             runtime.max_concurrent,
             stop,

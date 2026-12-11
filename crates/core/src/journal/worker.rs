@@ -202,9 +202,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queued_write_keeps_the_driver_lock_when_its_agent_is_dropped() {
+    async fn queued_write_keeps_workspace_execution_when_its_agent_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = WorkspaceStore::open(dir.path()).unwrap();
+        let owner = crate::WorkspaceExecution::acquire(dir.path()).unwrap();
+        let execution = owner.claim_scheduler().unwrap();
         let writer = WorkspaceWriter::open(&store.state).unwrap();
         let other_writer = WorkspaceWriter::open(&store.state).unwrap();
         assert!(Arc::ptr_eq(&writer.jobs, &other_writer.jobs));
@@ -226,22 +228,25 @@ mod tests {
                 journal.target.clone(),
                 &reader,
                 &other_writer,
+                &execution,
                 crate::CancellationToken::new(),
-            )
-            .unwrap();
+            );
             let commit =
                 session.write(|journal| journal.append(0, &[RunEvent::RunStarted("saved".into())]));
             pin_mut!(commit);
             assert!(poll!(&mut commit).is_pending());
         }
+        drop(execution);
         assert!(matches!(
-            journal.target.lock_driver(),
-            Err(JournalError::AlreadyRunning { .. })
+            owner.claim_scheduler(),
+            Err(JournalError::WorkspaceInUse(_))
         ));
         release.send(()).unwrap();
         gate.await.unwrap();
         writer.submit(|_| Ok::<_, JournalError>(())).await.unwrap();
-        journal.target.lock_driver().unwrap();
+        assert!(owner.claim_scheduler().is_ok());
+        drop(owner);
+        assert!(journal.target.claim_direct().is_ok());
         assert!(
             matches!(&journal.load_after(0).unwrap()[0].event, RunEvent::RunStarted(text) if text == "saved")
         );

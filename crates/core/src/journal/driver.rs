@@ -1,6 +1,5 @@
-//! One driver owns the agent lock. Only a database job borrows a connection.
+//! Drivers borrow the workspace connection only inside a database job.
 
-use std::fs::File;
 use std::sync::{Arc, mpsc};
 use std::thread;
 
@@ -9,6 +8,7 @@ use rusqlite::Connection;
 use tokio::sync::Semaphore;
 
 use super::{JournalError, JournalTarget, RunJournal, WorkspaceWriter};
+use crate::execution::{AgentClaim, SchedulerClaim};
 use crate::{CancellationToken, SchedulerError, WorkspaceStore};
 
 type ReadJob = Box<dyn FnOnce(&mut WorkspaceStore) + Send>;
@@ -87,10 +87,14 @@ impl WorkspaceReader {
 }
 
 enum Access<'a> {
-    Direct(&'a mut Connection),
+    Direct {
+        connection: &'a mut Connection,
+        _claim: AgentClaim,
+    },
     Scheduled {
         reader: &'a WorkspaceReader,
         writer: &'a WorkspaceWriter,
+        execution: &'a Arc<SchedulerClaim>,
         pause: CancellationToken,
     },
 }
@@ -98,15 +102,16 @@ enum Access<'a> {
 pub(crate) struct DriverJournal<'a> {
     pub(crate) target: Arc<JournalTarget>,
     access: Access<'a>,
-    lock: Arc<File>,
 }
 
 impl<'a> DriverJournal<'a> {
     pub(crate) fn direct(journal: &'a mut RunJournal<'_>) -> Result<Self, JournalError> {
         Ok(Self {
-            lock: Arc::new(journal.target.lock_driver()?),
             target: journal.target.clone(),
-            access: Access::Direct(journal.connection),
+            access: Access::Direct {
+                connection: journal.connection,
+                _claim: journal.target.claim_direct()?,
+            },
         })
     }
 
@@ -114,17 +119,18 @@ impl<'a> DriverJournal<'a> {
         target: Arc<JournalTarget>,
         reader: &'a WorkspaceReader,
         writer: &'a WorkspaceWriter,
+        execution: &'a Arc<SchedulerClaim>,
         pause: CancellationToken,
-    ) -> Result<Self, JournalError> {
-        Ok(Self {
-            lock: Arc::new(target.lock_driver()?),
+    ) -> Self {
+        Self {
             target,
             access: Access::Scheduled {
                 reader,
                 writer,
+                execution,
                 pause,
             },
-        })
+        }
     }
 
     pub(crate) async fn read<T, E>(
@@ -137,7 +143,7 @@ impl<'a> DriverJournal<'a> {
     {
         let target = self.target.clone();
         match &mut self.access {
-            Access::Direct(connection) => operation(&RunJournal { connection, target }),
+            Access::Direct { connection, .. } => operation(&RunJournal { connection, target }),
             Access::Scheduled { reader, .. } => {
                 reader
                     .submit(move |store| {
@@ -161,13 +167,15 @@ impl<'a> DriverJournal<'a> {
     {
         let target = self.target.clone();
         match &mut self.access {
-            Access::Direct(connection) => operation(&mut RunJournal { connection, target }),
-            Access::Scheduled { writer, .. } => {
-                // A cancelled caller must not release ownership before its accepted commit.
-                let lock = self.lock.clone();
+            Access::Direct { connection, .. } => operation(&mut RunJournal { connection, target }),
+            Access::Scheduled {
+                writer, execution, ..
+            } => {
+                // Accepted writes keep execution ownership even after the driver is dropped.
+                let execution = Arc::clone(execution);
                 writer
                     .submit(move |store| {
-                        let _lock = lock;
+                        let _execution = execution;
                         operation(&mut RunJournal {
                             connection: &mut store.connection,
                             target,

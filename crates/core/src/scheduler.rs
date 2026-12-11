@@ -13,11 +13,12 @@ use thiserror::Error;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinSet;
 
+use crate::execution::SchedulerClaim;
 use crate::journal::{DriverJournal, PAUSE_INTERVAL, WorkspaceReader, WorkspaceWriter};
 use crate::wait::current_millis;
 use crate::{
     AgentId, CancellationToken, ChatId, JournalError, ModelUpdate, Provider, RunError, RunId,
-    RunOptions, RunOutcome, SharedSkill, Skill, WorkspaceError, WorkspaceStore,
+    RunOptions, RunOutcome, SharedSkill, Skill, WorkspaceError, WorkspaceExecution, WorkspaceStore,
 };
 
 // Polling also discovers writes from other processes and changes to the wall clock.
@@ -188,11 +189,16 @@ struct Drivers<'a> {
     spawned: JoinSet<DriverResult>,
 }
 
+struct SchedulerStorage {
+    reader: Arc<WorkspaceReader>,
+    writer: WorkspaceWriter,
+    execution: Arc<SchedulerClaim>,
+}
+
 impl<'a> Drivers<'a> {
     fn start(
         &mut self,
-        reader: Arc<WorkspaceReader>,
-        writer: WorkspaceWriter,
+        storage: Arc<SchedulerStorage>,
         ready: ReadyRun,
         config: Option<RunDriverConfig<'a>>,
         record_failures: bool,
@@ -208,15 +214,7 @@ impl<'a> Drivers<'a> {
                         options: config.options,
                         on_model_update: config.on_model_update,
                     };
-                    drive_run(
-                        &reader,
-                        &writer,
-                        ready,
-                        Some(config),
-                        record_failures,
-                        pause,
-                    )
-                    .await
+                    drive_run(&storage, ready, Some(config), record_failures, pause).await
                 });
             }
             config => {
@@ -225,7 +223,7 @@ impl<'a> Drivers<'a> {
                     _ => None,
                 };
                 self.borrowed.push(Box::pin(async move {
-                    drive_run(&reader, &writer, ready, config, record_failures, pause).await
+                    drive_run(&storage, ready, config, record_failures, pause).await
                 }));
             }
         }
@@ -277,11 +275,14 @@ impl WorkspaceStore {
     /// Scheduled agents share a bounded reader and writer. No driver holds a database
     /// connection while a model or tool is running. Pauses are signalled after commit
     /// and checked periodically for changes from other processes.
+    /// The scheduler owns workspace execution until its accepted writes finish.
     ///
     /// # Errors
     ///
-    /// A storage or driver failure stops the scheduler. Ready runs stay in the
-    /// database until they finish or suspend again.
+    /// Returns [`JournalError::WorkspaceInUse`] inside [`SchedulerError::Journal`]
+    /// if the workspace already has an execution owner. A storage or driver failure
+    /// stops the scheduler. Ready runs stay in the database until they finish or
+    /// suspend again.
     pub async fn run_scheduler<'a>(
         self,
         max_concurrent: NonZeroUsize,
@@ -302,7 +303,8 @@ impl WorkspaceStore {
     ///
     /// # Errors
     ///
-    /// Returns [`SchedulerError::MissingAgent`] for an unknown run configuration.
+    /// Returns [`SchedulerError::MissingAgent`] for an unknown run configuration or
+    /// any failure reported by [`Self::run_scheduler`].
     pub async fn run_scheduler_with_agent_lookup<'a>(
         self,
         max_concurrent: NonZeroUsize,
@@ -348,8 +350,9 @@ impl WorkspaceStore {
     /// Drive admitted agents and let the host handle individual run failures.
     ///
     /// `on_failure` receives [`SchedulerError::MissingAgent`] and [`SchedulerError::Resume`].
-    /// A handler that continues should resolve the failed run before returning
-    /// so it is no longer selected by the scheduler.
+    /// A handler that continues should pause or otherwise retire the failed run
+    /// so it is no longer selected by the scheduler. To record terminal failures
+    /// during execution, use [`Self::run_admitted_agents_recording_failures`].
     ///
     /// # Errors
     /// Returns a scheduler infrastructure error or an error from `on_failure`.
@@ -424,7 +427,7 @@ impl WorkspaceStore {
     }
 
     async fn drive_scheduler<'a>(
-        self,
+        mut self,
         admitted_only: bool,
         max_concurrent: NonZeroUsize,
         cancellation: &CancellationToken,
@@ -435,8 +438,17 @@ impl WorkspaceStore {
         let signals = self.signals.clone();
         // Subscribe before startup discovery so a concurrent commit cannot disappear.
         let mut ready_events = signals.ready.subscribe();
-        let writer = WorkspaceWriter::open(&self.state)?;
-        let reader = Arc::new(WorkspaceReader::start(self)?);
+        let execution = match self.scheduler_claim.take() {
+            Some(claim) => claim,
+            None => WorkspaceExecution::lock(self.state.clone())?.claim_scheduler()?,
+        };
+        let storage = Arc::new(SchedulerStorage {
+            writer: WorkspaceWriter::open(&self.state)?,
+            reader: Arc::new(WorkspaceReader::start(self)?),
+            execution,
+        });
+        let reader = &storage.reader;
+        let writer = &storage.writer;
         let record_failures = on_failure.is_none();
         let mut drivers = Drivers::default();
         let mut active = HashMap::<AgentId, ActiveRun>::new();
@@ -575,7 +587,7 @@ impl WorkspaceStore {
                         ready_after_exit: None,
                     });
                     crate::trace_resume(run.run_id, "driver_queued");
-                    drivers.start(reader.clone(), writer.clone(), ready, config, record_failures, pause);
+                    drivers.start(storage.clone(), ready, config, record_failures, pause);
                 }
             }
             Ok(())
@@ -715,15 +727,14 @@ async fn lookup_ready(
 }
 
 async fn drive_run(
-    reader: &WorkspaceReader,
-    writer: &WorkspaceWriter,
+    storage: &SchedulerStorage,
     ready: ReadyRun,
     config: Option<ScheduledRunConfig<'_>>,
     record_failures: bool,
     pause: CancellationToken,
 ) -> (ScheduledRun, Result<Option<RunOutcome>, SchedulerError>) {
     let (run, result) = match config {
-        Some(config) => resume(reader, writer, ready, config, pause).await,
+        Some(config) => resume(storage, ready, config, pause).await,
         None => {
             let error = SchedulerError::MissingAgent(ready.run.clone());
             (ready.run, Err(error))
@@ -733,7 +744,7 @@ async fn drive_run(
         Err(error @ (SchedulerError::MissingAgent(_) | SchedulerError::Resume { .. }))
             if record_failures =>
         {
-            record_run_failure(writer, error).await.map(|()| None)
+            record_run_failure(storage, error).await.map(|()| None)
         }
         result => result,
     };
@@ -741,7 +752,7 @@ async fn drive_run(
 }
 
 async fn record_run_failure(
-    writer: &WorkspaceWriter,
+    storage: &SchedulerStorage,
     error: SchedulerError,
 ) -> Result<(), SchedulerError> {
     let (run, message) = match error {
@@ -766,10 +777,13 @@ async fn record_run_failure(
         run_key = run.run_key.as_str(),
         "run execution failed"
     );
-    writer
+    let execution = storage.execution.clone();
+    storage
+        .writer
         .submit(move |store| {
+            let _execution = execution;
             if let Some(mut journal) = store.open_scheduled_journal(&run)? {
-                journal.record_failure(message)?;
+                journal.record_idle_failure(message)?;
             }
             Ok(())
         })
@@ -777,8 +791,7 @@ async fn record_run_failure(
 }
 
 async fn resume(
-    reader: &WorkspaceReader,
-    writer: &WorkspaceWriter,
+    storage: &SchedulerStorage,
     ready: ReadyRun,
     mut config: ScheduledRunConfig<'_>,
     pause: CancellationToken,
@@ -787,7 +800,8 @@ async fn resume(
     let result = async {
         crate::trace_resume(run.run_id, "driver_started");
         let identity = run.clone();
-        let target = reader
+        let target = storage
+            .reader
             .submit(move |store| {
                 Ok::<_, SchedulerError>(
                     store
@@ -799,15 +813,13 @@ async fn resume(
         let Some(target) = target else {
             return Ok(None);
         };
-        let mut journal = match DriverJournal::scheduled(target, reader, writer, pause) {
-            Ok(journal) => journal,
-            Err(JournalError::AlreadyRunning { .. }) => {
-                // A previous driver may still hold the lock after committing a wait.
-                Delay::new(MAX_IDLE_DELAY).await;
-                return Ok(None);
-            }
-            Err(error) => return Err(error.into()),
-        };
+        let mut journal = DriverJournal::scheduled(
+            target,
+            &storage.reader,
+            &storage.writer,
+            &storage.execution,
+            pause,
+        );
         crate::trace_resume(run.run_id, "journal_opened");
         let outcome = journal
             .run(
@@ -860,6 +872,7 @@ mod tests {
         started: Notify,
         release: Notify,
         returned: Notify,
+        dropped: Notify,
     }
 
     #[async_trait]
@@ -868,6 +881,13 @@ mod tests {
             &self,
             _: ModelRequest<'_>,
         ) -> Result<ModelResponse, ProviderError> {
+            struct OnDrop<'a>(&'a Notify);
+            impl Drop for OnDrop<'_> {
+                fn drop(&mut self) {
+                    self.0.notify_one();
+                }
+            }
+            let _on_drop = OnDrop(&self.dropped);
             self.started.notify_one();
             self.release.notified().await;
             self.returned.notify_one();
@@ -921,24 +941,8 @@ mod tests {
                 .connection
                 .execute("UPDATE agent_runs SET paused=1 WHERE run_id=?1", [runs[0]])
                 .unwrap();
-            loop {
-                let journal = controls.open_journal(chats[0], "turn").unwrap();
-                match journal.target.lock_driver() {
-                    Ok(_) => break,
-                    Err(JournalError::AlreadyRunning { .. }) => {
-                        tokio::time::sleep(Duration::from_millis(10)).await
-                    }
-                    Err(error) => panic!("driver lock: {error}"),
-                }
-            }
-            assert!(matches!(
-                controls
-                    .open_journal(chats[1], "turn")
-                    .unwrap()
-                    .target
-                    .lock_driver(),
-                Err(JournalError::AlreadyRunning { .. })
-            ));
+            models[0].dropped.notified().await;
+            assert!(models[1].dropped.notified().now_or_never().is_none());
             assert!(
                 controls
                     .set_chat_turn_paused(chats[0], runs[0], false)

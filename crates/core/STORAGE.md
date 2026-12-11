@@ -8,8 +8,17 @@ SQLite transaction when a run advances.
 The daemon uses one reader per scheduler and one writer per workspace.
 The reader limits the number of queued agent requests. The scheduler can
 submit its next scan even when every agent slot is occupied.
-Each active driver retains an agent lock while it runs. A suspended
-agent releases that lock and its driver.
+One execution owner holds `daemon.lock` for the workspace. The daemon and
+SDK schedulers use the same lock and allow one active scheduler per workspace.
+The scheduler tracks active agents in memory. Direct SDK runs in one process
+can also share the workspace lock and claim different agents in memory.
+Accepted scheduled writes retain execution ownership until completion.
+A suspended agent releases its driver.
+
+Opening the database, reading history and delivering a durable result do not
+require execution ownership. Update all SDK executors before sharing a
+workspace with this build. Older SDKs used per-agent locks and do not
+participate in the workspace lock.
 
 ## Storage and recovery
 
