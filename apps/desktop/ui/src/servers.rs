@@ -5,7 +5,6 @@ mod chat_ui;
 mod connections;
 mod conversation;
 mod dashboard;
-mod delegation;
 mod discovery;
 mod dock;
 mod google_docs;
@@ -17,6 +16,7 @@ mod mcp;
 mod openui;
 mod pdf;
 mod review;
+mod subagents;
 mod transcript;
 pub(crate) mod web_app;
 #[cfg(test)]
@@ -394,13 +394,16 @@ impl Servers {
                 self.chats = chats;
                 self.chats
                     .sort_by_key(|c| std::cmp::Reverse(c.latest_run_id));
-                if runs_changed && self.chat_visible() && !cx.reduce_motion() {
-                    let previous = if self.conversation.is_loaded() {
-                        &self.runs
-                    } else {
-                        &runs
-                    };
-                    self.conversation.flights.sync(previous, &runs);
+                if runs_changed
+                    && self.conversation.is_loaded()
+                    && self.chat_visible()
+                    && !cx.reduce_motion()
+                {
+                    self.conversation.agent_bars.sync(
+                        &self.runs,
+                        &runs,
+                        cx.background_executor().now(),
+                    );
                 }
                 self.runs = runs;
                 self.conversation.prune_live_reply(&self.runs);
@@ -507,10 +510,10 @@ impl Servers {
                             }
                             .into();
                             run.outcome = e.event.data.as_str().map(str::to_owned);
-                            if child_changed {
-                                self.conversation.flights.finished(run);
-                            } else if run.status != "completed" {
-                                self.conversation.flights = Default::default();
+                            if child_changed && !cx.reduce_motion() {
+                                self.conversation
+                                    .agent_bars
+                                    .finish(run.run_id, cx.background_executor().now());
                             }
                         }
                     }
@@ -1490,10 +1493,13 @@ impl Render for Servers {
         let width = f32::from(viewport.width);
         let chat_visible = self.chat_visible();
         if !chat_visible || cx.reduce_motion() {
-            self.conversation.flights = Default::default();
-        } else if !self.character.read(cx).travelling()
-            && self.conversation.flights.advance(std::time::Instant::now())
+            self.conversation.agent_bars = Default::default();
+        } else if self
+            .conversation
+            .agent_bars
+            .advance(cx.background_executor().now())
         {
+            self.conversation.follow_if_near_bottom();
             window.request_animation_frame();
         }
         #[cfg(target_os = "macos")]

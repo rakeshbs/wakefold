@@ -16,9 +16,6 @@ use super::motion::Motion;
 use super::paper::{self, Fold, V3};
 use super::shadow::FoldShadow;
 
-mod delivery;
-pub(crate) use delivery::Delivery;
-
 /// Light comes from the upper left, in front.
 const LIGHT: V3 = V3::new(-0.45, -0.7, 0.9);
 const AMBIENT: f32 = 0.58;

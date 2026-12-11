@@ -231,7 +231,16 @@ fn chat_window(cx: &mut TestAppContext) {
                 .unwrap()
                 .run_id
         });
-        click(cx, &format!("child-{child}"));
+        // The price check has already left the live strip. Reopen its result
+        // while the second agent is still waiting for approval.
+        let root = cx.update(|_, app| v.read(app).runs[0].run_id);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.update(|window, app| {
+            window.simulate_next_frame(app);
+            window.draw(app).clear(app);
+        });
+        click(cx, &format!("activity-{root}"));
+        click(cx, &format!("child-result-{child}"));
         assert!(cx.debug_bounds("child-panel").is_some());
         cx.update(|_, app| {
             let s = v.read(app);

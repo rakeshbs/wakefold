@@ -33,7 +33,7 @@ pub(super) struct Conversation {
     decisions: BTreeSet<(String, String)>,
     deletions: BTreeMap<(String, Uuid), ChatDeletion>,
     pub(super) child_portraits: BTreeMap<i64, Entity<crate::nori::ChildPortrait>>,
-    pub(super) flights: super::delegation::Flights,
+    pub(super) agent_bars: super::subagents::AgentBars,
     activity_expanded: BTreeMap<(i64, bool), bool>,
     tool_history: BTreeSet<i64>,
     show_events: bool,
@@ -122,7 +122,7 @@ impl Conversation {
         #[cfg(target_os = "macos")]
         self.openui.clear();
         self.child_portraits.clear();
-        self.flights = Default::default();
+        self.agent_bars = Default::default();
         self.activity_expanded.clear();
         self.tool_history.clear();
         self.show_events = false;
@@ -1385,15 +1385,23 @@ impl Servers {
                 .pl_3()
                 .border_l_1()
                 .border_color(rgb(colors.border));
-            for entry in activity::timeline(root, children) {
+            // The live strip stays in one place as the log opens. The timeline
+            // keeps a compact link to each finished assignment.
+            let archived: Vec<_> = children
+                .iter()
+                .copied()
+                .filter(|child| {
+                    child.finished() && !self.conversation.agent_bars.leaving(child.run_id)
+                })
+                .collect();
+            for entry in activity::timeline(root, &archived) {
                 timeline = match entry {
                     activity::Entry::Progress(sequence, text) => timeline.child(
                         label(text.to_owned(), text::UI, colors.muted)
                             .debug_selector(move || format!("activity-progress-{id}-{sequence}")),
                     ),
-                    activity::Entry::Children(agents) => {
-                        timeline.child(self.child_cards(&agents, cx))
-                    }
+                    activity::Entry::Children(agents) => timeline
+                        .children(agents.into_iter().map(|child| self.agent_result(child, cx))),
                 };
             }
             if let Some(commentary) = commentary {
@@ -1423,9 +1431,8 @@ impl Servers {
                 );
             }
         }
-        let flying = self.conversation.flights.active(id);
-        if !expanded && (!root.finished() || flying) && !children.is_empty() {
-            body = body.child(self.child_cards(children, cx));
+        if let Some(bars) = self.agent_strip(root, children, cx) {
+            body = body.child(bars);
         }
         let draft_text = live
             .map(|draft| draft.text.as_str())
@@ -1505,7 +1512,6 @@ impl Servers {
                 &root.task,
             )));
         let answer = row()
-            .relative()
             .w_full()
             .min_w_0()
             .items_start()
@@ -1522,8 +1528,7 @@ impl Servers {
                     .overflow_hidden()
                     .child(figure),
             )
-            .child(body)
-            .when(flying, |answer| answer.child(self.deliveries(children, cx)));
+            .child(body);
         column()
             .w_full()
             .min_w_0()
@@ -1559,7 +1564,7 @@ impl Servers {
                     .child(
                         column()
                             .child(heading(colors, self.child_name(child), 16.))
-                            .child(self.phase(child).status_line(colors, text::SMALL)),
+                            .child(self.phase(child).agent_status(colors)),
                     ),
             )
             .child(
@@ -3012,73 +3017,96 @@ mod tests {
     }
 
     #[gpui::test]
-    fn delegated_paper_only_flies_for_live_changes(cx: &mut TestAppContext) {
-        let directory = tempfile::tempdir().unwrap();
+    fn agent_bars_open_in_place_and_close_independently(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
         let mut root = run(1);
         root.status = "runnable".into();
         root.outcome = None;
-        let mut child = root.clone();
-        child.run_id = 2;
-        child.agent_id = 2;
-        child.parent_agent_id = Some(1);
-        child.spawned_by_run_id = Some(1);
+        let mut first = root.clone();
+        first.run_id = 2;
+        first.agent_id = 2;
+        first.parent_agent_id = Some(1);
+        first.spawned_by_run_id = Some(1);
+        first.task = "Check the budget and confirm the dates ".repeat(12);
+        let mut second = first.clone();
+        second.run_id = 3;
+        second.agent_id = 3;
+        second.status = "waiting".into();
+        second.latest_event = "wait_started".into();
         let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut server = Servers::with_settings(
+            let mut s = Servers::with_settings(
                 Runtime::new().unwrap(),
-                Some(directory.path().join("settings.json")),
+                Some(dir.path().join("settings.json")),
                 cx,
             );
-            server.load = None;
-            server.chat = Some(Uuid::new_v4());
-            server.apply(snapshot(vec![root.clone()]), cx);
-            server
+            s.load = None;
+            s.sidebar_expanded = Some(false);
+            s.chat = Some(Uuid::new_v4());
+            s.apply(snapshot(vec![root.clone()]), cx);
+            s
         });
-        cx.run_until_parked();
-        let update = |cx: &mut VisualTestContext, child: &Run| {
+        cx.simulate_resize(size(px(660.), px(745.)));
+        let update = |cx: &mut VisualTestContext, first: &Run, second: &Run| {
             cx.update(|_, app| {
                 view.update(app, |s, cx| {
-                    s.apply(snapshot(vec![root.clone(), child.clone()]), cx);
+                    s.apply(
+                        snapshot(vec![root.clone(), first.clone(), second.clone()]),
+                        cx,
+                    );
                     cx.notify();
                 })
             });
             cx.run_until_parked();
-            cx.update(|_, app| view.read(app).conversation.flights.active(1))
         };
-        assert!(update(cx, &child));
-        assert!(cx.debug_bounds("child-2").is_some());
-        let expire = |cx: &mut VisualTestContext| {
-            cx.update(|_, app| {
-                view.update(app, |s, _| {
-                    assert!(
-                        !s.conversation
-                            .flights
-                            .advance(Instant::now() + Duration::from_secs(3))
-                    );
-                })
+        let advance = |cx: &mut VisualTestContext, millis| {
+            cx.executor().advance_clock(Duration::from_millis(millis));
+            cx.update(|window, app| {
+                window.simulate_next_frame(app);
+                window.draw(app).clear(app);
             });
+            cx.run_until_parked();
         };
-        expire(cx);
-        assert!(!update(cx, &child));
-        child.status = "completed".into();
-        assert!(update(cx, &child));
-        expire(cx);
-        assert!(!update(cx, &child));
-        cx.update(|_, app| {
-            view.update(app, |s, _| {
-                s.conversation.reset_view();
-                s.runs.clear();
-            })
-        });
-        child.status = "runnable".into();
-        assert!(!update(cx, &child));
-        child.status = "stopped".into();
-        assert!(!update(cx, &child));
-        child.run_id = 3;
-        child.status = "runnable".into();
-        assert!(update(cx, &child));
+
+        update(cx, &first, &second);
+        advance(cx, 80);
+        let opening = cx.debug_bounds("agent-bar-2").unwrap();
+        assert!(opening.size.height > cx.debug_bounds("agent-bar-3").unwrap().size.height);
+        advance(cx, 260);
+        let a = cx.debug_bounds("agent-bar-2").unwrap();
+        let b = cx.debug_bounds("agent-bar-3").unwrap();
+        assert!(a.size.height > opening.size.height);
+        assert_eq!(a.size, b.size);
+        assert_eq!(a.left(), b.left());
+        assert_eq!(a.bottom(), b.top());
+        assert!(
+            cx.debug_bounds("child-name-2").unwrap().right()
+                < cx.debug_bounds("child-status-2").unwrap().left()
+        );
+        assert!(cx.debug_bounds("child-task-2").unwrap().right() <= a.right());
+
+        first.status = "completed".into();
+        first.outcome = Some("Verified".into());
+        update(cx, &first, &second);
+        advance(cx, 240);
+        let closing = cx.debug_bounds("agent-bar-2").unwrap();
+        assert!(closing.size.height < a.size.height);
+        assert_eq!(cx.debug_bounds("agent-bar-3").unwrap().size, b.size);
+        update(cx, &first, &second);
+        advance(cx, 160);
+        assert!(cx.debug_bounds("child-2").is_none());
+        assert_eq!(cx.debug_bounds("agent-bar-3").unwrap(), a);
+        let activity = cx.debug_bounds("activity-1").unwrap();
+        cx.simulate_click(activity.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("child-result-2").is_some());
+        assert!(cx.debug_bounds("child-3").is_some());
+        assert!(cx.debug_bounds("child-result-3").is_none());
+
         cx.update(|_, app| app.set_reduce_motion(true));
-        child.status = "completed".into();
-        assert!(!update(cx, &child));
+        second.status = "stopped".into();
+        update(cx, &first, &second);
+        assert!(cx.debug_bounds("child-3").is_none());
+        assert!(cx.debug_bounds("child-result-3").is_some());
     }
 
     #[gpui::test]
@@ -3124,7 +3152,10 @@ mod tests {
             let mut active = root.clone();
             active.status = "runnable".into();
             active.outcome = None;
-            server.apply(snapshot(vec![active, child.clone()]), cx);
+            let mut live_child = child.clone();
+            live_child.status = "runnable".into();
+            live_child.outcome = None;
+            server.apply(snapshot(vec![active, live_child]), cx);
             server
         });
         cx.simulate_resize(size(px(1180.), px(745.)));
@@ -3153,7 +3184,7 @@ mod tests {
         cx.simulate_click(disclosure.center(), Default::default());
         cx.run_until_parked();
         assert!(cx.debug_bounds("activity-progress-1-2").is_some());
-        let card = cx.debug_bounds("child-2").unwrap();
+        let card = cx.debug_bounds("child-result-2").unwrap();
         cx.simulate_click(card.center(), Default::default());
         cx.run_until_parked();
         assert!(cx.debug_bounds("child-panel").is_some());

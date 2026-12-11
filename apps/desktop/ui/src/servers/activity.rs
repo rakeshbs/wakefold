@@ -125,14 +125,37 @@ impl<'a> Phase<'a> {
         )
     }
 
-    pub(super) fn status_line(self, colors: crate::theme::Palette, size: f32) -> Div {
-        let (caption, ink) = match self {
+    fn caption(self, colors: crate::theme::Palette) -> (String, u32) {
+        match self {
             Self::Approval => ("Needs approval".into(), colors.warning),
             Self::Choice => ("Needs a choice".into(), colors.warning),
             Self::Failed => (self.label(), colors.icon_coral),
             Self::Complete => (self.label(), colors.accent),
             _ => (self.label(), colors.muted),
+        }
+    }
+
+    /// The portrait already moves. Keep the agent's status indicator quiet
+    /// when several agents are working side by side in a turn.
+    pub(super) fn agent_status(self, colors: crate::theme::Palette) -> Div {
+        let (caption, ink) = self.caption(colors);
+        let line = row().min_w_0().gap(px(6.));
+        let line = match self {
+            Self::Complete => line.child(Icon::Check.draw(13., ink)),
+            Self::Failed => line.child(Icon::Alert.draw(13., ink)),
+            Self::Paused => line.child(Icon::Pause.draw(13., ink)),
+            Self::Stopped => line.child(Icon::Stop.draw(13., ink)),
+            Self::Approval | Self::Choice => line.child(Icon::Gate.draw(13., ink)),
+            Self::Waiting | Self::WaitingForMessage | Self::Queued => {
+                line.child(dot(colors.secondary))
+            }
+            Self::Tool(_) | Self::Thinking => line.child(dot(colors.accent)),
         };
+        line.child(label(caption, text::SMALL, ink).min_w_0().truncate())
+    }
+
+    pub(super) fn status_line(self, colors: crate::theme::Palette, size: f32) -> Div {
+        let (caption, ink) = self.caption(colors);
         row()
             .min_w_0()
             .gap_1()
@@ -247,7 +270,7 @@ impl Servers {
         }
     }
 
-    pub(super) fn child_index(&self, child: &Run) -> usize {
+    fn child_index(&self, child: &Run) -> usize {
         // Runs are returned in increasing ID order, and a chat keeps its whole run history.
         self.runs
             .iter()
@@ -292,65 +315,5 @@ impl Servers {
             )
             .into_any_element()
         }
-    }
-
-    pub(super) fn child_cards(&self, agents: &[&Run], cx: &mut Context<Self>) -> Div {
-        let colors = crate::theme::palette(cx);
-        let mut cards = row().flex_wrap().gap_2();
-        for child in agents {
-            let id = child.run_id;
-            let selected = self.dock.active == Some(Panel::Child(id));
-            cards = cards.child(crate::motion::glowing(
-                hit(format!("child-{id}"))
-                    .gap_2()
-                    .p_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(if selected {
-                        colors.accent
-                    } else {
-                        colors.border
-                    }))
-                    .child(
-                        if let Some(slot) = self.conversation.flights.placeholder(id) {
-                            div()
-                                .flex_none()
-                                .w(px(34.))
-                                .h(px(30.))
-                                .child(slot)
-                                .into_any_element()
-                        } else {
-                            self.child_avatar(child, 34., 30.).into_any_element()
-                        },
-                    )
-                    .child(
-                        column()
-                            .min_w_0()
-                            .max_w(px(154.))
-                            .child(heading(colors, self.child_name(child), text::SMALL))
-                            .child(
-                                label(
-                                    child.task.lines().next().unwrap_or_default().to_owned(),
-                                    text::CAPTION,
-                                    colors.text,
-                                )
-                                .truncate(),
-                            )
-                            .child(self.phase(child).status_line(colors, text::CAPTION)),
-                    )
-                    .on_click(cx.listener(move |s, _, _, cx| s.open_panel(Panel::Child(id), cx))),
-                format!("child-{id}"),
-                2.,
-                Glow::new(
-                    if selected {
-                        colors.tint
-                    } else {
-                        colors.surface
-                    },
-                    colors.tint,
-                ),
-            ));
-        }
-        cards
     }
 }
