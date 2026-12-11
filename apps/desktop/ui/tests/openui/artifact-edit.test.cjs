@@ -184,3 +184,26 @@ test("choosing a saved note in the bar reveals its offscreen target", async t =>
   assert.equal(target.selector, "#first");
   assert.ok(bounds && bounds.top >= 0);
 });
+
+test("Nori waits in place while applying and releases the page until editing resumes", async t => {
+  const { page, frame } = await preview(t);
+  const nori = frame.locator("html > div:has(> span > img)");
+  await frame.locator("#first").click();
+  await page.waitForFunction(() => window.messages.length);
+  const pose = () => nori.evaluate(el => el.style.transform.split(" rotate")[0]);
+  const start = await pose();
+  const pending = value => page.evaluate(([id, wait]) =>
+    window.setWakefoldReview(id, {}, false, null, ["#first"], wait), [session, value]);
+  await pending(true);
+  await nori.locator('span[style*="rotate(-7deg)"]').waitFor({state:"attached"});
+  assert.equal(await pose(), start);
+  assert.equal(await frame.getByRole("button", {name:"Edit note 1"}).count(), 0);
+  await frame.locator("#last").evaluate(el => el.onclick = () => el.textContent = "Opened");
+  await frame.locator("#last").click();
+  assert.equal(await frame.locator("#last").textContent(), "Opened");
+  assert.equal(await page.evaluate(() => window.messages.length), 1);
+  await pending(false);
+  await frame.getByRole("button", {name:"Edit note 1"}).waitFor();
+  await frame.locator("#last").click();
+  await page.waitForFunction(() => window.messages.at(-1).selection === 2);
+});

@@ -103,6 +103,8 @@ pub(super) struct HtmlSurface {
     #[cfg(target_os = "macos")]
     pins: Vec<String>,
     #[cfg(target_os = "macos")]
+    applying: bool,
+    #[cfg(target_os = "macos")]
     dialog: Option<dialog::ReviewDialog>,
     #[cfg(target_os = "macos")]
     portraits: Option<(bool, ReviewPortraits)>,
@@ -303,20 +305,24 @@ impl HtmlSurface {
                     },
                 ));
             }
-            let selectors = session
-                .and(review)
+            let active = session.and(review);
+            let applying = active.is_some_and(super::review::Review::applying);
+            let selectors = active
+                .filter(|_| !applying)
                 .into_iter()
                 .flat_map(super::review::Review::selectors);
             let changed = !self.pins.iter().map(String::as_str).eq(selectors.clone());
             if self.picker_session != session
                 || refresh
                 || changed
+                || self.applying != applying
                 || self.reduced != cx.reduce_motion()
             {
                 self.pins = selectors.map(str::to_owned).collect();
-                if self.picker_session != session {
+                if self.picker_session != session || applying {
                     self.dismiss_dialog(cx);
                 }
+                self.applying = applying;
                 self.picker_session = session;
                 self.reduced = cx.reduce_motion();
                 self.update_picker(None, cx);
@@ -354,7 +360,8 @@ impl HtmlSurface {
                     portraits,
                     self.reduced,
                     null,
-                    self.pins
+                    self.pins,
+                    self.applying
                 ])
             };
             let script = format!("window.setWakefoldReview?.(...{args})");

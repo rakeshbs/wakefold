@@ -1,6 +1,8 @@
 // Installed at document start so selection can intercept ordinary page clicks.
 function installWakefoldPicker(send) {
   let session, hovered, selected, outline, pin, nori, flight, destination;
+  let applying = false;
+  const picking = () => session && !applying;
   let portraits, sheet, paper, eyes, blinkTimer, readTimer, aim;
   const media = matchMedia('(prefers-reduced-motion: reduce)');
   const still = () => reduced || media.matches;
@@ -19,7 +21,8 @@ function installWakefoldPicker(send) {
     eyes.style.transform = 'translate(' + 1.65 * x / distance + 'px,' + 1.2 * y / distance + 'px)';
   }
   function lookAtTarget() {
-    if (aim) gaze(aim.x, aim.y);
+    if (applying) gaze(.6, -1);
+    else if (aim) gaze(aim.x, aim.y);
     else gaze(0, 0);
   }
   function readNote() {
@@ -39,6 +42,7 @@ function installWakefoldPicker(send) {
     if (!nori) return;
     clearTimeout(blinkTimer);
     eyes.style.transition = still() ? 'none' : 'transform 125ms ease-out';
+    sheet.style.transition = still() ? 'none' : 'transform 260ms ease-out';
     if (still()) {
       clearTimeout(readTimer);
       readTimer = undefined;
@@ -137,6 +141,16 @@ function installWakefoldPicker(send) {
     const size = destination?.size ?? 44;
     const x = destination?.x ?? 9, y = destination?.y ?? innerHeight - size - 9;
     placeNori(clamp(x, 0, innerWidth - size), clamp(y, 0, innerHeight - size), false, size);
+  }
+  function setApplying(pending) {
+    applying = pending;
+    if (pending) {
+      if (selected) release(false);
+      hovered = undefined;
+      paint();
+    }
+    sheet.style.transform = pending ? 'rotate(-7deg) translateY(-1px)' : 'none';
+    lookAtTarget();
   }
   function release(saved) {
     clearTimeout(readTimer);
@@ -336,7 +350,7 @@ function installWakefoldPicker(send) {
     event.stopImmediatePropagation();
   }
   addEventListener('pointermove', event => {
-    if (!session) return;
+    if (!picking()) return;
     hovered = selectable(event.target);
     if (destination && !still()) {
       const {x, y, size} = destination;
@@ -345,14 +359,14 @@ function installWakefoldPicker(send) {
     paint();
   }, true);
   addEventListener('pointerout', event => {
-    if (!session || event.relatedTarget) return;
+    if (!picking() || event.relatedTarget) return;
     hovered = undefined;
     if (!readTimer) lookAtTarget();
     paint();
   }, true);
   for (const name of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu']) {
     addEventListener(name, event => {
-      if (!session) return;
+      if (!picking()) return;
       consume(event);
       const element = selectable(event.target);
       // WebKit can suppress click after a cancelled pointerdown on a focused pin.
@@ -364,7 +378,7 @@ function installWakefoldPicker(send) {
     }, true);
   }
   addEventListener('keydown', event => {
-    if (!session || !event.isTrusted) return;
+    if (!picking() || !event.isTrusted) return;
     const element = selectable(event.target);
     if (element && (event.key === 'Enter' || event.key === ' ')) {
       consume(event);
@@ -372,12 +386,13 @@ function installWakefoldPicker(send) {
     }
   }, true);
   addEventListener('focusin', event => {
-    if (!session) return;
+    if (!picking()) return;
     hovered = selectable(event.target);
     paint();
   }, true);
   for (const name of ['resize', 'scroll']) addEventListener(name, scheduleLayout, true);
-  return (next, nextPortraits, reduce, command, selectors = []) => {
+  return (next, nextPortraits, reduce, command, selectors = [], pending = false) => {
+    if (command && (next !== session || !picking())) return;
     if (!command) portraits = nextPortraits;
     if (reduced !== reduce) {
       reduced = reduce;
@@ -385,8 +400,9 @@ function installWakefoldPicker(send) {
     }
     if (session === next) {
       if (!command && session) {
-        setPins(selectors);
+        setPins(pending ? [] : selectors);
         loadPortrait();
+        if (pending !== applying) setApplying(pending);
       }
       if (command?.type === 'locate') {
         const element = pins[command.index]?.target;
@@ -412,9 +428,10 @@ function installWakefoldPicker(send) {
     leave();
     hovered = selected = undefined;
     paint();
-    setPins(session ? selectors : []);
+    setPins(session && !pending ? selectors : []);
     if (!session) return;
     enter();
+    setApplying(pending);
     resizeObserver = new ResizeObserver(scheduleLayout);
     resizeObserver.observe(document.documentElement);
     pageObserver = new MutationObserver(scheduleLayout);

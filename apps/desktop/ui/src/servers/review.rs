@@ -54,6 +54,10 @@ impl Review {
         }
     }
 
+    pub(super) fn applying(&self) -> bool {
+        self.request.is_some()
+    }
+
     fn note_index(&self, selector: &str) -> Option<usize> {
         self.notes
             .iter()
@@ -114,8 +118,7 @@ impl Review {
 impl Servers {
     pub(super) fn review_session(&self) -> Option<Uuid> {
         let review = self.review.as_ref()?;
-        (review.open && review.request.is_none() && self.dock.active == Some(review.panel))
-            .then_some(review.session)
+        (review.open && self.dock.active == Some(review.panel)).then_some(review.session)
     }
 
     fn visible_review(&self, panel: Panel) -> Option<&Review> {
@@ -134,7 +137,7 @@ impl Servers {
                 review.save_note();
             }
         } else {
-            if self.review.as_ref().is_some_and(|r| r.request.is_some()) {
+            if self.reviewing_submission() {
                 return;
             }
             self.review = Some(Review::new(panel));
@@ -155,7 +158,7 @@ impl Servers {
         if self.review_session() != Some(session) || self.dock.html_document().is_none() {
             return;
         }
-        let Some(review) = &mut self.review else {
+        let Some(review) = self.review.as_mut().filter(|r| !r.applying()) else {
             return;
         };
         review.expanded = false;
@@ -193,7 +196,7 @@ impl Servers {
         action: html::DialogAction,
         cx: &mut Context<Self>,
     ) {
-        let Some(review) = &mut self.review else {
+        let Some(review) = self.review.as_mut().filter(|r| !r.applying()) else {
             return;
         };
         match action {
@@ -229,7 +232,7 @@ impl Servers {
     }
 
     pub(super) fn reviewing_submission(&self) -> bool {
-        self.review.as_ref().is_some_and(|r| r.request.is_some())
+        self.review.as_ref().is_some_and(Review::applying)
     }
 
     fn apply_review(&mut self, cx: &mut Context<Self>) {
