@@ -1,6 +1,7 @@
 //! Agent decisions and the driver that executes or resumes a run.
 
 mod recovery;
+mod tools;
 pub use recovery::RunCheckpoint;
 use recovery::{RunDriver, RunPhase};
 
@@ -13,11 +14,11 @@ use futures_util::future::{Either, select};
 use thiserror::Error;
 
 use crate::journal::DriverJournal;
-use crate::skill::{LOADER, RunSkills, ToolExecution};
+use crate::skill::RunSkills;
 use crate::{
     CancellationToken, Message, ModelRequest, ModelRetryPolicy, ModelUpdate, PendingWait, Provider,
     ProviderError, RunEvent, RunJournal, RunWorkspace, Skill, TokenUsage, ToolCall, ToolCallId,
-    ToolContext, ToolError, ToolGrant,
+    ToolError, ToolGrant,
 };
 
 /// Limits, tool grants, retries, and cancellation for a single agent run.
@@ -584,7 +585,6 @@ async fn drive(
     let cancellation = options.cancellation.as_ref();
     check_cancelled(cancellation)?;
 
-    let durable = journal.is_some();
     let mut run =
         RunDriver::open(prompt, journal, RunSkills::new(skills, &options)?, &options).await?;
     if let Some(run_id) = run.run_id() {
@@ -623,203 +623,17 @@ async fn drive(
         })?;
         match action {
             Action::CallModel => {
-                // The original rejection and two unsuccessful correction turns.
-                if run.state.rejected_tool_turns >= 3 {
-                    return Err(RunError::ToolValidationLimitReached);
-                }
-                run.state.usage.check_budget(options.token_budget)?;
-                if matches!(run.phase, RunPhase::Ready)
-                    && let Some(limit) = options.context_byte_budget
-                    && let Some(compaction) = context_sizes.prepare(
-                        &run.state.messages,
-                        &run.state.assistant_replay_data,
-                        limit,
-                    )?
-                {
-                    let summary = while_model_running(
-                        run.journal.as_deref_mut(),
-                        crate::retry::stream_turn(
-                            provider,
-                            (compaction.request(), run.time_zone),
-                            &mut |_| {},
-                            options.model_retry_policy,
-                            cancellation,
-                        ),
-                    )
+                run.call_model(provider, &mut on_update, &mut context_sizes)
                     .await?;
-                    run.compact(compaction, summary).await?;
-                    run.state.usage.check_budget(options.token_budget)?;
-                }
-                if !matches!(run.phase, RunPhase::ModelRequested) {
-                    if let Some(run_id) = run.run_id() {
-                        crate::trace_resume(run_id, "model_request_begin");
-                    }
-                    run.commit([RunEvent::ModelCallRequested]).await?;
-                    if let Some(run_id) = run.run_id() {
-                        crate::trace_resume(run_id, "model_request_end");
-                    }
-                }
-                let sequence = run.tail;
-                let mut emit_update = |update: ModelUpdate<'_>| {
-                    if check_cancelled(cancellation).is_ok() {
-                        on_update(sequence, update);
-                    }
-                };
-                let turn = while_model_running(
-                    run.journal.as_deref_mut(),
-                    crate::retry::stream_turn(
-                        provider,
-                        (
-                            ModelRequest {
-                                messages: &run.state.messages,
-                                tools: &run.skills.built_in_tool_specs,
-                                assistant_replay_data: &run.state.assistant_replay_data,
-                                request_context: None,
-                            },
-                            run.time_zone,
-                        ),
-                        &mut emit_update,
-                        options.model_retry_policy,
-                        cancellation,
-                    ),
-                )
-                .await?;
-                run.commit([RunEvent::ModelCallCompleted(turn)]).await?;
-                if let Some(run_id) = run.run_id() {
-                    crate::trace_resume(run_id, "model_completion_saved");
-                }
             }
             Action::RunTool(call) => {
-                run.state.usage.check_budget(options.token_budget)?;
-                if matches!(run.phase, RunPhase::Ready)
-                    && let Err(error) = run.skills.validate_call(call, run.loaded_at_request)
-                {
-                    let rejection = run.tool_rejection(call, error);
-                    run.commit([rejection]).await?;
-                    continue;
-                }
-                if call.name != LOADER {
-                    let name = run.skills.target_name(call);
-                    let grant =
-                        options
-                            .tool_grant(name)
-                            .ok_or_else(|| RunError::ToolAccessDenied {
-                                name: name.to_owned(),
-                            })?;
-                    if grant == ToolGrant::RequireApproval {
-                        match run.phase {
-                            RunPhase::Ready => {
-                                if !durable {
-                                    return Err(RunError::WaitRequiresJournal {
-                                        name: name.to_owned(),
-                                    });
-                                }
-                                let request = run.approval_request(call)?;
-                                run.commit([request]).await?;
-                                continue;
-                            }
-                            RunPhase::ToolPrepared {
-                                approved: false, ..
-                            } => {
-                                return Err(RunError::ToolApprovalMissingOnResume {
-                                    name: name.to_owned(),
-                                });
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                if matches!(run.phase, RunPhase::Ready | RunPhase::ToolApproved) {
-                    run.prepare_tool_call(call.clone()).await?;
-                    continue;
-                }
-                let context = ToolContext::new(
-                    cancellation.cloned(),
-                    options.workspace.clone(),
-                    run.tool_call_key().map(str::to_owned),
-                );
-                let execution =
-                    match await_cancellable(run.skills.call(call, context, &options), cancellation)
-                        .await?
-                    {
-                        Ok(execution) => execution,
-                        Err(error) if error.rejected_before_execution() => {
-                            let rejection = run.tool_rejection(call, error);
-                            run.commit([rejection]).await?;
-                            continue;
-                        }
-                        Err(source) => {
-                            return Err(RunError::Tool {
-                                name: run.skills.target_name(call).to_owned(),
-                                source,
-                            });
-                        }
-                    };
-                match execution {
-                    ToolExecution::SpawnAgent(task) => {
-                        run.commit_tool_effect(move |tx, id, key, _| {
-                            crate::dynamic::spawn(tx, id, key, &task)
-                        })
-                        .await?
-                    }
-                    ToolExecution::CheckMailbox {
-                        from_agent_id: sender,
-                        completion_only,
-                    } => {
-                        let run_id = run.run_id().ok_or(RunError::WaitRequiresJournal {
-                            name: "mailbox.receive".into(),
-                        })?;
-                        run.commit_tool_effect(move |tx, _, _, seq| {
-                            Ok(crate::mailbox::take_message(
-                                tx,
-                                run_id,
-                                sender,
-                                completion_only,
-                                seq,
-                            )?
-                            .unwrap_or(crate::JsonValue::Null))
-                        })
-                        .await?
-                    }
-                    ToolExecution::Completed(events) => run.commit(events).await?,
-                    ToolExecution::PublishArtifact(publication) => {
-                        run.publish_artifact(publication, cancellation).await?;
-                    }
-                    ToolExecution::Waiting(on) => {
-                        if !durable {
-                            return Err(RunError::WaitRequiresJournal {
-                                name: run.skills.target_name(call).to_owned(),
-                            });
-                        }
-                        let wait = PendingWait {
-                            id: run
-                                .tool_call_key()
-                                .expect("prepared tool call has a key")
-                                .into(),
-                            on,
-                        };
-                        run.commit([RunEvent::WaitStarted(wait)]).await?;
-                    }
-                    ToolExecution::SendMessage {
-                        to_agent_id,
-                        payload,
-                    } => {
-                        if !durable {
-                            return Err(RunError::MessageRequiresJournal {
-                                name: run.skills.target_name(call).to_owned(),
-                            });
-                        }
-                        let message_id = run
-                            .tool_call_key()
-                            .expect("prepared tool call has a key")
-                            .into();
-                        run.commit([RunEvent::MailboxMessageSent {
-                            message_id,
-                            to_agent_id,
-                            payload,
-                        }])
-                        .await?;
-                    }
+                if let Some(event) = run.before_tool(call)? {
+                    run.commit([event]).await?;
+                } else {
+                    let outcome =
+                        tools::invoke_tool(&run.skills, call, &options, run.tool_call_key())
+                            .await?;
+                    run.commit_tool_outcome(outcome).await?;
                 }
             }
             Action::Finish(answer) => {
@@ -827,6 +641,84 @@ async fn drive(
                     .await?
             }
         }
+    }
+}
+
+impl RunDriver<'_, '_, '_> {
+    async fn call_model(
+        &mut self,
+        provider: &dyn Provider,
+        on_update: &mut (impl FnMut(u64, ModelUpdate<'_>) + Send),
+        context_sizes: &mut crate::context::ContextSizes,
+    ) -> Result<(), RunError> {
+        let options = self.options;
+        let cancellation = options.cancellation.as_ref();
+        // The original rejection and two unsuccessful correction turns.
+        if self.state.rejected_tool_turns >= 3 {
+            return Err(RunError::ToolValidationLimitReached);
+        }
+        self.state.usage.check_budget(options.token_budget)?;
+        if matches!(self.phase, RunPhase::Ready)
+            && let Some(limit) = options.context_byte_budget
+            && let Some(compaction) = context_sizes.prepare(
+                &self.state.messages,
+                &self.state.assistant_replay_data,
+                limit,
+            )?
+        {
+            let summary = while_model_running(
+                self.journal.as_deref_mut(),
+                crate::retry::stream_turn(
+                    provider,
+                    (compaction.request(), self.time_zone),
+                    &mut |_| {},
+                    options.model_retry_policy,
+                    cancellation,
+                ),
+            )
+            .await?;
+            self.compact(compaction, summary).await?;
+            self.state.usage.check_budget(options.token_budget)?;
+        }
+        if !matches!(self.phase, RunPhase::ModelRequested) {
+            if let Some(run_id) = self.run_id() {
+                crate::trace_resume(run_id, "model_request_begin");
+            }
+            self.commit([RunEvent::ModelCallRequested]).await?;
+            if let Some(run_id) = self.run_id() {
+                crate::trace_resume(run_id, "model_request_end");
+            }
+        }
+        let sequence = self.tail;
+        let mut emit_update = |update: ModelUpdate<'_>| {
+            if check_cancelled(cancellation).is_ok() {
+                on_update(sequence, update);
+            }
+        };
+        let turn = while_model_running(
+            self.journal.as_deref_mut(),
+            crate::retry::stream_turn(
+                provider,
+                (
+                    ModelRequest {
+                        messages: &self.state.messages,
+                        tools: &self.skills.built_in_tool_specs,
+                        assistant_replay_data: &self.state.assistant_replay_data,
+                        request_context: None,
+                    },
+                    self.time_zone,
+                ),
+                &mut emit_update,
+                options.model_retry_policy,
+                cancellation,
+            ),
+        )
+        .await?;
+        self.commit([RunEvent::ModelCallCompleted(turn)]).await?;
+        if let Some(run_id) = self.run_id() {
+            crate::trace_resume(run_id, "model_completion_saved");
+        }
+        Ok(())
     }
 }
 

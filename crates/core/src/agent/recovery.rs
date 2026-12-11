@@ -14,7 +14,7 @@ use crate::context::Compaction;
 use crate::skill::{LOADER, RunSkills};
 use crate::{
     AgentId, ArtifactPublication, CancellationToken, JsonValue, Message, ModelTurn, PendingWait,
-    RunEvent, RunId, ToolCall, ToolCallId, ToolError, ToolRecovery, ToolResult, WaitOn,
+    RunEvent, RunId, ToolCall, ToolCallId, ToolRecovery, ToolResult, WaitOn,
 };
 
 /// A durable model-call boundary containing the compacted transcript and run bookkeeping.
@@ -100,7 +100,7 @@ pub(super) enum RunPhase {
 pub(super) struct RunDriver<'a, 'db, 'skills> {
     pub(super) journal: Option<&'a mut DriverJournal<'db>>,
     pub(super) tail: u64,
-    options: &'a RunOptions,
+    pub(super) options: &'a RunOptions,
     pub state: RunState,
     pub skills: RunSkills<'skills>,
     /// A skill loaded by a call in a batch becomes available to the next model turn.
@@ -173,28 +173,19 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
         }
     }
 
-    pub async fn prepare_tool_call(&mut self, call: ToolCall) -> Result<(), RunError> {
+    pub fn prepared_event(&self, call: &ToolCall) -> Result<RunEvent, RunError> {
         let recovery = self
             .skills
-            .recovery(&call)
+            .recovery(call)
             .map_err(|source| RunError::Tool {
                 name: call.name.clone(),
                 source,
             })?;
-        self.commit([RunEvent::ToolCallPrepared {
-            call,
+        Ok(RunEvent::ToolCallPrepared {
+            call: call.clone(),
             recovery,
             tool_call_key: new_event_id(),
-        }])
-        .await
-    }
-
-    pub fn tool_rejection(&self, call: &ToolCall, error: ToolError) -> RunEvent {
-        RunEvent::ToolCallRejected {
-            call_id: call.id.clone(),
-            name: self.skills.target_name(call).to_owned(),
-            message: error.to_string(),
-        }
+        })
     }
 
     pub fn approval_request(&self, call: &ToolCall) -> Result<RunEvent, RunError> {
