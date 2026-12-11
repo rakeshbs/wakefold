@@ -46,7 +46,6 @@ pub(crate) enum Action {
     Curl,
     Nod,
     Scan,
-    Tilt,
 }
 
 /// time, x, y, rotation, sx, sy, joy
@@ -78,17 +77,6 @@ impl Action {
                     [0.48, -1.5, -1., -6., 1., 1., 0.],
                     [0.72, 1.5, -1., 6., 1., 1., 0.15],
                     [0.84, 1.5, -1., 6., 1., 1., 0.15],
-                    END,
-                ],
-            ),
-            Tilt => (
-                1.85,
-                &[
-                    N,
-                    [0.12, 0., 0., 0., 1., 1., 0.],
-                    [0.36, 0.8, -1.5, 4.5, 1., 1., 0.25],
-                    [0.6, 0.8, -1.5, 4.5, 1., 1., 0.25],
-                    [0.87, 0., 0., -0.6, 1., 1., 0.1],
                     END,
                 ],
             ),
@@ -166,12 +154,12 @@ impl Action {
                 ],
             ),
             Acknowledge => (
-                0.9,
+                0.7,
                 &[
                     N,
-                    [0.2, 0., 5., -2., 1.16, 0.81, 0.1],
-                    [0.48, 0., -9., 2.5, 0.9, 1.14, 0.3],
-                    [0.75, 0., 2., -1., 1.05, 0.95, 0.1],
+                    [0.16, 0., 0., 0., 1., 1., 0.],
+                    [0.42, 0., 2., 0., 1.04, 0.96, 0.05],
+                    [0.7, 0., -1., 0., 0.99, 1.01, 0.12],
                     END,
                 ],
             ),
@@ -233,16 +221,14 @@ impl Action {
 
     /// The move's working beats, which also steer the eyes.
     pub(crate) fn is_work(self) -> bool {
-        matches!(self, Action::Nod | Action::Scan | Action::Tilt)
+        matches!(self, Action::Nod | Action::Scan)
     }
 
     /// When this move closes the eyes for a short blink, in seconds.
     pub(crate) fn blink(self) -> Option<f32> {
         match self {
             Action::Greet => Some(0.08),
-            Action::Acknowledge => Some(0.06),
             Action::Nod => Some(0.12),
-            Action::Tilt => Some(0.1),
             Action::Settle => Some(0.16),
             _ => None,
         }

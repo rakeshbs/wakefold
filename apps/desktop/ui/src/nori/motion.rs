@@ -166,11 +166,11 @@ pub(crate) struct Motion {
     pub blink: Spring,
     pub time: f32,
     pub reduced: bool,
-    phase: f32,
+    /// When the gaze shifted to a new task, independent of progress updates.
+    focus_at: f32,
     cue: Option<Playing>,
     seen: VecDeque<String>,
     blinks: BlinkSchedule,
-    tilt_direction: f32,
     happy_until: f32,
     happy_strength: f32,
     rng: Rng,
@@ -228,11 +228,10 @@ impl Motion {
             blink: Spring::at(1.),
             time: 0.,
             reduced: false,
-            phase: phase as f32,
+            focus_at: f32::NEG_INFINITY,
             cue: None,
             seen: VecDeque::new(),
             blinks,
-            tilt_direction: 1.,
             happy_until: 0.,
             happy_strength: 0.,
             rng,
@@ -248,6 +247,7 @@ impl Motion {
             look: (Spring::default(), Spring::default()),
             side,
         };
+        motion.update_beats();
         motion.settle();
         motion
     }
@@ -261,6 +261,18 @@ impl Motion {
             && self.cue.is_some()
         {
             self.end_cue(false);
+        }
+        if next.activity != self.intent.activity
+            || next.tool != self.intent.tool
+            || next.attentive != self.intent.attentive
+            || next.expression != self.intent.expression
+        {
+            self.focus_at = if self.reduced {
+                f32::NEG_INFINITY
+            } else {
+                self.time
+            };
+            self.blinks.defer(self.time + 1.);
         }
         if next.activity != Activity::Idle {
             self.entered_at = None;
@@ -297,15 +309,6 @@ impl Motion {
             return false;
         }
         self.blinks.react(action, self.time);
-        if action == Action::Tilt {
-            self.tilt_direction = if self.intent.looking_at.x.abs() > 0.15 {
-                self.intent.looking_at.x.signum()
-            } else if self.rng.next() < 0.5 {
-                -1.
-            } else {
-                1.
-            };
-        }
         self.cue = Some(Playing {
             action,
             strength,
@@ -411,8 +414,8 @@ impl Motion {
             (16., 0.3)
         } else if intent.tool || matches!(self.work_gesture(), Some((Action::Scan, _))) {
             (19., 0.32)
-        } else if intent.activity == Activity::Working {
-            (16., 0.25)
+        } else if intent.activity == Activity::Working && self.focus_age() >= 0.22 {
+            (17., 0.28)
         } else {
             let lift = if self.adjust_corner {
                 self.idle_amount()
@@ -519,6 +522,7 @@ impl Motion {
         }
         self.reduced = reduced;
         if reduced {
+            self.focus_at = f32::NEG_INFINITY;
             self.touch_attention_until = 0.;
             self.entered_at = None;
             self.blinks.reset();
@@ -579,7 +583,11 @@ impl Motion {
         ((self.time - playing.started) / playing.action.duration()).clamp(0., 1.)
     }
 
-    /// The working beat in progress, which quiets the thinking sway.
+    fn focus_age(&self) -> f32 {
+        self.time - self.focus_at
+    }
+
+    /// The working beat in progress.
     fn work_gesture(&self) -> Option<(Action, f32)> {
         self.cue
             .as_ref()
@@ -636,20 +644,13 @@ impl Motion {
 
     fn targets(&self) -> Pose {
         let intent = &self.intent;
-        let moving = self.moving();
-        let (t, p) = (self.time, self.phase * 0.47);
-        let working = moving && intent.activity == Activity::Working;
-        let float = if working { (t * 1.3 + p).sin() } else { 0. };
+        let working = intent.activity == Activity::Working;
+        let thinking = working && !intent.tool && self.focus_age() >= 0.10;
         let shift = if self.adjust_corner {
             0.
         } else {
             self.idle_amount()
         };
-        let work = working && intent.work.is_some();
-        let quiet = self.work_gesture().map_or(1., |(_, progress)| {
-            1. - 0.85 * (progress * std::f32::consts::PI).sin()
-        });
-        let consider = if working { (t * 0.88 + p).sin() } else { 0. };
         let action = self.cue.as_ref().map_or(Pose::NEUTRAL, |c| {
             c.action.sample(self.progress(c), c.strength.clamp(0., 1.5))
         });
@@ -658,7 +659,6 @@ impl Motion {
         let direction = self.attention_direction();
         let gesture_direction = match self.cue.as_ref().map(|c| c.action) {
             Some(Action::Peek) => direction,
-            Some(Action::Tilt) => self.tilt_direction,
             _ => 1.,
         };
         let reading = self.reading();
@@ -676,6 +676,8 @@ impl Motion {
             7.
         } else if intent.activity == Activity::Stopped {
             2.
+        } else if thinking {
+            -1.5
         } else {
             0.
         };
@@ -687,31 +689,25 @@ impl Motion {
             -7.
         } else if intent.expression == Expression::Happy {
             -3.
-        } else if intent.activity == Activity::Working && !intent.tool {
-            4. * direction
+        } else if thinking {
+            5. * direction
         } else if intent.attentive {
             (5. * direction + gaze_x * 3.) * (1. - reading) + reading * gaze_x * 9.
         } else {
             0.
         };
-        let rotation = (lean + consider * 3.2 * (1. - reading) * quiet + float * 0.9 * quiet)
-            * awake
+        let rotation = lean * awake
             + action.rotation * weight * gesture_direction
             + entrance.map_or(0., |e| e.tilt)
             + shift * 1.6
             // Leaning into a trip across the window.
             + (self.transport.0 * 0.006).clamp(-12., 12.);
         Pose {
-            x: ((if working {
-                (t * 0.73 + p).sin() * 0.9
-            } else {
-                0.
-            }) + reading * gaze_x * 3.)
-                * awake
+            x: reading * gaze_x * 3. * awake
                 + action.x * weight * gesture_direction
                 + entrance.map_or(0., |e| e.sway)
                 + shift * 1.2,
-            y: (float * if work { 3.4 } else { 2.6 } - shift * 1.8
+            y: (-shift * 1.8
                 + rest_y
                 + if intent.attentive {
                     -2. + reading * 6.
@@ -720,7 +716,7 @@ impl Motion {
                 })
                 * awake
                 + action.y * weight,
-            rotation: if work {
+            rotation: if working {
                 rotation.clamp(-8., 8.)
             } else {
                 rotation
@@ -734,8 +730,6 @@ impl Motion {
     fn face_targets(&self, pose: &Pose) -> FaceTargets {
         let intent = &self.intent;
         let sleeping = self.sleeping();
-        let working =
-            !self.reduced && !intent.frozen && intent.activity == Activity::Working && !sleeping;
         let cue = self.cue.as_ref().map(|c| c.action);
         let curious = intent.expression == Expression::Curious;
         let concerned = intent.expression == Expression::Concerned
@@ -758,11 +752,6 @@ impl Motion {
         };
         let nod = if matches!(gesture, Some((Action::Nod, _))) {
             look.y.max(0.) / 6.5
-        } else {
-            0.
-        };
-        let tilt = if matches!(gesture, Some((Action::Tilt, _))) {
-            look.rotation / 4.5 * self.tilt_direction
         } else {
             0.
         };
@@ -792,11 +781,6 @@ impl Motion {
                     -6. / 7. * 0.8
                 } else if curious {
                     3. * direction
-                } else if working {
-                    (self.time * 0.88 + self.phase * 0.47 - 0.2).sin()
-                        * 2.7
-                        * (1. - reading)
-                        * if gesture.is_some() { 0.25 } else { 1. }
                 } else {
                     0.
                 },
@@ -806,13 +790,13 @@ impl Motion {
                     3.
                 } else if curious {
                     1.
-                } else if working {
-                    -2. * (1. - reading)
+                } else if considering {
+                    -1.5
                 } else {
                     0.
                 },
             // gaze x: the eyes within the face
-            ax * (1.5 + 1.5 * reading) + (scan + tilt * 0.75) * (1. - reading),
+            ax * (1.5 + 1.5 * reading) + scan * (1. - reading),
             // gaze y
             ay * (1.6 + 0.8 * reading) + nod * 0.9 * (1. - reading),
             // eye width
@@ -835,8 +819,7 @@ impl Motion {
             } else {
                 1.
             }) * (1. - joy * 0.65)
-                * (1. - reading * 0.08)
-                * (1. + tilt.abs() * 0.1),
+                * (1. - reading * 0.08),
             // smile
             if sleeping {
                 0.25
@@ -847,7 +830,7 @@ impl Motion {
             } else {
                 (if happy {
                     1.1
-                } else if curious {
+                } else if curious || considering {
                     0.45
                 } else {
                     0.8
@@ -872,8 +855,7 @@ impl Motion {
                 0.4
             } else {
                 0.
-            }) * direction
-                + tilt * 0.45,
+            }) * direction,
             if intent.tool { 1. } else { 0. },
             if sleeping { 1. } else { 0. },
             // Cheek opacity follows the expression, independently of blinks.
@@ -898,19 +880,12 @@ impl Motion {
         if self.reduced {
             return (0., 0.);
         }
-        let working =
-            !self.intent.frozen && self.intent.activity == Activity::Working && !self.sleeping();
         let reading = self.reading();
         let bend = (if self.intent.expression == Expression::Curious {
             -4.5 * self.attention_direction()
         } else {
             0.
         }) - reading * self.intent.looking_at.x.clamp(-1., 1.) * 3.2
-            + if working {
-                (self.time * 0.88 + self.phase * 0.47 - 0.6).sin() * 2.2 * (1. - reading)
-            } else {
-                0.
-            }
             + (-self.body.rotation.velocity * 0.16
                 - self.body.x.velocity * 0.4
                 - self.transport_accel * 0.0002)
@@ -924,7 +899,6 @@ impl Motion {
         if self.reduced {
             return;
         }
-        self.update_beats();
         let duration = delta.clamp(0., MAX_FRAME);
         let steps = (duration * SUBSTEPS_PER_SECOND).ceil().max(1.);
         let dt = duration / steps;
@@ -947,7 +921,8 @@ impl Motion {
                 self.entered_at = None;
             }
             let busy = self.cue.is_some() || self.lingering_happy() || self.entered_at.is_some();
-            if let Some((id, action)) = self.beats.next(self.time, busy) {
+            let settling = !self.intent.tool && self.focus_age() < 0.65;
+            if let Some((id, action)) = self.beats.next(self.time, busy || settling) {
                 self.react(&id, action, 1.);
             }
             self.schedule_idle(busy);
@@ -1179,7 +1154,36 @@ mod tests {
     }
 
     #[test]
-    fn working_beats_come_every_few_seconds_and_progress_queues_a_nod() {
+    fn thinking_looks_up_then_tilts_then_settles_until_progress() {
+        let mut m = Motion::new(Intent::default(), 0);
+        m.set_intent(Intent {
+            activity: Activity::Working,
+            looking_at: Gaze { x: 0.32, y: -0.8 },
+            work: Some(Work {
+                identity: "think".into(),
+                progress: 1,
+            }),
+            ..Intent::default()
+        });
+        run(&mut m, 0.0834);
+        assert!(m.face.gaze_y.position < -0.4);
+        assert_eq!(m.body.rotation.position, 0.);
+        run(&mut m, 0.117);
+        assert!(m.body.rotation.position > 1.);
+        assert_eq!(m.folds()[0].first, 12.);
+        run(&mut m, 1.8);
+        assert!(m.body.rotation.near(5., 0.01));
+        assert!((m.folds()[0].first - 17.).abs() < 0.01);
+        let held = m.pose();
+        for _ in 0..(10 * 60) {
+            m.advance(1. / 60.);
+            assert_eq!(m.pose(), held);
+            assert_eq!(m.playing(), None);
+        }
+    }
+
+    #[test]
+    fn progress_queues_one_nod() {
         let work = |progress| Work {
             identity: "run-7".into(),
             progress,
