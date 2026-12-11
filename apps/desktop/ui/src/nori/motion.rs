@@ -183,6 +183,7 @@ pub(crate) struct Motion {
     /// When the gaze shifted to a new task, independent of progress updates.
     focus_at: f32,
     listen_until: f32,
+    agent_until: f32,
     cue: Option<Playing>,
     seen: VecDeque<String>,
     blinks: BlinkSchedule,
@@ -247,6 +248,7 @@ impl Motion {
             reduced: false,
             focus_at: f32::NEG_INFINITY,
             listen_until: f32::NEG_INFINITY,
+            agent_until: 0.,
             cue: None,
             seen: VecDeque::new(),
             blinks,
@@ -310,6 +312,9 @@ impl Motion {
         // Reading along keeps one side; anything else turns to the new attention.
         if !(next.attentive && self.intent.attentive) {
             self.side = if next.looking_at.x < 0. { -1. } else { 1. };
+        }
+        if next.attentive || !matches!(next.activity, Activity::Working | Activity::Waiting) {
+            self.agent_until = 0.;
         }
         self.intent = next;
         self.update_beats();
@@ -556,6 +561,7 @@ impl Motion {
             self.focus_at = f32::NEG_INFINITY;
             self.listen_until = f32::NEG_INFINITY;
             self.touch_attention_until = 0.;
+            self.agent_until = 0.;
             self.entered_at = None;
             self.blinks.reset();
             self.finish_gesture();
@@ -621,6 +627,23 @@ impl Motion {
 
     fn reading_tool(&self) -> bool {
         self.intent.tool || self.cue.as_ref().is_some_and(|c| c.action == Action::Scan)
+    }
+
+    /// Follow the disappearing bar with just the eyes. Keep the current
+    /// activity and any ongoing gesture intact, including the next fixation.
+    pub(super) fn notice_agent(&mut self) {
+        if self.moving()
+            && !self.intent.attentive
+            && matches!(self.intent.activity, Activity::Working | Activity::Waiting)
+            && self.time >= self.touch_attention_until
+        {
+            self.agent_until = self.time + 0.34;
+            self.blinks.defer(self.agent_until + 0.3);
+        }
+    }
+
+    pub(super) fn watching_agent(&self) -> bool {
+        self.time < self.agent_until && self.time >= self.touch_attention_until
     }
 
     /// Where attention is: a recent poke, or wherever the app points Nori.
@@ -777,7 +800,11 @@ impl Motion {
             || (intent.expression == Expression::Asleep && cue == Some(Action::Concern));
         let happy = intent.expression == Expression::Happy
             || (intent.expression == Expression::Asleep && cue == Some(Action::Celebrate));
-        let attention = self.attention();
+        let attention = if self.watching_agent() {
+            Gaze { x: 0.95, y: 0.95 }
+        } else {
+            self.attention()
+        };
         let direction = self.attention_direction();
         let waiting = intent.asking() && self.focus_age() >= DECISION_GLANCE;
         let listening = self.following_caret(0.);
@@ -806,7 +833,8 @@ impl Motion {
         let joy = pose.joy.max(retained);
         let cheerful = !concerned && !sleeping;
         let surprised = matches!(cue, Some(Action::Flinch | Action::Peek));
-        let considering = intent.activity == Activity::Working && !scanning;
+        let considering =
+            intent.activity == Activity::Working && !scanning && !self.watching_agent();
         let (ax, ay) = (attention.x.clamp(-1., 1.), attention.y.clamp(-1., 1.));
         FaceTargets([
             // x: where the face sits on the sheet
@@ -963,7 +991,10 @@ impl Motion {
             }
             let busy = self.cue.is_some() || self.lingering_happy() || self.entered_at.is_some();
             let settling = !self.intent.tool && self.focus_age() < 0.65;
-            if let Some((id, action)) = self.beats.next(self.time, busy || settling) {
+            if let Some((id, action)) = self
+                .beats
+                .next(self.time, busy || settling || self.watching_agent())
+            {
                 self.react(&id, action, 1.);
             }
             self.schedule_idle(busy);
@@ -1087,6 +1118,41 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn noticing_an_agent_only_moves_the_face_and_yields_to_a_question() {
+        let mut m = Motion::new(
+            Intent {
+                activity: Activity::Working,
+                looking_at: Gaze { x: 0.32, y: -0.8 },
+                ..Intent::default()
+            },
+            0,
+        );
+        let body = m.pose();
+        m.notice_agent();
+        run(&mut m, 0.25);
+        assert!(m.face.gaze_y.position > 1. && m.face.x.position > 3.);
+        assert_eq!(m.pose(), body);
+        run(&mut m, 0.55);
+        assert!(m.face.gaze_y.position < -1. && !m.watching_agent());
+        m.notice_agent();
+        m.set_intent(Intent {
+            activity: Activity::Waiting,
+            attentive: true,
+            expression: Expression::Curious,
+            ..Intent::default()
+        });
+        m.notice_agent();
+        assert!(!m.watching_agent());
+        m.set_intent(Intent {
+            activity: Activity::Waiting,
+            ..Intent::default()
+        });
+        m.set_reduced(true);
+        m.notice_agent();
+        assert!(!m.watching_agent());
+    }
 
     #[test]
     fn asking_glances_at_the_decision_then_holds_eye_contact() {

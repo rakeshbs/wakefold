@@ -191,6 +191,18 @@ impl Nori {
         &self.motion.intent
     }
 
+    pub(crate) fn notice_agent(&mut self, cx: &mut Context<Self>) {
+        self.motion.notice_agent();
+        if self.motion.watching_agent() {
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watching_agent(&self) -> bool {
+        self.motion.watching_agent()
+    }
+
     /// React once to the event `id`; repeats of the same id are ignored.
     pub(crate) fn react(&mut self, id: &str, action: Action, cx: &mut Context<Self>) {
         if self.motion.react(id, action, 1.) {

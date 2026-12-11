@@ -2,6 +2,7 @@
 //! available as links in Activity, even after their rows have closed.
 use super::*;
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     time::{Duration, Instant},
 };
@@ -18,6 +19,7 @@ pub(super) struct AgentBars(BTreeMap<i64, Transition>);
 struct Transition {
     entered: Option<Instant>,
     closing: Option<Instant>,
+    noticed: Cell<bool>,
     shown: f32,
 }
 
@@ -42,6 +44,7 @@ impl AgentBars {
                     Transition {
                         entered: Some(now + Duration::from_millis(stagger)),
                         closing: None,
+                        noticed: Cell::new(false),
                         shown: 0.,
                     },
                 );
@@ -54,6 +57,7 @@ impl AgentBars {
         let bar = self.0.entry(id).or_insert(Transition {
             entered: None,
             closing: None,
+            noticed: Cell::new(false),
             shown: 1.,
         });
         // Let a just-started row finish opening before folding it away.
@@ -117,6 +121,17 @@ impl Servers {
             let shown = bars.0.get(&id).map_or(1., |bar| bar.shown);
             if shown <= 0. {
                 continue;
+            }
+            // Both live events and snapshots close the same bar. Wait until
+            // it's fully open and about to disappear before looking over.
+            if let Some(bar) = bars.0.get(&id)
+                && let Some(close) = bar.closing
+                && cx.background_executor().now() + HOLD >= close
+                && !bar.noticed.replace(true)
+                && !root.finished()
+                && self.latest_root() == Some(root.run_id)
+            {
+                self.portrait.update(cx, |nori, cx| nori.notice_agent(cx));
             }
             let selected = self.dock.active == Some(Panel::Child(id));
             let phase = self.phase(child);

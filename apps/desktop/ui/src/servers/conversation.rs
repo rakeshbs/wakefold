@@ -3069,6 +3069,10 @@ mod tests {
 
         update(cx, &first, &second);
         advance(cx, 80);
+        let watching = |cx: &mut VisualTestContext| {
+            cx.update(|_, app| view.read(app).portrait.read(app).watching_agent())
+        };
+        assert!(!watching(cx));
         let opening = cx.debug_bounds("agent-bar-2").unwrap();
         assert!(opening.size.height > cx.debug_bounds("agent-bar-3").unwrap().size.height);
         advance(cx, 260);
@@ -3088,6 +3092,7 @@ mod tests {
         first.outcome = Some("Verified".into());
         update(cx, &first, &second);
         advance(cx, 240);
+        assert!(watching(cx));
         let closing = cx.debug_bounds("agent-bar-2").unwrap();
         assert!(closing.size.height < a.size.height);
         assert_eq!(cx.debug_bounds("agent-bar-3").unwrap().size, b.size);
@@ -3107,6 +3112,7 @@ mod tests {
         update(cx, &first, &second);
         assert!(cx.debug_bounds("child-3").is_none());
         assert!(cx.debug_bounds("child-result-3").is_some());
+        assert!(!watching(cx));
     }
 
     #[gpui::test]
