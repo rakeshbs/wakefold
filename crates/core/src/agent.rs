@@ -7,13 +7,12 @@ use recovery::{RunDriver, RunPhase};
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Arc;
 
 use futures_util::future::{Either, select};
 
 use thiserror::Error;
 
-use crate::journal::{JournalWriteSession, WorkspaceWriter};
+use crate::journal::DriverJournal;
 use crate::skill::{LOADER, RunSkills, ToolExecution};
 use crate::{
     CancellationToken, Message, ModelRequest, ModelRetryPolicy, ModelUpdate, PendingWait, Provider,
@@ -460,7 +459,6 @@ pub async fn run_streaming_with_options(
             }
         },
         None,
-        None,
     )
     .await?
     .into_report()
@@ -544,43 +542,32 @@ impl RunJournal<'_> {
         options: RunOptions,
         on_update: impl FnMut(u64, ModelUpdate<'_>) + Send,
     ) -> Result<RunOutcome, RunError> {
-        self.run_until_blocked_with_writer(prompt, provider, skills, options, on_update, None)
+        let mut journal = DriverJournal::direct(self)?;
+        journal
+            .run(prompt.into(), provider, skills, options, on_update)
             .await
     }
+}
 
-    pub(crate) async fn run_until_blocked_with_writer(
+impl DriverJournal<'_> {
+    pub(crate) async fn run(
         &mut self,
-        prompt: impl Into<String> + Send,
+        prompt: String,
         provider: &dyn Provider,
         skills: &[Skill<'_>],
         options: RunOptions,
         on_update: impl FnMut(u64, ModelUpdate<'_>) + Send,
-        writer: Option<&WorkspaceWriter>,
     ) -> Result<RunOutcome, RunError> {
         if options
             .workspace
             .as_ref()
-            .is_some_and(|other| other != &self.workspace)
+            .is_some_and(|other| other != &self.target.workspace)
         {
             return Err(RunError::RunWorkspaceMismatch);
         }
-        let driver_lock = Arc::new(self.lock_driver()?);
-        let writes = writer.map(|writer| JournalWriteSession {
-            writer,
-            lock: driver_lock.clone(),
-        });
-        crate::trace_resume(self.run_id, "driver_locked");
-        let options = options.with_workspace(self.workspace.clone());
-        drive(
-            prompt.into(),
-            provider,
-            skills,
-            options,
-            on_update,
-            Some(self),
-            writes,
-        )
-        .await
+        crate::trace_resume(self.target.run_id, "driver_locked");
+        let options = options.with_workspace(self.target.workspace.clone());
+        drive(prompt, provider, skills, options, on_update, Some(self)).await
     }
 }
 
@@ -590,21 +577,14 @@ async fn drive(
     skills: &[Skill<'_>],
     options: RunOptions,
     mut on_update: impl FnMut(u64, ModelUpdate<'_>) + Send,
-    journal: Option<&mut RunJournal<'_>>,
-    writes: Option<JournalWriteSession<'_>>,
+    journal: Option<&mut DriverJournal<'_>>,
 ) -> Result<RunOutcome, RunError> {
     let cancellation = options.cancellation.as_ref();
     check_cancelled(cancellation)?;
 
     let durable = journal.is_some();
-    let mut run = RunDriver::open(
-        prompt,
-        journal,
-        RunSkills::new(skills, &options)?,
-        &options,
-        writes,
-    )
-    .await?;
+    let mut run =
+        RunDriver::open(prompt, journal, RunSkills::new(skills, &options)?, &options).await?;
     if let Some(run_id) = run.run_id() {
         crate::trace_resume(run_id, "replay_finished");
     }
@@ -626,9 +606,9 @@ async fn drive(
         // A prepared tool may have side effects. Finish that one call and record
         // its result before yielding, so Resume never repeats it.
         if !matches!(run.phase, RunPhase::ToolPrepared { .. })
-            && let Some(journal) = run.journal.as_deref()
+            && let Some(journal) = run.journal.as_deref_mut()
         {
-            journal.check_pause()?;
+            journal.check_pause().await?;
         }
         let action = next_action(
             &run.state.messages,
@@ -850,17 +830,15 @@ async fn drive(
 
 // Model requests can be dropped and retried from their saved checkpoint.
 async fn while_model_running<T>(
-    journal: Option<&mut RunJournal<'_>>,
+    journal: Option<&mut DriverJournal<'_>>,
     request: impl Future<Output = Result<T, RunError>>,
 ) -> Result<T, RunError> {
     let Some(journal) = journal else {
         return request.await;
     };
-    let paused = async move {
-        loop {
-            futures_timer::Delay::new(std::time::Duration::from_millis(200)).await;
-            journal.check_pause()?;
-        }
+    let paused = async {
+        journal.wait_for_pause().await?;
+        Err(crate::JournalError::Paused.into())
     };
     match select(pin!(request), pin!(paused)).await {
         Either::Left((result, _)) | Either::Right((result, _)) => result,

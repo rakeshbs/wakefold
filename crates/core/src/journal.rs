@@ -4,6 +4,7 @@ use std::{
     fs::{File, TryLockError},
     num::NonZeroUsize,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -19,13 +20,15 @@ use crate::{
 };
 
 mod conversation;
+mod driver;
 mod runtime;
 mod worker;
+mod write;
 use conversation::ConversationStore;
 pub(crate) use conversation::{run_prompt, tail};
+pub(crate) use driver::{DriverJournal, WorkspaceReader};
 use runtime::RuntimeStore;
-mod write;
-pub(crate) use worker::JournalWriteSession;
+pub(crate) const PAUSE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
 pub use worker::WorkspaceWriter;
 pub(crate) use write::JournalTransaction;
 
@@ -168,6 +171,9 @@ pub enum JournalError {
     /// The workspace journal worker stopped before returning a write result.
     #[error("workspace journal worker stopped")]
     WriterStopped,
+    /// The shared reader exited before returning a query result.
+    #[error("workspace journal reader stopped")]
+    ReaderStopped,
     /// SQLite could not complete the operation.
     #[error("run journal database: {0}")]
     Database(#[from] rusqlite::Error),
@@ -180,6 +186,11 @@ pub enum JournalError {
 #[derive(Debug)]
 pub struct RunJournal<'a> {
     connection: &'a mut Connection,
+    pub(crate) target: Arc<JournalTarget>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct JournalTarget {
     pub(crate) run_id: RunId,
     pub(crate) workspace: RunWorkspace,
     lock_path: PathBuf,
@@ -187,68 +198,7 @@ pub struct RunJournal<'a> {
     commit_hook: Option<fn(u64, &[RunEvent])>,
 }
 
-impl<'a> RunJournal<'a> {
-    pub(crate) async fn write<T, E>(
-        &mut self,
-        session: Option<&JournalWriteSession<'_>>,
-        operation: impl FnOnce(&mut RunJournal<'_>) -> Result<T, E> + Send + 'static,
-    ) -> Result<T, E>
-    where
-        T: Send + 'static,
-        E: From<JournalError> + Send + 'static,
-    {
-        let Some(session) = session else {
-            return operation(self);
-        };
-        let run_id = self.run_id;
-        let workspace = self.workspace.clone();
-        let lock_path = self.lock_path.clone();
-        let artifact_directory = self.artifact_directory.clone();
-        let hook = self.commit_hook;
-        let lock = session.lock.clone();
-        session
-            .writer
-            .submit(move |store| {
-                // Keep the driver lock until the operation finishes even if the caller is dropped.
-                let _lock = lock;
-                let mut journal = RunJournal::new(
-                    &mut store.connection,
-                    run_id,
-                    workspace,
-                    lock_path,
-                    artifact_directory,
-                );
-                journal.commit_hook = hook;
-                operation(&mut journal)
-            })
-            .await
-    }
-    pub(crate) fn new(
-        connection: &'a mut Connection,
-        run_id: RunId,
-        workspace: RunWorkspace,
-        lock_path: PathBuf,
-        artifact_directory: PathBuf,
-    ) -> Self {
-        Self {
-            connection,
-            run_id,
-            workspace,
-            lock_path,
-            artifact_directory,
-            commit_hook: None,
-        }
-    }
-
-    /// Install a test hook called after each nonempty event batch commits.
-    ///
-    /// The callback runs before `append` returns, allowing a test to stop a
-    /// worker process at an exact durable boundary.
-    #[cfg(feature = "test-util")]
-    pub fn set_commit_hook(&mut self, hook: fn(u64, &[RunEvent])) {
-        self.commit_hook = Some(hook);
-    }
-
+impl JournalTarget {
     pub(crate) fn lock_driver(&self) -> Result<File, JournalError> {
         // Keep a stable inode across runs. The OS releases its lock when the
         // driver drops this descriptor or the owning process exits.
@@ -265,6 +215,36 @@ impl<'a> RunJournal<'a> {
             }),
             Err(TryLockError::Error(e)) => Err(e.into()),
         }
+    }
+}
+
+impl<'a> RunJournal<'a> {
+    pub(crate) fn new(
+        connection: &'a mut Connection,
+        run_id: RunId,
+        workspace: RunWorkspace,
+        lock_path: PathBuf,
+        artifact_directory: PathBuf,
+    ) -> Self {
+        Self {
+            connection,
+            target: Arc::new(JournalTarget {
+                run_id,
+                workspace,
+                lock_path,
+                artifact_directory,
+                commit_hook: None,
+            }),
+        }
+    }
+
+    /// Install a test hook called after each nonempty event batch commits.
+    ///
+    /// The callback runs before `append` returns, allowing a test to stop a
+    /// worker process at an exact durable boundary.
+    #[cfg(feature = "test-util")]
+    pub fn set_commit_hook(&mut self, hook: fn(u64, &[RunEvent])) {
+        Arc::make_mut(&mut self.target).commit_hook = Some(hook);
     }
 
     /// Append an ordered batch atomically and return the new tail.
@@ -291,12 +271,12 @@ impl<'a> RunJournal<'a> {
         events: &[RunEvent],
     ) -> Result<(u64, Option<RunEvent>), JournalError> {
         let tx = JournalTransaction::begin(self.connection)?;
-        let sequence = tx.append(self.run_id, expected_last_sequence, events)?;
+        let sequence = tx.append(self.target.run_id, expected_last_sequence, events)?;
         let wake = match events.last() {
             Some(RunEvent::WaitStarted(PendingWait {
                 on: crate::WaitOn::MailboxMessage { .. } | crate::WaitOn::ChildOutcome { .. },
                 ..
-            })) => mailbox::deliver_waiting_message(&tx, self.workspace.agent_id())?,
+            })) => mailbox::deliver_waiting_message(&tx, self.target.workspace.agent_id())?,
             _ => None,
         };
         let (sequence, wake) = wake.map_or((sequence, None), |entry| {
@@ -304,7 +284,7 @@ impl<'a> RunJournal<'a> {
         });
         tx.commit()?;
         if !events.is_empty()
-            && let Some(hook) = self.commit_hook
+            && let Some(hook) = self.target.commit_hook
         {
             if let Some(woken) = &wake {
                 let mut committed = events.to_vec();
@@ -326,22 +306,22 @@ impl<'a> RunJournal<'a> {
             .connection
             .unchecked_transaction()
             .map_err(JournalError::from)?;
-        if run_prompt(&tx, self.run_id)?.is_some_and(|original| original != prompt) {
+        if run_prompt(&tx, self.target.run_id)?.is_some_and(|original| original != prompt) {
             return Err(RunError::ResumePromptMismatch);
         }
-        let entries =
-            ConversationStore::new(&tx).recovery_entries(self.workspace.agent_id(), self.run_id)?;
-        let zone = RuntimeStore::new(&tx).time_zone(self.run_id)?;
+        let entries = ConversationStore::new(&tx)
+            .recovery_entries(self.target.workspace.agent_id(), self.target.run_id)?;
+        let zone = RuntimeStore::new(&tx).time_zone(self.target.run_id)?;
         tx.commit().map_err(JournalError::from)?;
         Ok((entries, zone))
     }
 
     pub(crate) fn check_pause(&self) -> Result<(), JournalError> {
-        RuntimeStore::new(self.connection).check_pause(self.run_id)
+        RuntimeStore::new(self.connection).check_pause(self.target.run_id)
     }
 
     pub(crate) fn ended(&self) -> Result<bool, JournalError> {
-        Ok(conversation::run_tail(self.connection, self.run_id)?
+        Ok(conversation::run_tail(self.connection, self.target.run_id)?
             .is_some_and(|(_, terminal)| terminal))
     }
 
@@ -349,7 +329,7 @@ impl<'a> RunJournal<'a> {
         &self,
         publication: &ArtifactPublication,
     ) -> Result<(), crate::ArtifactError> {
-        publication.validate_target(self.connection, self.workspace.agent_id())
+        publication.validate_target(self.connection, self.target.workspace.agent_id())
     }
 
     // Store the effect and the result together so replay cannot repeat a spawn
@@ -361,11 +341,11 @@ impl<'a> RunJournal<'a> {
         effect: impl FnOnce(&JournalTransaction<'_>, AgentId) -> Result<JsonValue, JournalError>,
     ) -> Result<(u64, RunEvent), JournalError> {
         let tx = JournalTransaction::begin(self.connection)?;
-        let id = self.workspace.agent_id();
+        let id = self.target.workspace.agent_id();
         let event = RunEvent::ToolCallCompleted(ToolResult::new(call_id, effect(&tx, id)?));
-        let sequence = tx.append(self.run_id, expected, std::slice::from_ref(&event))?;
+        let sequence = tx.append(self.target.run_id, expected, std::slice::from_ref(&event))?;
         tx.commit()?;
-        if let Some(hook) = self.commit_hook {
+        if let Some(hook) = self.target.commit_hook {
             hook(sequence, std::slice::from_ref(&event));
         }
         Ok((sequence, event))
@@ -378,16 +358,16 @@ impl<'a> RunJournal<'a> {
         copy: SavedArtifact,
     ) -> Result<(u64, [RunEvent; 2]), RunError> {
         let tx = JournalTransaction::begin(self.connection)?;
-        let agent_id = self.workspace.agent_id();
-        let revision = copy.record(tx.sql(), agent_id, self.run_id)?;
+        let agent_id = self.target.workspace.agent_id();
+        let revision = copy.record(tx.sql(), agent_id, self.target.run_id)?;
         let result = serde_json::to_value(&revision).map_err(JournalError::from)?;
         let events = [
             RunEvent::ArtifactPublished(revision),
             RunEvent::ToolCallCompleted(ToolResult::new(call_id, result)),
         ];
-        let sequence = tx.append(self.run_id, expected_last_sequence, &events)?;
+        let sequence = tx.append(self.target.run_id, expected_last_sequence, &events)?;
         tx.commit()?;
-        if let Some(hook) = self.commit_hook {
+        if let Some(hook) = self.target.commit_hook {
             hook(sequence, &events);
         }
         Ok((sequence, events))
@@ -400,7 +380,7 @@ impl<'a> RunJournal<'a> {
     ///
     /// Returns an error if the query fails or a stored event cannot be decoded.
     pub fn load_after(&self, sequence: u64) -> Result<Vec<JournalEntry>, JournalError> {
-        ConversationStore::new(self.connection).run_entries(self.run_id, sequence, -1)
+        ConversationStore::new(self.connection).run_entries(self.target.run_id, sequence, -1)
     }
 
     /// Record an execution failure for a run, returning whether it changed.
@@ -412,20 +392,21 @@ impl<'a> RunJournal<'a> {
     ///
     /// Returns a journal error if the run is active or the write fails.
     pub fn record_failure(&mut self, error: String) -> Result<bool, JournalError> {
-        let _driver_lock = self.lock_driver()?;
+        let _driver_lock = self.target.lock_driver()?;
         let tx = JournalTransaction::begin(self.connection)?;
-        let Some((sequence, terminal)) = conversation::run_tail(tx.sql(), self.run_id)? else {
+        let Some((sequence, terminal)) = conversation::run_tail(tx.sql(), self.target.run_id)?
+        else {
             return Ok(false);
         };
         let suspended: bool = tx.sql().query_row(
             "SELECT status='waiting' FROM agent_runs WHERE run_id=?1",
-            [self.run_id],
+            [self.target.run_id],
             |row| row.get(0),
         )?;
         if terminal || suspended {
             return Ok(false);
         }
-        tx.append(self.run_id, sequence, &[RunEvent::RunFailed(error)])?;
+        tx.append(self.target.run_id, sequence, &[RunEvent::RunFailed(error)])?;
         tx.commit()?;
         Ok(true)
     }

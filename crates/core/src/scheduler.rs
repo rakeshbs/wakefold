@@ -1,21 +1,16 @@
 //! Resume durable runs when their saved waits resolve.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::path::Path;
 use std::pin::pin;
-use std::sync::mpsc;
-use std::thread;
 use std::time::{Duration, SystemTime};
 
-use futures_channel::oneshot;
 use futures_timer::Delay;
 use futures_util::future::{Either, FutureExt, select};
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
-use crate::journal::WorkspaceWriter;
+use crate::journal::{DriverJournal, PAUSE_INTERVAL, WorkspaceReader, WorkspaceWriter};
 use crate::wait::current_millis;
 use crate::{
     AgentId, CancellationToken, ChatId, JournalError, ModelUpdate, Provider, RunError, RunId,
@@ -143,7 +138,9 @@ impl WorkspaceStore {
     /// suspended run holds no driver and uses no slot. A wait delivery committed
     /// in this process wakes the scheduler. While idle it also polls for work
     /// at least every 250 ms, including writes from other processes.
-    /// Scheduled agents await their journal commits on a shared workspace writer.
+    /// Scheduled agents share a bounded reader and writer. No driver holds a database
+    /// connection while a model or tool is running. Pauses are signalled after commit
+    /// and checked periodically for changes from other processes.
     ///
     /// # Errors
     ///
@@ -272,41 +269,29 @@ impl WorkspaceStore {
         mut on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
         mut on_failure: Option<impl FnMut(SchedulerError) -> Result<(), SchedulerError>>,
     ) -> Result<(), SchedulerError> {
-        let state = self.state.clone();
-        let scheduler_wake = self.scheduler_wake.clone();
-        let writer = WorkspaceWriter::open(&state)?;
+        let signals = self.signals.clone();
+        let writer = WorkspaceWriter::open(&self.state)?;
         let record_failures = on_failure.is_none();
-        let store = self;
-        let (requests, commands) =
-            mpsc::channel::<oneshot::Sender<Result<Schedule, JournalError>>>();
-        thread::Builder::new()
-            .name("wakefold-scheduler-db".into())
-            .spawn(move || {
-                while let Ok(reply) = commands.recv() {
-                    let _ = reply.send(store.read_schedule(max_concurrent, admitted_only));
-                }
-            })
-            .map_err(SchedulerError::StartWorker)?;
-
+        let reader = WorkspaceReader::start(self)?;
+        let mut pause_tick = Delay::new(PAUSE_INTERVAL);
         let mut running = FuturesUnordered::new();
         let mut timer_pending = false;
-        let mut active = HashSet::new();
+        let mut active = HashMap::new();
         let mut delay = MIN_IDLE_DELAY;
         while !cancellation.is_cancelled() {
             // notify_waiters reaches this future from construction. A commit racing
             // the schedule read is either visible to the query or triggers a rescan.
-            let notified = scheduler_wake.notified();
+            let notified = signals.ready.notified();
+            let pause_requested = signals.pause.notified();
             if active.len() < max_concurrent.get() {
-                let (reply, response) = oneshot::channel();
-                requests
-                    .send(reply)
-                    .map_err(|_| SchedulerError::WorkerStopped)?;
-                let Either::Left((response, _)) =
-                    select(response, pin!(cancellation.cancelled())).await
+                let response =
+                    reader.submit(move |store| store.read_schedule(max_concurrent, admitted_only));
+                let Either::Left((schedule, _)) =
+                    select(pin!(response), pin!(cancellation.cancelled())).await
                 else {
                     break;
                 };
-                let schedule = response.map_err(|_| SchedulerError::WorkerStopped)??;
+                let schedule = schedule?;
                 delay = schedule.delay;
                 // A due timer competes for the same writer as runs, but consumes
                 // no agent slot. Keep polling drivers while its commit is pending.
@@ -318,7 +303,7 @@ impl WorkspaceStore {
                     running.push(Either::Left(wake.map(|count| count.map(|_| None))));
                 }
                 for ready in schedule.ready {
-                    if active.contains(&ready.run.agent_id) {
+                    if active.contains_key(&ready.run.agent_id) {
                         continue;
                     }
                     let config = configure(&ready.run);
@@ -328,17 +313,19 @@ impl WorkspaceStore {
                         on_failure(SchedulerError::MissingAgent(ready.run))?;
                         continue;
                     }
-                    active.insert(ready.run.agent_id);
+                    let pause = CancellationToken::new();
+                    active.insert(ready.run.agent_id, (ready.run.run_id, pause.clone()));
                     crate::trace_resume(ready.run.run_id, "driver_queued");
-                    let driver = drive_run(&state, &writer, ready, config, record_failures);
+                    let driver = drive_run(&reader, &writer, ready, config, record_failures, pause);
                     running.push(Either::Right(driver.map(|result| Ok(Some(result)))));
                     if active.len() == max_concurrent.get() {
                         break;
                     }
                 }
             }
+            let full = active.len() == max_concurrent.get();
             let next = async {
-                if active.len() == max_concurrent.get() {
+                if full {
                     return running.next().await;
                 }
                 let notified = pin!(notified);
@@ -352,10 +339,32 @@ impl WorkspaceStore {
                     Either::Right(_) => None,
                 }
             };
+            let next = pin!(next);
+            let pause_requested = pin!(pause_requested);
+            let watch = select(&mut pause_tick, pause_requested);
             let Either::Left((completed, _)) =
-                select(pin!(next), pin!(cancellation.cancelled())).await
+                select(select(watch, next), pin!(cancellation.cancelled())).await
             else {
                 break;
+            };
+            let completed = match completed {
+                Either::Right((completed, _)) => completed,
+                Either::Left(_) => {
+                    // One workspace query replaces a poll per in-flight model. This also
+                    // observes updates from other processes when all slots are occupied.
+                    if !active.is_empty() {
+                        let paused = reader.submit(|store| store.paused_runs()).await?;
+                        for (agent, run) in paused {
+                            if let Some((current, token)) = active.get(&agent)
+                                && *current == run
+                            {
+                                token.cancel();
+                            }
+                        }
+                    }
+                    pause_tick.reset(PAUSE_INTERVAL);
+                    continue;
+                }
             };
             if let Some(completed) = completed {
                 let Some((run, result)) = completed? else {
@@ -377,6 +386,15 @@ impl WorkspaceStore {
         drop(running);
         writer.submit(|_| Ok::<_, JournalError>(())).await?;
         Ok(())
+    }
+
+    fn paused_runs(&self) -> Result<Vec<(AgentId, RunId)>, JournalError> {
+        let mut query = self
+            .connection
+            .prepare_cached("SELECT agent_id, run_id FROM agent_runs WHERE paused=1")?;
+        Ok(query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?)
     }
 
     fn read_schedule(
@@ -447,14 +465,15 @@ impl WorkspaceStore {
 }
 
 async fn drive_run(
-    state: &Path,
+    reader: &WorkspaceReader,
     writer: &WorkspaceWriter,
     ready: ReadyRun,
     config: Option<ScheduledRunConfig<'_>>,
     record_failures: bool,
+    pause: CancellationToken,
 ) -> (ScheduledRun, Result<Option<RunOutcome>, SchedulerError>) {
     let (run, result) = match config {
-        Some(config) => resume(state, writer, ready, config).await,
+        Some(config) => resume(reader, writer, ready, config, pause).await,
         None => {
             let error = SchedulerError::MissingAgent(ready.run.clone());
             (ready.run, Err(error))
@@ -510,28 +529,43 @@ async fn record_run_failure(
 }
 
 async fn resume(
-    state: &Path,
+    reader: &WorkspaceReader,
     writer: &WorkspaceWriter,
     ready: ReadyRun,
     mut config: ScheduledRunConfig<'_>,
+    pause: CancellationToken,
 ) -> (ScheduledRun, Result<Option<RunOutcome>, SchedulerError>) {
     let ReadyRun { run, prompt } = ready;
     let result = async {
         crate::trace_resume(run.run_id, "driver_started");
-        let mut connection = Connection::open_with_flags(
-            state.join("wakefold.sqlite3"),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .map_err(WorkspaceError::from)?;
-        crate::trace_resume(run.run_id, "workspace_opened");
-        let Some(mut journal) =
-            WorkspaceStore::open_scheduled_journal(&mut connection, state, &run)?
-        else {
+        let identity = run.clone();
+        let target = reader
+            .submit(move |store| {
+                Ok::<_, SchedulerError>(
+                    WorkspaceStore::open_scheduled_journal(
+                        &mut store.connection,
+                        &store.state,
+                        &identity,
+                    )?
+                    .map(|journal| journal.target),
+                )
+            })
+            .await?;
+        let Some(target) = target else {
             return Ok(None);
+        };
+        let mut journal = match DriverJournal::scheduled(target, reader, writer, pause) {
+            Ok(journal) => journal,
+            Err(JournalError::AlreadyRunning { .. }) => {
+                // A previous driver may still hold the lock after committing a wait.
+                Delay::new(MAX_IDLE_DELAY).await;
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
         };
         crate::trace_resume(run.run_id, "journal_opened");
         let outcome = journal
-            .run_until_blocked_with_writer(
+            .run(
                 prompt,
                 config.provider,
                 config.skills,
@@ -541,26 +575,20 @@ async fn resume(
                         observe(sequence, update);
                     }
                 },
-                Some(writer),
             )
             .await;
         crate::trace_resume(run.run_id, "driver_finished");
         match outcome {
             Ok(outcome) => Ok(Some(outcome)),
-            Err(RunError::Journal(JournalError::AlreadyRunning { .. })) => {
-                // A previous driver may still hold the lock after committing a wait.
-                Delay::new(MAX_IDLE_DELAY).await;
-                Ok(None)
-            }
             Err(
                 RunError::Stopped
                 | RunError::Journal(JournalError::Paused | JournalError::RunEnded { .. }),
             ) => Ok(None),
-            Err(RunError::Journal(JournalError::WriterStopped)) => {
-                Err(JournalError::WriterStopped.into())
-            }
+            Err(RunError::Journal(
+                error @ (JournalError::WriterStopped | JournalError::ReaderStopped),
+            )) => Err(error.into()),
             // An already-dispatched tool can fail after a new message retired its run.
-            Err(_) if journal.ended()? => Ok(None),
+            Err(_) if journal.read(|journal| journal.ended()).await? => Ok(None),
             Err(source) => Err(SchedulerError::Resume {
                 run: run.clone(),
                 source: Box::new(source),
@@ -579,6 +607,7 @@ mod tests {
     };
     use async_trait::async_trait;
     use serde_json::json;
+    use std::sync::mpsc;
     use tokio::sync::Notify;
 
     #[derive(Default)]
@@ -602,6 +631,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_full_scheduler_interrupts_only_the_paused_model_and_can_resume_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut controls = WorkspaceStore::open(dir.path()).unwrap();
+        let chats = [ChatId::from_u128(1), ChatId::from_u128(2)];
+        let settings = serde_json::from_value(json!({
+            "model": "test", "max_model_turns": 2, "token_budget": 100
+        }))
+        .unwrap();
+        let runs = chats.map(|chat| {
+            controls
+                .queue_chat_turn(chat, "turn", "run", &settings, None)
+                .unwrap()
+                .1
+        });
+        let models = [GatedModel::default(), GatedModel::default()];
+        let stop = CancellationToken::new();
+        let mut completed = Vec::new();
+        let scheduler = WorkspaceStore::open_read_only(dir.path())
+            .unwrap()
+            .run_scheduler(
+                NonZeroUsize::new(2).unwrap(),
+                &stop,
+                |run| {
+                    ScheduledRunConfig::new(
+                        &models[usize::from(run.chat_id == chats[1])],
+                        &[],
+                        RunOptions::new(2),
+                    )
+                },
+                |run, _| {
+                    completed.push(run.run_id);
+                    if completed.len() == 2 {
+                        stop.cancel();
+                    }
+                },
+            );
+        let exercise = async {
+            for model in &models {
+                model.started.notified().await;
+            }
+            // Change SQLite directly to exercise the fallback for another process.
+            controls
+                .connection
+                .execute("UPDATE agent_runs SET paused=1 WHERE run_id=?1", [runs[0]])
+                .unwrap();
+            loop {
+                let journal = controls.open_journal(chats[0], "turn").unwrap();
+                match journal.target.lock_driver() {
+                    Ok(_) => break,
+                    Err(JournalError::AlreadyRunning { .. }) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await
+                    }
+                    Err(error) => panic!("driver lock: {error}"),
+                }
+            }
+            assert!(matches!(
+                controls
+                    .open_journal(chats[1], "turn")
+                    .unwrap()
+                    .target
+                    .lock_driver(),
+                Err(JournalError::AlreadyRunning { .. })
+            ));
+            assert!(
+                controls
+                    .set_chat_turn_paused(chats[0], runs[0], false)
+                    .unwrap()
+            );
+            models[0].started.notified().await;
+            for model in &models {
+                model.release.notify_one();
+            }
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(scheduler, exercise)
+        })
+        .await
+        .expect("paused model should release its slot and restart");
+        result.unwrap();
+        completed.sort();
+        assert_eq!(completed, runs);
+        for run in runs {
+            let page = controls
+                .run_event_page(run, 0, NonZeroUsize::new(16).unwrap())
+                .unwrap()
+                .unwrap();
+            assert!(page.complete);
+            assert_eq!(
+                page.entries
+                    .iter()
+                    .filter(|entry| matches!(entry.event, RunEvent::ModelCallRequested))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn another_agent_advances_while_a_journal_commit_waits_for_sqlite() {
         let dir = tempfile::tempdir().unwrap();
         let mut locker = WorkspaceStore::open(dir.path()).unwrap();
@@ -613,7 +740,7 @@ mod tests {
             journal
                 .append(0, &[RunEvent::RunStarted("run".into())])
                 .unwrap();
-            journal.run_id
+            journal.target.run_id
         });
         let first = GatedModel::default();
         let second = GatedModel::default();
@@ -689,7 +816,7 @@ mod tests {
                 ],
             )
             .unwrap();
-        let timer_id = timer.run_id;
+        let timer_id = timer.target.run_id;
         seed.open_journal(ChatId::from_u128(2), "model")
             .unwrap()
             .append(
@@ -765,11 +892,12 @@ mod tests {
             )
             .unwrap();
 
-        let signal = scheduler.scheduler_wake.clone();
+        let signals = scheduler.signals.clone();
+        let signal = &signals.ready;
         let mut sleeping = pin!(signal.notified());
         assert!(sleeping.as_mut().now_or_never().is_none());
         let between_read_and_sleep = signal.notified();
-        let unrelated = other.scheduler_wake.notified();
+        let unrelated = other.signals.ready.notified();
         assert!(
             scheduler
                 .read_schedule(NonZeroUsize::MIN, false)

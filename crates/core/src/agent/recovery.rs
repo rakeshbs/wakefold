@@ -1,6 +1,6 @@
 //! Apply run events and resume execution from the latest journal checkpoint.
 
-use crate::journal::JournalWriteSession;
+use crate::journal::DriverJournal;
 
 use std::collections::HashSet;
 
@@ -14,7 +14,7 @@ use crate::context::Compaction;
 use crate::skill::{LOADER, RunSkills};
 use crate::{
     AgentId, ArtifactPublication, CancellationToken, JsonValue, Message, ModelTurn, PendingWait,
-    RunEvent, RunId, RunJournal, ToolCall, ToolCallId, ToolError, ToolRecovery, ToolResult, WaitOn,
+    RunEvent, RunId, ToolCall, ToolCallId, ToolError, ToolRecovery, ToolResult, WaitOn,
 };
 
 /// A durable model-call boundary containing the compacted transcript and run bookkeeping.
@@ -98,8 +98,7 @@ pub(super) enum RunPhase {
 
 /// Fresh and resumed runs advance through the same event transitions.
 pub(super) struct RunDriver<'a, 'db, 'skills> {
-    pub(super) journal: Option<&'a mut RunJournal<'db>>,
-    writes: Option<JournalWriteSession<'a>>,
+    pub(super) journal: Option<&'a mut DriverJournal<'db>>,
     pub(super) tail: u64,
     options: &'a RunOptions,
     pub state: RunState,
@@ -113,23 +112,23 @@ pub(super) struct RunDriver<'a, 'db, 'skills> {
 impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
     pub async fn open(
         prompt: String,
-        mut journal: Option<&'a mut RunJournal<'db>>,
+        mut journal: Option<&'a mut DriverJournal<'db>>,
         skills: RunSkills<'skills>,
         options: &'a RunOptions,
-        writes: Option<JournalWriteSession<'a>>,
     ) -> Result<Self, RunError> {
-        let (entries, run_id, time_zone) = match &mut journal {
+        let (entries, run_id, time_zone, prompt) = match &mut journal {
             Some(journal) => {
-                crate::trace_resume(journal.run_id, "journal_read_begin");
-                let (entries, zone) = journal.recovery(&prompt)?;
-                crate::trace_resume(journal.run_id, "journal_read_end");
-                (entries, Some(journal.run_id), zone)
+                crate::trace_resume(journal.target.run_id, "journal_read_begin");
+                let ((entries, zone), prompt) = journal
+                    .read(move |journal| Ok::<_, RunError>((journal.recovery(&prompt)?, prompt)))
+                    .await?;
+                crate::trace_resume(journal.target.run_id, "journal_read_end");
+                (entries, Some(journal.target.run_id), zone, prompt)
             }
-            None => (Vec::new(), None, chrono_tz::UTC),
+            None => (Vec::new(), None, chrono_tz::UTC, prompt),
         };
         let mut run = Self {
             journal,
-            writes,
             tail: 0,
             options,
             state: RunState::default(),
@@ -148,8 +147,8 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
         }
         if let RunPhase::ToolPrepared { call, recovery, .. } = &run.phase {
             // The scheduler may have read its ready list just before Stop.
-            if let Some(journal) = run.journal.as_deref() {
-                journal.check_pause()?;
+            if let Some(journal) = run.journal.as_deref_mut() {
+                journal.check_pause().await?;
             }
             if *recovery != ToolRecovery::RetryAfterCrash
                 || run.skills.recovery(call).ok() != Some(ToolRecovery::RetryAfterCrash)
@@ -164,7 +163,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
     }
 
     pub fn run_id(&self) -> Option<RunId> {
-        self.journal.as_ref().map(|journal| journal.run_id)
+        self.journal.as_ref().map(|journal| journal.target.run_id)
     }
 
     fn restore_skill(&mut self, name: &str, historical: bool) -> Result<(), RunError> {
@@ -263,11 +262,16 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                 .ok_or_else(|| RunError::ArtifactRequiresJournal {
                     name: self.skills.target_name(call).to_owned(),
                 })?;
-        journal.validate_artifact_target(&publication)?;
+        let publication = journal
+            .read(move |journal| {
+                journal.validate_artifact_target(&publication)?;
+                Ok::<_, RunError>(publication)
+            })
+            .await?;
         let copy = await_cancellable(
             publication.save_copy(
-                &journal.workspace,
-                &journal.artifact_directory,
+                &journal.target.workspace,
+                &journal.target.artifact_directory,
                 tool_call_key,
             ),
             cancellation,
@@ -275,9 +279,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
         .await??;
         let (tail, call_id) = (self.tail, call.id.clone());
         let (sequence, events) = journal
-            .write(self.writes.as_ref(), move |journal| {
-                journal.commit_artifact(tail, call_id, copy)
-            })
+            .write(move |journal| journal.commit_artifact(tail, call_id, copy))
             .await?;
         self.tail = sequence;
         for event in events {
@@ -311,7 +313,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
             .ok_or(RunError::InvalidJournal("tool requires a durable journal"))?;
         let (tail, call_id, tool_call_key) = (self.tail, call.id.clone(), tool_call_key.clone());
         let (sequence, event) = journal
-            .write(self.writes.as_ref(), move |journal| {
+            .write(move |journal| {
                 journal.commit_tool_result(tail, call_id, |tx, id| {
                     effect(tx, id, &tool_call_key, tail + 1)
                 })
@@ -328,7 +330,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
         let (events, mailbox_wake) = if let Some(journal) = &mut self.journal {
             let tail = self.tail;
             let (sequence, events, wake) = journal
-                .write(self.writes.as_ref(), move |journal| {
+                .write(move |journal| {
                     let (sequence, wake) =
                         journal.append_with_mailbox_wake(tail, events.as_ref())?;
                     Ok::<_, crate::JournalError>((sequence, events, wake))

@@ -12,7 +12,7 @@ use tokio::sync::Notify;
 
 use crate::{AgentId, ChatId, RunId, ScheduledRun};
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 /// A failure to open workspace metadata or materialize a directory.
 #[derive(Debug, Error)]
@@ -75,18 +75,24 @@ impl RunWorkspace {
 pub struct WorkspaceStore {
     pub(crate) connection: Connection,
     pub(crate) state: PathBuf,
-    pub(crate) scheduler_wake: Arc<Notify>,
+    pub(crate) signals: Arc<WorkspaceSignals>,
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct WorkspaceSignals {
+    pub(crate) ready: Notify,
+    pub(crate) pause: Notify,
 }
 
 // Independently opened handles for the same workspace share a wake-up signal.
-fn scheduler_wake(state: &Path) -> Arc<Notify> {
-    static SIGNALS: Mutex<BTreeMap<PathBuf, Weak<Notify>>> = Mutex::new(BTreeMap::new());
+fn workspace_signals(state: &Path) -> Arc<WorkspaceSignals> {
+    static SIGNALS: Mutex<BTreeMap<PathBuf, Weak<WorkspaceSignals>>> = Mutex::new(BTreeMap::new());
     let mut signals = SIGNALS.lock().expect("scheduler wake-up registry poisoned");
     if let Some(signal) = signals.get(state).and_then(Weak::upgrade) {
         return signal;
     }
     signals.retain(|_, signal| signal.strong_count() > 0);
-    let signal = Arc::new(Notify::new());
+    let signal = Arc::new(WorkspaceSignals::default());
     signals.insert(state.to_owned(), Arc::downgrade(&signal));
     signal
 }
@@ -215,7 +221,7 @@ impl WorkspaceStore {
         }
         Ok(Self {
             connection,
-            scheduler_wake: scheduler_wake(&state),
+            signals: workspace_signals(&state),
             state,
         })
     }
@@ -238,7 +244,7 @@ impl WorkspaceStore {
         }
         Ok(Self {
             connection,
-            scheduler_wake: scheduler_wake(&state),
+            signals: workspace_signals(&state),
             state,
         })
     }
@@ -430,7 +436,7 @@ fn initialize_schema(db: &mut Connection, state: &Path) -> Result<(), WorkspaceE
     let version = schema_version(&tx)?;
     match version {
         SCHEMA_VERSION => {}
-        4..=6 => {}
+        4..=7 => {}
         2 | 3 => {
             if version == 2 {
                 tx.execute_batch("ALTER TABLE agent_sessions ADD COLUMN title TEXT")?;
@@ -465,6 +471,11 @@ fn initialize_schema(db: &mut Connection, state: &Path) -> Result<(), WorkspaceE
     }
     if version < 7 {
         tx.execute_batch("ALTER TABLE agent_runs ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0,1))")?;
+    }
+    if version < 8 {
+        tx.execute_batch(
+            "CREATE INDEX paused_runs ON agent_runs(agent_id, run_id) WHERE paused=1",
+        )?;
     }
     let invalid: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",

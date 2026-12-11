@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 
 use crate::{JournalError, SchedulerError, WorkspaceError, WorkspaceStore};
 
-const QUEUE_CAPACITY: usize = 128;
+pub(super) const QUEUE_CAPACITY: usize = 128;
 type Job = Box<dyn FnOnce(&mut WorkspaceStore) + Send>;
 enum Command {
     Write(Job),
@@ -27,11 +27,6 @@ static WRITERS: Mutex<Writers> = Mutex::new(BTreeMap::new());
 #[derive(Clone, Debug)]
 pub struct WorkspaceWriter {
     jobs: Arc<mpsc::Sender<Command>>,
-}
-
-pub(crate) struct JournalWriteSession<'a> {
-    pub(crate) writer: &'a WorkspaceWriter,
-    pub(crate) lock: Arc<File>,
 }
 
 impl WorkspaceWriter {
@@ -213,7 +208,11 @@ mod tests {
         let writer = WorkspaceWriter::open(&store.state).unwrap();
         let other_writer = WorkspaceWriter::open(&store.state).unwrap();
         assert!(Arc::ptr_eq(&writer.jobs, &other_writer.jobs));
-        let mut journal = store.open_journal(ChatId::from_u128(1), "turn").unwrap();
+        let journal = store.open_journal(ChatId::from_u128(1), "turn").unwrap();
+        let reader = crate::journal::WorkspaceReader::start(
+            WorkspaceStore::open_read_only(dir.path()).unwrap(),
+        )
+        .unwrap();
 
         let (release, blocked) = mpsc::channel();
         let gate = writer.submit(move |_| {
@@ -223,24 +222,26 @@ mod tests {
         pin_mut!(gate);
         assert!(poll!(&mut gate).is_pending());
         {
-            let session = JournalWriteSession {
-                writer: &other_writer,
-                lock: Arc::new(journal.lock_driver().unwrap()),
-            };
-            let commit = journal.write(Some(&session), |journal| {
-                journal.append(0, &[RunEvent::RunStarted("saved".into())])
-            });
+            let mut session = crate::journal::DriverJournal::scheduled(
+                journal.target.clone(),
+                &reader,
+                &other_writer,
+                crate::CancellationToken::new(),
+            )
+            .unwrap();
+            let commit =
+                session.write(|journal| journal.append(0, &[RunEvent::RunStarted("saved".into())]));
             pin_mut!(commit);
             assert!(poll!(&mut commit).is_pending());
         }
         assert!(matches!(
-            journal.lock_driver(),
+            journal.target.lock_driver(),
             Err(JournalError::AlreadyRunning { .. })
         ));
         release.send(()).unwrap();
         gate.await.unwrap();
         writer.submit(|_| Ok::<_, JournalError>(())).await.unwrap();
-        journal.lock_driver().unwrap();
+        journal.target.lock_driver().unwrap();
         assert!(
             matches!(&journal.load_after(0).unwrap()[0].event, RunEvent::RunStarted(text) if text == "saved")
         );

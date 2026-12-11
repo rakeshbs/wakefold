@@ -213,6 +213,11 @@ impl WorkspaceStore {
             params![run, paused],
         )?;
         tx.commit()?;
+        if paused {
+            self.signals.pause.notify_waiters();
+        } else {
+            self.signals.ready.notify_waiters();
+        }
         Ok(true)
     }
 

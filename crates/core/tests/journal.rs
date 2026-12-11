@@ -267,7 +267,8 @@ fn written_chat_titles_replace_the_first_request_and_survive_a_v2_upgrade() {
 
 fn restore_schema_before_conversation_deletion(db: &rusqlite::Connection) {
     db.execute_batch(
-        "ALTER TABLE agent_runs DROP COLUMN paused;
+        "DROP INDEX paused_runs;
+         ALTER TABLE agent_runs DROP COLUMN paused;
          ALTER TABLE agent_runs DROP COLUMN model_override;
          DROP TRIGGER run_events_no_delete;
          DROP TABLE deleted_chats;
