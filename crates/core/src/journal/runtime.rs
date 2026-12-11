@@ -24,7 +24,17 @@ impl<'a> RuntimeStore<'a> {
             [run_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        if terminal && !events.is_empty() {
+        let Some((_, prefix)) = events.split_last() else {
+            return Ok(agent_id);
+        };
+        if terminal
+            || prefix.iter().any(|event| {
+                matches!(
+                    event,
+                    RunEvent::RunFinished(_) | RunEvent::RunFailed(_) | RunEvent::RunStopped
+                )
+            })
+        {
             return Err(JournalError::RunEnded { run_id });
         }
         // Serialize dispatch with Stop. A tool already prepared can still checkpoint its result.

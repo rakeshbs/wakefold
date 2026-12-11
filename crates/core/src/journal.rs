@@ -250,7 +250,8 @@ impl<'a> RunJournal<'a> {
     ///
     /// # Errors
     ///
-    /// A stale tail returns [`JournalError::SequenceMismatch`]. A failed batch is rolled back.
+    /// A stale tail returns [`JournalError::SequenceMismatch`]. Events after a run ends
+    /// return [`JournalError::RunEnded`], even within one batch. A failed batch is rolled back.
     pub fn append(
         &mut self,
         expected_last_sequence: u64,

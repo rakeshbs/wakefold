@@ -91,6 +91,46 @@ fn database_alone_restores_large_events_in_order_with_provider_replay_data() {
 }
 
 #[test]
+fn events_after_a_terminal_event_reject_the_entire_batch() {
+    for terminal in [
+        RunEvent::RunFinished("done".into()),
+        RunEvent::RunFailed("failed".into()),
+        RunEvent::RunStopped,
+    ] {
+        let state = tempfile::tempdir().unwrap();
+        let mut store = WorkspaceStore::open(state.path()).unwrap();
+        let mut journal = store.open_journal(CHAT, "run").unwrap();
+        journal
+            .append(0, &[RunEvent::RunStarted("hello".into())])
+            .unwrap();
+        let before = journal.load_after(0).unwrap();
+        let run = before[0].run_id;
+
+        let batch = [
+            RunEvent::ModelCallRequested,
+            terminal,
+            RunEvent::ModelCallRequested,
+        ];
+        assert!(matches!(
+            journal.append(1, &batch),
+            Err(JournalError::RunEnded { run_id }) if run_id == run
+        ));
+        assert_eq!(journal.load_after(0).unwrap(), before);
+        assert_eq!(journal.append(1, &batch[..2]).unwrap(), 3);
+        assert_eq!(journal.append(3, &[]).unwrap(), 3);
+        assert!(matches!(
+            journal.append(3, &[RunEvent::ModelCallRequested]),
+            Err(JournalError::RunEnded { run_id }) if run_id == run
+        ));
+        let page = store
+            .run_event_page(run, 0, std::num::NonZeroUsize::MAX)
+            .unwrap()
+            .unwrap();
+        assert!(page.complete);
+    }
+}
+
+#[test]
 fn concurrent_writers_at_the_same_sequence_commit_only_one_batch() {
     let state = tempfile::tempdir().unwrap();
     let start = Barrier::new(2);
