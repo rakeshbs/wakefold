@@ -11,7 +11,7 @@ use super::{
     Action, RunError, RunOptions, RunUsage, await_cancellable, next_action, record_call_ids,
 };
 use crate::context::{Compaction, Transcript};
-use crate::skill::{LOADER, RunSkills};
+use crate::skill::{LOADER, RunSkills, SkillCall, ToolTarget};
 use crate::{
     AgentId, ArtifactPublication, CancellationToken, JsonValue, Message, ModelTurn, PendingWait,
     RunEvent, RunId, ToolCall, ToolCallId, ToolRecovery, ToolResult, WaitOn,
@@ -148,12 +148,16 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
             if let Some(journal) = run.journal.as_deref_mut() {
                 journal.check_pause().await?;
             }
+            let parsed = SkillCall::parse(call).ok();
             if *recovery != ToolRecovery::RetryAfterCrash
-                || run.skills.recovery(call).ok() != Some(ToolRecovery::RetryAfterCrash)
+                || parsed.and_then(|parsed| run.skills.recovery(parsed).ok())
+                    != Some(ToolRecovery::RetryAfterCrash)
             {
                 return Err(RunError::ToolOutcomeUnknown {
                     id: call.id.clone(),
-                    name: run.skills.target_name(call).to_owned(),
+                    name: parsed
+                        .map_or(call.name.as_str(), SkillCall::name)
+                        .to_owned(),
                 });
             }
         }
@@ -171,36 +175,29 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
         }
     }
 
-    pub fn prepared_event(&self, call: &ToolCall) -> Result<RunEvent, RunError> {
+    pub fn prepared_event(&self, call: SkillCall<'_>) -> Result<RunEvent, RunError> {
         let recovery = self
             .skills
             .recovery(call)
             .map_err(|source| RunError::Tool {
-                name: call.name.clone(),
+                name: call.raw.name.clone(),
                 source,
             })?;
         Ok(RunEvent::ToolCallPrepared {
-            call: call.clone(),
+            call: call.raw.clone(),
             recovery,
             tool_call_key: new_event_id(),
         })
     }
 
-    pub fn approval_request(&self, call: &ToolCall) -> Result<RunEvent, RunError> {
-        let (name, arguments) =
-            self.skills
-                .dispatch_arguments(call)
-                .map_err(|source| RunError::Tool {
-                    name: call.name.clone(),
-                    source,
-                })?;
-        Ok(RunEvent::WaitStarted(PendingWait {
+    pub fn approval_request(name: &str, arguments: &JsonValue) -> RunEvent {
+        RunEvent::WaitStarted(PendingWait {
             id: new_event_id(),
             on: WaitOn::ToolApproval {
                 tool_name: name.to_owned(),
                 arguments: arguments.clone(),
             },
-        }))
+        })
     }
 
     pub fn tool_call_key(&self) -> Option<&str> {
@@ -241,12 +238,9 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                 "publication requires a prepared tool call",
             ));
         };
-        let journal =
-            self.journal
-                .as_deref_mut()
-                .ok_or_else(|| RunError::ArtifactRequiresJournal {
-                    name: self.skills.target_name(call).to_owned(),
-                })?;
+        let journal = self.journal.as_deref_mut().ok_or(RunError::InvalidJournal(
+            "expected a journal for artifact publication",
+        ))?;
         let publication = journal
             .read(move |journal| {
                 journal.validate_artifact_target(&publication)?;
@@ -480,9 +474,12 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                         "expected an approval for the next tool call",
                     ));
                 };
+                let approved = ToolTarget::Qualified {
+                    name: tool_name,
+                    arguments,
+                };
                 if wait.id.is_empty()
-                    || self.skills.dispatch_arguments(call).ok()
-                        != Some((tool_name.as_str(), arguments))
+                    || SkillCall::parse(call).ok().map(|call| call.target) != Some(approved)
                 {
                     return Err(RunError::InvalidJournal(
                         "approval does not match the next tool call",

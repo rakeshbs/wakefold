@@ -146,3 +146,78 @@ fn declined_approval_finishes_the_call_without_running_the_handler() {
     assert!(matches!(outcome, RunOutcome::Finished(report) if report.answer == "declined"));
     assert!(!root.path().join("lookup").exists());
 }
+
+#[test]
+fn legacy_dispatch_arguments_survive_approval_and_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let lookup = LookupPrice {
+        path: root.path(),
+        name: "lookup",
+    };
+    let tools: [&dyn Tool; 1] = [&lookup];
+    let skills = [Skill::built_in(
+        "prices",
+        "Prices",
+        "Look up an item.",
+        &tools,
+    )];
+    let provider = Researcher {
+        tool: "prices.lookup",
+        expected: json!("350 cents"),
+    };
+    let wait = {
+        let mut store = WorkspaceStore::open(root.path()).unwrap();
+        let mut journal = store.open_journal(CHAT, "legacy").unwrap();
+        let call = ToolCall::new(
+            "price",
+            "call_tool",
+            json!({"name":"prices.lookup","arguments":{"sku":"notebook"}}),
+        );
+        journal
+            .append(
+                0,
+                &[
+                    wakefold::RunEvent::RunStarted(TASK.into()),
+                    wakefold::RunEvent::ModelCallRequested,
+                    wakefold::RunEvent::ModelCallCompleted(wakefold::ModelTurn::new(
+                        call.into(),
+                        None,
+                    )),
+                ],
+            )
+            .unwrap();
+        let RunOutcome::Suspended(wait) = block_on(journal.run_until_blocked(
+            TASK,
+            &provider,
+            &skills,
+            research_options(ToolGrant::RequireApproval),
+        ))
+        .unwrap() else {
+            panic!("expected an approval for the legacy call");
+        };
+        assert_eq!(
+            wait.on,
+            wakefold::WaitOn::ToolApproval {
+                tool_name: "prices.lookup".into(),
+                arguments: json!({"sku":"notebook"})
+            }
+        );
+        assert!(!root.path().join("lookup").exists());
+        wait
+    };
+    let mut store = WorkspaceStore::open(root.path()).unwrap();
+    assert!(
+        store
+            .resolve_wait(&wait.id, WakeEvent::Approval { approved: true })
+            .unwrap()
+    );
+    let result = block_on(store.open_journal(CHAT, "legacy").unwrap().run_or_resume(
+        TASK,
+        &provider,
+        &skills,
+        research_options(ToolGrant::RequireApproval),
+    ))
+    .unwrap();
+    assert_eq!(result.answer, "350 cents");
+    assert!(root.path().join("lookup").is_file());
+}

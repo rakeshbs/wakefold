@@ -176,6 +176,68 @@ pub(crate) const LOADER: &str = "load_skill";
 const LOADER_RECOVERY: ToolRecovery = ToolRecovery::RetryAfterCrash;
 pub(crate) const DISPATCHER: &str = "call_tool";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolTarget<'a> {
+    Loader,
+    Qualified {
+        name: &'a str,
+        arguments: &'a JsonValue,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SkillCall<'a> {
+    pub(crate) raw: &'a ToolCall,
+    pub(crate) target: ToolTarget<'a>,
+}
+
+impl<'a> SkillCall<'a> {
+    pub(crate) fn parse(call: &'a ToolCall) -> Result<Self, ToolError> {
+        if call.name == LOADER {
+            // Loader arguments are validated on execution, after recording the prepared call.
+            return Ok(Self {
+                raw: call,
+                target: ToolTarget::Loader,
+            });
+        }
+        if call.name != DISPATCHER {
+            return Err(ToolError::new(
+                "Use load_skill or call_tool to request a tool.",
+            ));
+        }
+        let fields = call.arguments.as_object().ok_or_else(|| {
+            ToolError::new("call_tool expects an object with tool_name and arguments fields.")
+        })?;
+        // Existing journals may contain dispatcher calls made before the field was renamed.
+        let name = fields
+            .get("tool_name")
+            .or_else(|| fields.get("name"))
+            .and_then(JsonValue::as_str)
+            .ok_or_else(|| {
+                ToolError::new("Set tool_name to the qualified tool name, such as web.search.")
+            })?;
+        let arguments = fields
+            .get("arguments")
+            .ok_or_else(|| ToolError::new("Put the tool's inputs inside the arguments field."))?;
+        if fields.len() != 2 {
+            return Err(ToolError::new(
+                "Provide only tool_name and arguments. Move tool inputs inside arguments.",
+            ));
+        }
+        Ok(Self {
+            raw: call,
+            target: ToolTarget::Qualified { name, arguments },
+        })
+    }
+
+    pub(crate) fn name(self) -> &'a str {
+        match self.target {
+            ToolTarget::Loader => LOADER,
+            ToolTarget::Qualified { name, .. } => name,
+        }
+    }
+}
+
 pub(crate) enum ToolExecution {
     /// Start a child and return its ID.
     SpawnAgent(String),
@@ -325,13 +387,12 @@ impl<'a> RunSkills<'a> {
 
     pub(crate) fn validate_call(
         &self,
-        call: &ToolCall,
+        call: SkillCall<'_>,
         loaded_at_request: usize,
     ) -> Result<(), ToolError> {
-        if call.name == LOADER {
+        let ToolTarget::Qualified { name, .. } = call.target else {
             return Ok(());
-        }
-        let (name, _) = self.dispatch_arguments(call)?;
+        };
         let skill_visible = name.split_once('.').is_some_and(|(skill, _)| {
             self.available
                 .get(skill)
@@ -376,108 +437,73 @@ impl<'a> RunSkills<'a> {
         Ok(definitions)
     }
 
-    pub(crate) fn recovery(&self, call: &ToolCall) -> Result<ToolRecovery, ToolError> {
-        if call.name == LOADER {
+    pub(crate) fn recovery(&self, call: SkillCall<'_>) -> Result<ToolRecovery, ToolError> {
+        let ToolTarget::Qualified { name, .. } = call.target else {
             return Ok(LOADER_RECOVERY);
-        }
-        let (name, _) = self.dispatch_arguments(call)?;
+        };
         self.handlers
             .get(name)
             .map(|(recovery, _)| *recovery)
             .ok_or_else(|| ToolError::new(format!("tool {name} is unavailable to this agent")))
     }
 
-    pub(crate) fn target_name<'call>(&self, call: &'call ToolCall) -> &'call str {
-        self.dispatch_arguments(call)
-            .map_or(&call.name, |(name, _)| name)
-    }
-
-    pub(crate) fn dispatch_arguments<'call>(
-        &self,
-        call: &'call ToolCall,
-    ) -> Result<(&'call str, &'call JsonValue), ToolError> {
-        if call.name != DISPATCHER {
-            return Err(ToolError::new(
-                "Use load_skill or call_tool to request a tool.",
-            ));
-        }
-        let fields = call.arguments.as_object().ok_or_else(|| {
-            ToolError::new("call_tool expects an object with tool_name and arguments fields.")
-        })?;
-        // Existing journals may contain dispatcher calls made before the field was renamed.
-        let name = fields
-            .get("tool_name")
-            .or_else(|| fields.get("name"))
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| {
-                ToolError::new("Set tool_name to the qualified tool name, such as web.search.")
-            })?;
-        let arguments = fields
-            .get("arguments")
-            .ok_or_else(|| ToolError::new("Put the tool's inputs inside the arguments field."))?;
-        if fields.len() != 2 {
-            return Err(ToolError::new(
-                "Provide only tool_name and arguments. Move tool inputs inside arguments.",
-            ));
-        }
-        Ok((name, arguments))
-    }
-
     pub(crate) async fn call(
         &self,
-        call: &ToolCall,
+        call: SkillCall<'_>,
         context: ToolContext,
         options: &RunOptions,
     ) -> Result<ToolExecution, ToolError> {
         let mut events = Vec::new();
-        let value = if call.name == LOADER {
-            let name = load_name(&call.arguments).map_err(ToolError::before_execution)?;
-            let definitions = self
-                .definitions(name, options)
-                .map_err(ToolError::before_execution)?;
-            if !self.is_loaded(name) {
-                events.push(RunEvent::SkillLoaded(name.to_owned()));
+        let value = match call.target {
+            ToolTarget::Loader => {
+                let name = load_name(&call.raw.arguments).map_err(ToolError::before_execution)?;
+                let definitions = self
+                    .definitions(name, options)
+                    .map_err(ToolError::before_execution)?;
+                if !self.is_loaded(name) {
+                    events.push(RunEvent::SkillLoaded(name.to_owned()));
+                }
+                definitions
             }
-            definitions
-        } else {
-            let (name, arguments) = self.dispatch_arguments(call)?;
-            let (_, handler) = self.handlers.get(name).ok_or_else(|| {
-                ToolError::new(format!("tool {name} is unavailable to this agent"))
-            })?;
-            match handler.call_with_output(context, arguments).await? {
-                ToolOutput::Value(value) => value,
-                ToolOutput::SpawnAgent(task) => return Ok(ToolExecution::SpawnAgent(task)),
-                ToolOutput::CheckMailbox {
-                    from_agent_id,
-                    completion_only,
-                } => {
-                    return Ok(ToolExecution::CheckMailbox {
+            ToolTarget::Qualified { name, arguments } => {
+                let (_, handler) = self.handlers.get(name).ok_or_else(|| {
+                    ToolError::new(format!("tool {name} is unavailable to this agent"))
+                })?;
+                match handler.call_with_output(context, arguments).await? {
+                    ToolOutput::Value(value) => value,
+                    ToolOutput::SpawnAgent(task) => return Ok(ToolExecution::SpawnAgent(task)),
+                    ToolOutput::CheckMailbox {
                         from_agent_id,
                         completion_only,
-                    });
-                }
-                ToolOutput::PublishArtifact(publication) => {
-                    return Ok(ToolExecution::PublishArtifact(publication));
-                }
-                ToolOutput::Wait(WaitOn::ToolApproval { .. }) => {
-                    return Err(ToolError::new(
-                        "tool approval must be requested by a grant before dispatch",
-                    ));
-                }
-                ToolOutput::Wait(on) => return Ok(ToolExecution::Waiting(on)),
-                ToolOutput::SendMessage {
-                    to_agent_id,
-                    payload,
-                } => {
-                    return Ok(ToolExecution::SendMessage {
+                    } => {
+                        return Ok(ToolExecution::CheckMailbox {
+                            from_agent_id,
+                            completion_only,
+                        });
+                    }
+                    ToolOutput::PublishArtifact(publication) => {
+                        return Ok(ToolExecution::PublishArtifact(publication));
+                    }
+                    ToolOutput::Wait(WaitOn::ToolApproval { .. }) => {
+                        return Err(ToolError::new(
+                            "tool approval must be requested by a grant before dispatch",
+                        ));
+                    }
+                    ToolOutput::Wait(on) => return Ok(ToolExecution::Waiting(on)),
+                    ToolOutput::SendMessage {
                         to_agent_id,
                         payload,
-                    });
+                    } => {
+                        return Ok(ToolExecution::SendMessage {
+                            to_agent_id,
+                            payload,
+                        });
+                    }
                 }
             }
         };
         events.push(RunEvent::ToolCallCompleted(ToolResult::new(
-            call.id.clone(),
+            call.raw.id.clone(),
             value,
         )));
         Ok(ToolExecution::Completed(events))
@@ -567,7 +593,9 @@ mod tests {
         let dispatch = &skills.built_in_tool_specs[1].description;
         assert!(dispatch.contains("Use a timer for a delay."));
         assert!(dispatch.contains(&name));
-        skills.validate_call(&call, 0).unwrap();
+        skills
+            .validate_call(SkillCall::parse(&call).unwrap(), 0)
+            .unwrap();
 
         let denied = allowed.with_tool_grants([]);
         let skills = RunSkills::new(&[skill], &denied).unwrap();
@@ -576,7 +604,11 @@ mod tests {
                 .description
                 .contains("Use a timer")
         );
-        assert!(skills.validate_call(&call, 0).is_err());
+        assert!(
+            skills
+                .validate_call(SkillCall::parse(&call).unwrap(), 0)
+                .is_err()
+        );
         assert!(skills.definitions("clock", &denied).is_err());
     }
 }

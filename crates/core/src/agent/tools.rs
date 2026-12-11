@@ -1,21 +1,19 @@
 //! Prepare tool intent, invoke a handler, and durably record its outcome.
 
 use super::{RunDriver, RunError, RunOptions, RunPhase, await_cancellable};
-use crate::skill::{LOADER, RunSkills, ToolExecution};
+use crate::skill::{RunSkills, SkillCall, ToolExecution, ToolTarget};
 use crate::{PendingWait, RunEvent, ToolCall, ToolContext, ToolError, ToolGrant};
 
 impl RunDriver<'_, '_, '_> {
-    pub(super) fn before_tool(&self, call: &ToolCall) -> Result<Option<RunEvent>, RunError> {
+    pub(super) fn before_tool(&self, call: SkillCall<'_>) -> Result<Option<RunEvent>, RunError> {
         let options = self.options;
-        self.state.usage.check_budget(options.token_budget)?;
         if matches!(self.phase, RunPhase::Ready)
             && let Err(error) = self.skills.validate_call(call, self.loaded_at_request)
         {
-            let rejection = self.skills.tool_rejection(call, error);
+            let rejection = rejection(call.raw, call.name(), error);
             return Ok(Some(rejection));
         }
-        if call.name != LOADER {
-            let name = self.skills.target_name(call);
+        if let ToolTarget::Qualified { name, arguments } = call.target {
             let grant = options
                 .tool_grant(name)
                 .ok_or_else(|| RunError::ToolAccessDenied {
@@ -29,7 +27,7 @@ impl RunDriver<'_, '_, '_> {
                                 name: name.to_owned(),
                             });
                         }
-                        let request = self.approval_request(call)?;
+                        let request = Self::approval_request(name, arguments);
                         return Ok(Some(request));
                     }
                     RunPhase::ToolPrepared {
@@ -53,12 +51,7 @@ impl RunDriver<'_, '_, '_> {
         &mut self,
         execution: ToolExecution,
     ) -> Result<(), RunError> {
-        let RunPhase::ToolPrepared {
-            call,
-            tool_call_key,
-            ..
-        } = &self.phase
-        else {
+        let RunPhase::ToolPrepared { tool_call_key, .. } = &self.phase else {
             return Err(RunError::InvalidJournal("expected a prepared tool call"));
         };
         let cancellation = self.options.cancellation.as_ref();
@@ -89,11 +82,6 @@ impl RunDriver<'_, '_, '_> {
                 self.publish_artifact(publication, cancellation).await?;
             }
             ToolExecution::Waiting(on) => {
-                if self.journal.is_none() {
-                    return Err(RunError::WaitRequiresJournal {
-                        name: self.skills.target_name(call).to_owned(),
-                    });
-                }
                 let wait = PendingWait {
                     id: tool_call_key.clone(),
                     on,
@@ -104,11 +92,6 @@ impl RunDriver<'_, '_, '_> {
                 to_agent_id,
                 payload,
             } => {
-                if self.journal.is_none() {
-                    return Err(RunError::MessageRequiresJournal {
-                        name: self.skills.target_name(call).to_owned(),
-                    });
-                }
                 let message_id = tool_call_key.clone();
                 self.commit([RunEvent::MailboxMessageSent {
                     message_id,
@@ -124,9 +107,10 @@ impl RunDriver<'_, '_, '_> {
 
 pub(super) async fn invoke_tool(
     skills: &RunSkills<'_>,
-    call: &ToolCall,
+    call: SkillCall<'_>,
     options: &RunOptions,
     key: Option<&str>,
+    durable: bool,
 ) -> Result<ToolExecution, RunError> {
     let cancellation = options.cancellation.as_ref();
     let context = ToolContext::new(
@@ -138,25 +122,38 @@ pub(super) async fn invoke_tool(
         match await_cancellable(skills.call(call, context, options), cancellation).await? {
             Ok(execution) => execution,
             Err(error) if error.rejected_before_execution() => {
-                let rejection = skills.tool_rejection(call, error);
+                let rejection = rejection(call.raw, call.name(), error);
                 return Ok(ToolExecution::Completed(vec![rejection]));
             }
             Err(source) => {
                 return Err(RunError::Tool {
-                    name: skills.target_name(call).to_owned(),
+                    name: call.name().to_owned(),
                     source,
                 });
             }
         };
+    if !durable {
+        let name = || call.name().to_owned();
+        match execution {
+            ToolExecution::PublishArtifact(_) => {
+                return Err(RunError::ArtifactRequiresJournal { name: name() });
+            }
+            ToolExecution::Waiting(_) => {
+                return Err(RunError::WaitRequiresJournal { name: name() });
+            }
+            ToolExecution::SendMessage { .. } => {
+                return Err(RunError::MessageRequiresJournal { name: name() });
+            }
+            _ => {}
+        }
+    }
     Ok(execution)
 }
 
-impl RunSkills<'_> {
-    pub fn tool_rejection(&self, call: &ToolCall, error: ToolError) -> RunEvent {
-        RunEvent::ToolCallRejected {
-            call_id: call.id.clone(),
-            name: self.target_name(call).to_owned(),
-            message: error.to_string(),
-        }
+pub(super) fn rejection(call: &ToolCall, name: &str, error: ToolError) -> RunEvent {
+    RunEvent::ToolCallRejected {
+        call_id: call.id.clone(),
+        name: name.to_owned(),
+        message: error.to_string(),
     }
 }
