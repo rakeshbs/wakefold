@@ -386,6 +386,12 @@ fn valid_revision(revision: &str) -> bool {
     revision.len() == 64 && revision.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
+fn is_not_found(error: &DaemonError) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn checkpoint(agent: &Dir, id: &str) -> Result<Option<(Dir, Checkpoint)>, DaemonError> {
     if !files::valid_key(id) {
         return Ok(None);
@@ -398,8 +404,12 @@ fn checkpoint(agent: &Dir, id: &str) -> Result<Option<(Dir, Checkpoint)>, Daemon
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let current = Checkpoint::read(&dir)?;
-    Ok(Some((dir, current)))
+    // Registration creates the directory before the first snapshot can be validated.
+    match Checkpoint::read(&dir) {
+        Ok(current) => Ok(Some((dir, current))),
+        Err(error) if is_not_found(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn open_agents(root: &Path, chat: ChatId) -> std::io::Result<Dir> {
@@ -467,13 +477,7 @@ pub(crate) fn app_bundle(
     }
     match files::read_limited(&dir, revision, web_app::MAX_BYTES) {
         Ok(bytes) => Ok(Some(bytes)),
-        Err(error)
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-        {
-            Ok(None)
-        }
+        Err(error) if is_not_found(&error) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -492,11 +496,34 @@ fn draft_agent(root: &Path, chat: ChatId, agent: AgentId) -> Result<Option<Dir>,
     Ok(Some(agent_dir))
 }
 
-#[cfg(all(test, feature = "sandbox"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use wakefold::WorkspaceStore;
 
+    #[test]
+    fn failed_first_preview_does_not_prevent_publication() -> Result<(), DaemonError> {
+        let temp = tempfile::tempdir()?;
+        let mut store = WorkspaceStore::open(temp.path())?;
+        let workspace = store.open_run_workspace(ChatId::new_v4(), "preview")?;
+        let agent = files::open_agent(&workspace)?;
+        let private = crate::private_workspace::open(&workspace)?;
+        agent.create_dir("dist")?;
+        let app = serde_json::from_value(json!({"title":"App", "directory":"dist"}))?;
+        assert!(register(&agent, &private, app).is_err());
+
+        agent.write("dist/index.html", "<h1>Ready</h1>")?;
+        check_app_publication(&agent, &private, "dist")?;
+
+        let dir = private
+            .open_dir(DIRECTORY)?
+            .open_dir(app_preview_id("dist"))?;
+        dir.write(CURRENT, "invalid")?;
+        assert!(check_app_publication(&agent, &private, "dist").is_err());
+        Ok(())
+    }
+
+    #[cfg(feature = "sandbox")]
     #[test]
     fn failed_build_keeps_last_app_checkpoint() -> Result<(), DaemonError> {
         let temp = tempfile::tempdir()?;
