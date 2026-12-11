@@ -10,7 +10,7 @@ use serde_json::json;
 use super::{
     Action, RunError, RunOptions, RunUsage, await_cancellable, next_action, record_call_ids,
 };
-use crate::context::Compaction;
+use crate::context::{Compaction, Transcript};
 use crate::skill::{LOADER, RunSkills};
 use crate::{
     AgentId, ArtifactPublication, CancellationToken, JsonValue, Message, ModelTurn, PendingWait,
@@ -30,9 +30,8 @@ pub struct RunCheckpoint {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct RunState {
-    pub messages: Vec<Message>,
-    #[serde(rename = "assistant_context")]
-    pub assistant_replay_data: Vec<Option<JsonValue>>,
+    #[serde(flatten)]
+    pub transcript: Transcript,
     used_call_ids: HashSet<ToolCallId>,
     pub model_turns: usize,
     pub usage: RunUsage,
@@ -71,8 +70,7 @@ impl RunState {
             self.usage.check_budget(options.token_budget)?;
             record_call_ids(response.tool_calls(), &mut self.used_call_ids)?;
         }
-        self.messages.push(Message::Assistant(response));
-        self.assistant_replay_data.push(turn.replay_data);
+        self.transcript.assistant(response, turn.replay_data);
         Ok(())
     }
 }
@@ -214,17 +212,13 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
 
     pub async fn compact(
         &mut self,
-        compaction: Compaction<'_>,
+        compaction: Compaction,
         summary: ModelTurn,
     ) -> Result<(), RunError> {
         // Move the transcript into the checkpoint so compaction needs no second copy.
         let mut state = std::mem::take(&mut self.state);
         state.usage.record(summary.usage)?;
-        compaction.apply(
-            summary.response,
-            &mut state.messages,
-            &mut state.assistant_replay_data,
-        )?;
+        compaction.apply(summary.response, &mut state.transcript)?;
         self.commit([RunEvent::TranscriptCompacted(RunCheckpoint {
             state,
             loaded_skill_names: self.skills.loaded().to_vec(),
@@ -339,10 +333,12 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
     }
 
     fn apply(&mut self, event: RunEvent, historical: bool) -> Result<(), RunError> {
-        let action = || next_action(&self.state.messages, usize::MAX);
+        let action = || next_action(self.state.transcript.messages(), usize::MAX);
         self.phase = match (&self.phase, event) {
-            (RunPhase::Ready, RunEvent::RunStarted(prompt)) if self.state.messages.is_empty() => {
-                self.state.messages.push(Message::User(prompt));
+            (RunPhase::Ready, RunEvent::RunStarted(prompt))
+                if self.state.transcript.messages().is_empty() =>
+            {
+                self.state.transcript.user(prompt);
                 RunPhase::Ready
             }
             (
@@ -354,19 +350,14 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                 {
                     // An unfinished model exchange stays in the audit journal.
                     // Drop it from the next provider request so every call has a result.
-                    let mut last = self.state.messages.len();
-                    while matches!(self.state.messages.get(last - 1), Some(Message::Tool(_))) {
-                        last -= 1;
-                    }
-                    self.state.messages.truncate(last - 1);
-                    self.state.assistant_replay_data.pop();
+                    self.state.transcript.discard_last_exchange();
                 }
                 self.state.model_turns = 0;
                 self.state.usage = RunUsage::default();
                 self.state.used_call_ids.clear();
                 self.state.rejected_tool_turns = 0;
                 self.state.rejected_tool_in_turn = false;
-                self.state.messages.push(Message::User(prompt));
+                self.state.transcript.user(prompt);
                 RunPhase::Ready
             }
             (
@@ -375,13 +366,8 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                     instructions,
                     run_details,
                 },
-            ) if matches!(self.state.messages.as_slice(), [Message::User(_)]) => {
-                self.state
-                    .messages
-                    .insert(0, Message::Developer(instructions));
-                self.state
-                    .messages
-                    .push(Message::Developer(without_legacy_date(run_details)));
+            ) if matches!(self.state.transcript.messages(), [Message::User(_)]) => {
+                self.state.transcript.startup(instructions, run_details);
                 RunPhase::Ready
             }
             (RunPhase::Ready, RunEvent::TranscriptCompacted(snapshot)) => {
@@ -389,11 +375,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                     self.restore_skill(&name, historical)?;
                 }
                 self.state = snapshot.state;
-                if let Some(Message::Developer(details)) = self.state.messages.get_mut(2)
-                    && details.starts_with("Start date: ")
-                {
-                    *details = without_legacy_date(std::mem::take(details));
-                }
+                self.state.transcript.normalize_startup();
                 RunPhase::Ready
             }
             (RunPhase::Ready, RunEvent::ModelCallRequested)
@@ -413,9 +395,9 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                     call_id, message, ..
                 },
             ) if matches!(action(), Some(Action::RunTool(call)) if call.id == call_id) => {
-                self.state.messages.push(Message::Tool(ToolResult::new(call_id, json!({
+                self.state.transcript.tool_result(ToolResult::new(call_id, json!({
                     "error": { "code": "invalid_tool_call", "message": message, "executed": false }
-                }))));
+                })));
                 if !self.state.rejected_tool_in_turn {
                     self.state.rejected_tool_turns += 1;
                     self.state.rejected_tool_in_turn = true;
@@ -464,7 +446,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                         "loader result does not match the activated skill",
                     ));
                 }
-                self.state.messages.push(Message::Tool(result));
+                self.state.transcript.tool_result(result);
                 RunPhase::Ready
             }
             (
@@ -479,10 +461,10 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                     ..
                 },
             ) if call.name != LOADER && message_id == *tool_call_key => {
-                self.state.messages.push(Message::Tool(ToolResult::new(
+                self.state.transcript.tool_result(ToolResult::new(
                     call.id.clone(),
                     json!({ "message_id": message_id, "to_agent_id": to_agent_id }),
-                )));
+                ));
                 RunPhase::Ready
             }
             (RunPhase::Ready, RunEvent::WaitStarted(wait)) => {
@@ -543,8 +525,8 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                     }
                 }
                 self.state
-                    .messages
-                    .push(Message::Tool(ToolResult::new(call_id.clone(), payload)));
+                    .transcript
+                    .tool_result(ToolResult::new(call_id.clone(), payload));
                 RunPhase::Ready
             }
             (RunPhase::Ready, RunEvent::RunFinished(answer)) if matches!(action(), Some(Action::Finish(expected)) if expected == answer) => {
@@ -577,16 +559,4 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
 
 fn new_event_id() -> String {
     format!("wakefold-{:032x}", rand::random::<u128>())
-}
-
-// v1 saved a start date alongside the agent identity. Preserve the event,
-// but leave that old date out of the reconstructed provider transcript.
-fn without_legacy_date(details: String) -> String {
-    match details
-        .strip_prefix("Start date: ")
-        .and_then(|s| s.split_once(". Your agent ID is "))
-    {
-        Some((_, identity)) => format!("Your agent ID is {identity}"),
-        None => details,
-    }
 }

@@ -3,22 +3,110 @@
 use std::collections::HashSet;
 use std::io::{self, Write};
 
-use crate::{JsonValue, Message, ModelRequest, ModelResponse, ProviderError, RunError};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    JsonValue, Message, ModelRequest, ModelResponse, ModelToolSpec, ProviderError, RunError,
+    ToolResult,
+};
 
 #[cfg(test)]
 mod tests;
 
+/// Replay data has exactly one slot for each assistant message.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub(crate) struct Transcript {
+    messages: Vec<Message>,
+    #[serde(rename = "assistant_context")]
+    assistant_replay_data: Vec<Option<JsonValue>>,
+    #[serde(skip)]
+    sizes: ContextSizes,
+}
+
+impl PartialEq for Transcript {
+    fn eq(&self, other: &Self) -> bool {
+        self.messages == other.messages && self.assistant_replay_data == other.assistant_replay_data
+    }
+}
+
+impl Eq for Transcript {}
+
+impl Transcript {
+    pub(crate) fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    pub(crate) fn request<'a>(&'a self, tools: &'a [ModelToolSpec]) -> ModelRequest<'a> {
+        ModelRequest {
+            messages: &self.messages,
+            tools,
+            assistant_replay_data: &self.assistant_replay_data,
+            request_context: None,
+        }
+    }
+
+    pub(crate) fn user(&mut self, prompt: String) {
+        self.messages.push(Message::User(prompt));
+    }
+
+    pub(crate) fn assistant(&mut self, response: ModelResponse, replay: Option<JsonValue>) {
+        self.messages.push(Message::Assistant(response));
+        self.assistant_replay_data.push(replay);
+    }
+
+    pub(crate) fn tool_result(&mut self, result: ToolResult) {
+        self.messages.push(Message::Tool(result));
+    }
+
+    pub(crate) fn startup(&mut self, instructions: String, details: String) {
+        self.messages.insert(0, Message::Developer(instructions));
+        self.messages.push(Message::Developer(details));
+        self.normalize_startup();
+    }
+
+    pub(crate) fn normalize_startup(&mut self) {
+        // v1 included a start date in the agent identity shown to the provider.
+        if let Some(Message::Developer(details)) = self.messages.get_mut(2)
+            && let Some((_, identity)) = details
+                .strip_prefix("Start date: ")
+                .and_then(|s| s.split_once(". Your agent ID is "))
+        {
+            *details = format!("Your agent ID is {identity}");
+            self.sizes = ContextSizes::default();
+        }
+    }
+
+    pub(crate) fn discard_last_exchange(&mut self) {
+        if let Some(index) = self
+            .messages
+            .iter()
+            .rposition(|m| matches!(m, Message::Assistant(_)))
+        {
+            self.messages.truncate(index);
+            self.assistant_replay_data.pop();
+            self.sizes = ContextSizes::default();
+        }
+    }
+
+    pub(crate) fn prepare_compaction(
+        &mut self,
+        limit: usize,
+    ) -> Result<Option<Compaction>, RunError> {
+        self.sizes
+            .prepare(&self.messages, &self.assistant_replay_data, limit)
+    }
+}
+
 /// Mirrors the measured prefix of each transcript slice. Between compactions
 /// the driver only appends, so a budget check measures just the new entries.
-#[derive(Default)]
-pub(crate) struct ContextSizes {
+#[derive(Debug, Default, Clone)]
+struct ContextSizes {
     messages: Vec<u128>,
     assistant_replay_data: Vec<u128>,
     total: u128,
 }
 
-pub(crate) struct Compaction<'a> {
-    sizes: &'a mut ContextSizes,
+pub(crate) struct Compaction {
     input: Vec<Message>,
     prefix: usize,
     transcript_end: usize,
@@ -29,7 +117,7 @@ pub(crate) struct Compaction<'a> {
     limit: usize,
 }
 
-impl Compaction<'_> {
+impl Compaction {
     pub(crate) fn request(&self) -> ModelRequest<'_> {
         ModelRequest::new(&self.input, &[])
     }
@@ -37,8 +125,7 @@ impl Compaction<'_> {
     pub(crate) fn apply(
         self,
         response: ModelResponse,
-        messages: &mut Vec<Message>,
-        assistant_replay_data: &mut Vec<Option<JsonValue>>,
+        transcript: &mut Transcript,
     ) -> Result<(), RunError> {
         let ModelResponse::Final(summary) = response else {
             return Err(ProviderError::new("context compaction must return a text summary").into());
@@ -55,6 +142,11 @@ impl Compaction<'_> {
             });
         }
 
+        let Transcript {
+            messages,
+            assistant_replay_data,
+            sizes,
+        } = transcript;
         let retained = self
             .retained_messages
             .iter()
@@ -71,21 +163,21 @@ impl Compaction<'_> {
         let retained_sizes = self
             .retained_messages
             .iter()
-            .map(|&index| self.sizes.messages[index])
+            .map(|&index| sizes.messages[index])
             .chain([summary.len() as u128])
             .collect::<Vec<_>>();
-        self.sizes
+        sizes
             .messages
             .splice(self.prefix..self.transcript_end, retained_sizes);
         let retained_sizes = self
             .retained_context
             .iter()
-            .map(|&index| self.sizes.assistant_replay_data[index])
+            .map(|&index| sizes.assistant_replay_data[index])
             .collect::<Vec<_>>();
-        self.sizes
+        sizes
             .assistant_replay_data
             .splice(..self.assistant_turns, retained_sizes);
-        self.sizes.total = required;
+        sizes.total = required;
         Ok(())
     }
 }
@@ -96,7 +188,7 @@ impl ContextSizes {
         messages: &[Message],
         assistant_replay_data: &[Option<JsonValue>],
         limit: usize,
-    ) -> Result<Option<Compaction<'_>>, RunError> {
+    ) -> Result<Option<Compaction>, RunError> {
         for message in &messages[self.messages.len()..] {
             let size = message_bytes(message);
             self.messages.push(size);
@@ -197,7 +289,6 @@ impl ContextSizes {
         retained_messages.truncate(message_count);
         retained_context.truncate(context_count);
         Ok(Some(Compaction {
-            sizes: self,
             input,
             prefix,
             transcript_end,

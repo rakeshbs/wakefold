@@ -203,6 +203,71 @@ fn run_note(
 }
 
 #[test]
+fn legacy_checkpoint_compacts_and_preserves_replay_data_on_resume() {
+    struct Resume;
+    #[async_trait]
+    impl Provider for Resume {
+        async fn complete_response(
+            &self,
+            req: ModelRequest<'_>,
+        ) -> Result<ModelResponse, ProviderError> {
+            if req.tools.is_empty() {
+                assert!(
+                    matches!(&req.messages[1], Message::Assistant(ModelResponse::Progress(text)) if text == "earlier")
+                );
+                return Ok(ModelResponse::Final("summary".into()));
+            }
+            assert_eq!(
+                req.messages,
+                [
+                    Message::User(PROMPT.into()),
+                    Message::Summary("summary".into()),
+                    Message::Assistant(ModelResponse::Progress("latest".repeat(40))),
+                ]
+            );
+            assert_eq!(req.assistant_replay_data, [Some(json!("latest replay"))]);
+            Ok(ModelResponse::Final("done".into()))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = WorkspaceStore::open(dir.path()).unwrap();
+    let mut journal = store.open_journal(CHAT, "legacy").unwrap();
+    let checkpoint = serde_json::from_value(json!({
+        "kind": "compacted", "data": {
+            "loaded_skills": [],
+            "state": {
+                "messages": [{"User": PROMPT}, {"Assistant":{"Progress":"earlier"}},
+                             {"Assistant":{"Progress":"latest".repeat(40)}}],
+                "assistant_context": ["old".repeat(100), "latest replay"],
+                "used_call_ids": [], "model_turns": 2,
+                "usage": {"reported":{"input_tokens":0,"output_tokens":0},"unreported_turns":2}
+            }
+        }
+    }))
+    .unwrap();
+    journal
+        .append(0, &[RunEvent::RunStarted(PROMPT.into()), checkpoint])
+        .unwrap();
+    let report = block_on(journal.run_or_resume(
+        PROMPT,
+        &Resume,
+        &[],
+        RunOptions::new(4).with_context_byte_budget(400),
+    ))
+    .unwrap();
+    assert_eq!(report.answer, "done");
+    let entries = journal.load_after(2).unwrap();
+    let RunEvent::TranscriptCompacted(checkpoint) = &entries[0].event else {
+        panic!("expected a new checkpoint before the next model call");
+    };
+    let state = &serde_json::to_value(checkpoint).unwrap()["state"];
+    assert_eq!(state["assistant_context"], json!(["latest replay"]));
+    assert_eq!(state["messages"].as_array().unwrap().len(), 3);
+    assert!(state.get("transcript").is_none());
+}
+
+#[test]
 fn process_restart_restores_loaded_tools_after_compaction() {
     if let Some(path) = std::env::var_os(CHILD_STATE) {
         panic!(

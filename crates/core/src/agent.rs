@@ -16,7 +16,7 @@ use thiserror::Error;
 use crate::journal::DriverJournal;
 use crate::skill::RunSkills;
 use crate::{
-    CancellationToken, Message, ModelRequest, ModelRetryPolicy, ModelUpdate, PendingWait, Provider,
+    CancellationToken, Message, ModelRetryPolicy, ModelUpdate, PendingWait, Provider,
     ProviderError, RunEvent, RunJournal, RunWorkspace, Skill, TokenUsage, ToolCall, ToolCallId,
     ToolError, ToolGrant,
 };
@@ -590,7 +590,6 @@ async fn drive(
     if let Some(run_id) = run.run_id() {
         crate::trace_resume(run_id, "replay_finished");
     }
-    let mut context_sizes = crate::context::ContextSizes::default();
     loop {
         check_cancelled(cancellation)?;
         match run.phase {
@@ -613,7 +612,7 @@ async fn drive(
             journal.check_pause().await?;
         }
         let action = next_action(
-            &run.state.messages,
+            run.state.transcript.messages(),
             options
                 .max_model_turns
                 .saturating_sub(run.state.model_turns),
@@ -623,8 +622,7 @@ async fn drive(
         })?;
         match action {
             Action::CallModel => {
-                run.call_model(provider, &mut on_update, &mut context_sizes)
-                    .await?;
+                run.call_model(provider, &mut on_update).await?;
             }
             Action::RunTool(call) => {
                 if let Some(event) = run.before_tool(call)? {
@@ -649,7 +647,6 @@ impl RunDriver<'_, '_, '_> {
         &mut self,
         provider: &dyn Provider,
         on_update: &mut (impl FnMut(u64, ModelUpdate<'_>) + Send),
-        context_sizes: &mut crate::context::ContextSizes,
     ) -> Result<(), RunError> {
         let options = self.options;
         let cancellation = options.cancellation.as_ref();
@@ -660,11 +657,7 @@ impl RunDriver<'_, '_, '_> {
         self.state.usage.check_budget(options.token_budget)?;
         if matches!(self.phase, RunPhase::Ready)
             && let Some(limit) = options.context_byte_budget
-            && let Some(compaction) = context_sizes.prepare(
-                &self.state.messages,
-                &self.state.assistant_replay_data,
-                limit,
-            )?
+            && let Some(compaction) = self.state.transcript.prepare_compaction(limit)?
         {
             let summary = while_model_running(
                 self.journal.as_deref_mut(),
@@ -700,12 +693,9 @@ impl RunDriver<'_, '_, '_> {
             crate::retry::stream_turn(
                 provider,
                 (
-                    ModelRequest {
-                        messages: &self.state.messages,
-                        tools: &self.skills.built_in_tool_specs,
-                        assistant_replay_data: &self.state.assistant_replay_data,
-                        request_context: None,
-                    },
+                    self.state
+                        .transcript
+                        .request(&self.skills.built_in_tool_specs),
                     self.time_zone,
                 ),
                 &mut emit_update,

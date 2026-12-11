@@ -23,14 +23,18 @@ fn prepares_a_bounded_summary_request_and_preserves_the_recent_exchange() -> Res
     messages.extend(earlier.clone());
     messages.extend(latest.clone());
     let current_reasoning = Some(json!({"reasoning": "latest"}));
-    let mut context = vec![
+    let context = vec![
         Some(json!({"reasoning": "previous".repeat(20)})),
         current_reasoning.clone(),
     ];
 
-    let mut sizes = ContextSizes::default();
-    let compaction = sizes
-        .prepare(&messages, &context, 400)?
+    let mut transcript = Transcript {
+        messages,
+        assistant_replay_data: context,
+        ..Default::default()
+    };
+    let compaction = transcript
+        .prepare_compaction(400)?
         .expect("the history exceeds the budget");
     let request = compaction.request();
     assert_eq!(
@@ -50,28 +54,35 @@ fn prepares_a_bounded_summary_request_and_preserves_the_recent_exchange() -> Res
     assert!(request.messages.iter().map(message_bytes).sum::<u128>() <= 400);
 
     let summary = String::from("The first notebook costs 350 cents.");
-    compaction.apply(
-        ModelResponse::Final(summary.clone()),
-        &mut messages,
-        &mut context,
-    )?;
+    compaction.apply(ModelResponse::Final(summary.clone()), &mut transcript)?;
 
     let mut expected = vec![prompt, Message::Summary(summary)];
     expected.extend(latest);
-    assert_eq!(messages, expected);
-    assert_eq!(context, [current_reasoning]);
+    assert_eq!(transcript.messages, expected);
+    assert_eq!(transcript.assistant_replay_data, [current_reasoning]);
     let measured_bytes = |messages: &[Message], context: &[Option<JsonValue>]| {
         messages.iter().map(message_bytes).sum::<u128>()
             + context.iter().flatten().map(json_bytes).sum::<u128>()
     };
-    assert_eq!(sizes.total, measured_bytes(&messages, &context));
-    assert!(sizes.total <= 400);
+    assert_eq!(
+        transcript.sizes.total,
+        measured_bytes(&transcript.messages, &transcript.assistant_replay_data)
+    );
+    assert!(transcript.sizes.total <= 400);
 
-    messages.extend(tool_turn("next", "é".repeat(300)));
-    context.push(Some(json!({"reasoning": "line one\nline two"})));
-    let exact = usize::try_from(measured_bytes(&messages, &context)).unwrap();
-    assert!(sizes.prepare(&messages, &context, exact)?.is_none());
-    assert!(sizes.prepare(&messages, &context, exact - 1)?.is_some());
+    transcript
+        .messages
+        .extend(tool_turn("next", "é".repeat(300)));
+    transcript
+        .assistant_replay_data
+        .push(Some(json!({"reasoning": "line one\nline two"})));
+    let exact = usize::try_from(measured_bytes(
+        &transcript.messages,
+        &transcript.assistant_replay_data,
+    ))
+    .unwrap();
+    assert!(transcript.prepare_compaction(exact)?.is_none());
+    assert!(transcript.prepare_compaction(exact - 1)?.is_some());
     Ok(())
 }
 
@@ -83,17 +94,20 @@ fn rejects_an_oversized_summary_before_replacing_history() -> Result<(), RunErro
         "latest",
         "Confirming the catalog entry. ".repeat(8),
     ));
-    let mut context = vec![None, None];
+    let context = vec![None, None];
     let original = messages.clone();
-    let mut sizes = ContextSizes::default();
-    let compaction = sizes
-        .prepare(&messages, &context, 400)?
+    let mut transcript = Transcript {
+        messages,
+        assistant_replay_data: context,
+        ..Default::default()
+    };
+    let compaction = transcript
+        .prepare_compaction(400)?
         .expect("the history exceeds the budget");
 
     let result = compaction.apply(
         ModelResponse::Final("too long ".repeat(100)),
-        &mut messages,
-        &mut context,
+        &mut transcript,
     );
     assert!(matches!(
         result,
@@ -102,8 +116,8 @@ fn rejects_an_oversized_summary_before_replacing_history() -> Result<(), RunErro
             ..
         })
     ));
-    assert_eq!(messages, original);
-    assert_eq!(context, [None, None]);
+    assert_eq!(transcript.messages, original);
+    assert_eq!(transcript.assistant_replay_data, [None, None]);
     Ok(())
 }
 
@@ -176,37 +190,50 @@ fn repeated_compaction_preserves_loaded_schemas_and_mixed_call_turns() -> Result
     messages.extend(tool_turn("old", "x".repeat(250)));
     messages.extend(mixed.clone());
     messages.extend(tool_turn("current", "y".repeat(500)));
-    let mut context = vec![
+    let context = vec![
         Some(json!("notes")),
         Some(json!("reloaded")),
         Some(json!("old")),
         Some(json!("math")),
         Some(json!("current")),
     ];
-    let mut sizes = ContextSizes::default();
+    let mut transcript = Transcript {
+        messages,
+        assistant_replay_data: context,
+        ..Default::default()
+    };
 
     for id in ["next", "last"] {
-        let measured = messages.iter().map(message_bytes).sum::<u128>()
-            + context.iter().flatten().map(json_bytes).sum::<u128>();
+        let measured = transcript.messages.iter().map(message_bytes).sum::<u128>()
+            + transcript
+                .assistant_replay_data
+                .iter()
+                .flatten()
+                .map(json_bytes)
+                .sum::<u128>();
         let limit = usize::try_from(measured - 100).unwrap();
-        let compaction = sizes
-            .prepare(&messages, &context, limit)?
+        let compaction = transcript
+            .prepare_compaction(limit)?
             .expect("older task history can be summarized");
-        compaction.apply(
-            ModelResponse::Final("Notes saved.".into()),
-            &mut messages,
-            &mut context,
-        )?;
-        assert_eq!(&messages[..3], &startup);
-        assert_eq!(&messages[3..5], &loader);
-        assert_eq!(&messages[5..8], &mixed);
-        assert_eq!(&context[..2], &[Some(json!("notes")), Some(json!("math"))]);
-        let measured = messages.iter().map(message_bytes).sum::<u128>()
-            + context.iter().flatten().map(json_bytes).sum::<u128>();
-        assert_eq!(sizes.total, measured);
+        compaction.apply(ModelResponse::Final("Notes saved.".into()), &mut transcript)?;
+        assert_eq!(&transcript.messages[..3], &startup);
+        assert_eq!(&transcript.messages[3..5], &loader);
+        assert_eq!(&transcript.messages[5..8], &mixed);
+        assert_eq!(
+            &transcript.assistant_replay_data[..2],
+            &[Some(json!("notes")), Some(json!("math"))]
+        );
+        let measured = transcript.messages.iter().map(message_bytes).sum::<u128>()
+            + transcript
+                .assistant_replay_data
+                .iter()
+                .flatten()
+                .map(json_bytes)
+                .sum::<u128>();
+        assert_eq!(transcript.sizes.total, measured);
         assert!(measured <= limit as u128);
-        messages.extend(tool_turn(id, "z".repeat(700)));
-        context.push(None);
+        transcript.messages.extend(tool_turn(id, "z".repeat(700)));
+        transcript.assistant_replay_data.push(None);
     }
     Ok(())
 }
