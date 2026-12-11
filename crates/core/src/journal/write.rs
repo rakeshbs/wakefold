@@ -2,9 +2,9 @@
 
 use std::cell::RefCell;
 
-use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-use super::{JournalError, RunEvent};
+use super::{ConversationStore, JournalError, RunEvent, RuntimeStore};
 use crate::skill::DISPATCHER;
 use crate::wait::record_transition;
 use crate::{AgentId, RunId, TokenUsage, ToolCallId};
@@ -32,27 +32,9 @@ impl<'a> JournalTransaction<'a> {
         expected_last_sequence: u64,
         events: &[RunEvent],
     ) -> Result<u64, JournalError> {
-        let (agent_id, terminal, paused): (AgentId, bool, bool) = self.transaction.query_row(
-            "SELECT agent_id, status IN ('completed','failed'), paused FROM agent_runs WHERE run_id=?1",
-            [run_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
-        if terminal && !events.is_empty() {
-            return Err(JournalError::RunEnded { run_id });
-        }
-        // Serialize dispatch with Stop. A tool already prepared can still checkpoint its result.
-        if paused
-            && events.iter().any(|event| {
-                matches!(
-                    event,
-                    RunEvent::ToolCallPrepared { .. }
-                        | RunEvent::ModelCallRequested
-                        | RunEvent::RunFinished(_)
-                )
-            })
-        {
-            return Err(JournalError::Paused);
-        }
+        let runtime = RuntimeStore::new(&self.transaction);
+        let agent_id = runtime.validate_append(run_id, events)?;
+        let conversation = ConversationStore::new(&self.transaction);
         let mut sequence: u64 = self.transaction.query_row(
             "SELECT COALESCE(MAX(sequence), 0) FROM run_events WHERE agent_id = ?1",
             [agent_id],
@@ -64,9 +46,6 @@ impl<'a> JournalTransaction<'a> {
                 actual: sequence,
             });
         }
-        let mut insert = self.transaction.prepare_cached(
-            "INSERT INTO run_events(agent_id, sequence, run_id, event_json) VALUES (?1, ?2, ?3, ?4)",
-        )?;
         for event in events {
             sequence += 1;
             if tracing::enabled!(target: "wakefold::journal", tracing::Level::INFO) {
@@ -75,12 +54,7 @@ impl<'a> JournalTransaction<'a> {
                     .push(EventTrace::new(agent_id, run_id, sequence, event));
             }
             record_transition(self, run_id, agent_id, sequence, event)?;
-            insert.execute(params![
-                agent_id,
-                sequence,
-                run_id,
-                serde_json::to_string(event)?
-            ])?;
+            conversation.insert(agent_id, run_id, sequence, event)?;
         }
         Ok(sequence)
     }

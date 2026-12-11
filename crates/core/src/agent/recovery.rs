@@ -120,13 +120,10 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
     ) -> Result<Self, RunError> {
         let (entries, run_id, time_zone) = match &mut journal {
             Some(journal) => {
-                if journal.prompt()?.is_some_and(|original| original != prompt) {
-                    return Err(RunError::ResumePromptMismatch);
-                }
                 crate::trace_resume(journal.run_id, "journal_read_begin");
-                let entries = journal.recovery_entries()?;
+                let (entries, zone) = journal.recovery(&prompt)?;
                 crate::trace_resume(journal.run_id, "journal_read_end");
-                (entries, Some(journal.run_id), journal.time_zone()?)
+                (entries, Some(journal.run_id), zone)
             }
             None => (Vec::new(), None, chrono_tz::UTC),
         };

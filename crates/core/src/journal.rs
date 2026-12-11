@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -18,7 +18,12 @@ use crate::{
     WorkspaceStore,
 };
 
+mod conversation;
+mod runtime;
 mod worker;
+use conversation::ConversationStore;
+pub(crate) use conversation::{run_prompt, tail};
+use runtime::RuntimeStore;
 mod write;
 pub(crate) use worker::JournalWriteSession;
 pub use worker::WorkspaceWriter;
@@ -244,22 +249,6 @@ impl<'a> RunJournal<'a> {
         self.commit_hook = Some(hook);
     }
 
-    pub(crate) fn check_pause(&self) -> Result<(), JournalError> {
-        let paused: bool = self
-            .connection
-            .prepare_cached("SELECT paused FROM agent_runs WHERE run_id=?1")?
-            .query_row([self.run_id], |row| row.get(0))?;
-        if paused {
-            Err(JournalError::Paused)
-        } else {
-            Ok(())
-        }
-    }
-
-    pub(crate) fn ended(&self) -> Result<bool, JournalError> {
-        Ok(run_tail(self.connection, self.run_id)?.is_some_and(|(_, terminal)| terminal))
-    }
-
     pub(crate) fn lock_driver(&self) -> Result<File, JournalError> {
         // Keep a stable inode across runs. The OS releases its lock when the
         // driver drops this descriptor or the owning process exits.
@@ -328,46 +317,32 @@ impl<'a> RunJournal<'a> {
         Ok((sequence, wake))
     }
 
-    pub(crate) fn recovery_entries(&mut self) -> Result<Vec<JournalEntry>, JournalError> {
-        // Read the checkpoint and its tail from a single SQLite snapshot.
-        let tx = self.connection.transaction()?;
-        let start: u64 = tx.query_row(
-            "SELECT COALESCE(MAX(sequence), 0) FROM run_events
-             WHERE agent_id=?1 AND run_id<=?2 AND json_extract(event_json, '$.kind')='compacted'",
-            params![self.workspace.agent_id(), self.run_id],
-            |row| row.get(0),
-        )?;
-        let mut query = tx.prepare(
-            "SELECT sequence, event_json, run_id FROM run_events
-             WHERE agent_id=?1 AND run_id<=?2 AND sequence>=?3 ORDER BY sequence",
-        )?;
-        let entries =
-            decode_entries(query.query(params![self.workspace.agent_id(), self.run_id, start])?)?;
-        drop(query);
-        tx.commit()?;
-        Ok(entries)
-    }
-
-    pub(crate) fn prompt(&self) -> Result<Option<String>, JournalError> {
-        run_prompt(self.connection, self.run_id)
-    }
-
-    pub(crate) fn time_zone(&self) -> Result<chrono_tz::Tz, JournalError> {
-        let zone: Option<String> = self
+    pub(crate) fn recovery(
+        &self,
+        prompt: &str,
+    ) -> Result<(Vec<JournalEntry>, chrono_tz::Tz), RunError> {
+        // Prompt, checkpoint, tail and runtime settings must agree on the same snapshot.
+        let tx = self
             .connection
-            .query_row(
-                "SELECT s.time_zone FROM agent_runs r JOIN agent_sessions s USING(chat_id)
-             WHERE r.run_id=?1 AND s.is_chat_root=1",
-                [self.run_id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten();
-        zone.map_or(Ok(chrono_tz::UTC), |value| {
-            value
-                .parse()
-                .map_err(|_| JournalError::InvalidWait("invalid saved chat time zone"))
-        })
+            .unchecked_transaction()
+            .map_err(JournalError::from)?;
+        if run_prompt(&tx, self.run_id)?.is_some_and(|original| original != prompt) {
+            return Err(RunError::ResumePromptMismatch);
+        }
+        let entries =
+            ConversationStore::new(&tx).recovery_entries(self.workspace.agent_id(), self.run_id)?;
+        let zone = RuntimeStore::new(&tx).time_zone(self.run_id)?;
+        tx.commit().map_err(JournalError::from)?;
+        Ok((entries, zone))
+    }
+
+    pub(crate) fn check_pause(&self) -> Result<(), JournalError> {
+        RuntimeStore::new(self.connection).check_pause(self.run_id)
+    }
+
+    pub(crate) fn ended(&self) -> Result<bool, JournalError> {
+        Ok(conversation::run_tail(self.connection, self.run_id)?
+            .is_some_and(|(_, terminal)| terminal))
     }
 
     pub(crate) fn validate_artifact_target(
@@ -425,7 +400,7 @@ impl<'a> RunJournal<'a> {
     ///
     /// Returns an error if the query fails or a stored event cannot be decoded.
     pub fn load_after(&self, sequence: u64) -> Result<Vec<JournalEntry>, JournalError> {
-        read_entry_page(self.connection, self.run_id, sequence, -1)
+        ConversationStore::new(self.connection).run_entries(self.run_id, sequence, -1)
     }
 
     /// Record an execution failure for a run, returning whether it changed.
@@ -439,7 +414,7 @@ impl<'a> RunJournal<'a> {
     pub fn record_failure(&mut self, error: String) -> Result<bool, JournalError> {
         let _driver_lock = self.lock_driver()?;
         let tx = JournalTransaction::begin(self.connection)?;
-        let Some((sequence, terminal)) = run_tail(tx.sql(), self.run_id)? else {
+        let Some((sequence, terminal)) = conversation::run_tail(tx.sql(), self.run_id)? else {
             return Ok(false);
         };
         let suspended: bool = tx.sql().query_row(
@@ -473,7 +448,7 @@ impl WorkspaceStore {
             )
             .optional()?;
         agent
-            .map(|id| read_agent_entries(&self.connection, id, after, limit))
+            .map(|id| ConversationStore::new(&self.connection).agent_entries(id, after, limit))
             .transpose()
     }
 
@@ -493,7 +468,7 @@ impl WorkspaceStore {
         // Read the completion marker and page from the same snapshot so that
         // a finishing run cannot close a stream before its final event is sent.
         let tx = self.connection.unchecked_transaction()?;
-        let page = read_run_page(&tx, run_id, after, limit)?;
+        let page = ConversationStore::new(&tx).run_page(run_id, after, limit)?;
         tx.commit()?;
         Ok(page)
     }
@@ -533,7 +508,7 @@ impl JournalReplay {
         after: u64,
         limit: NonZeroUsize,
     ) -> Result<Option<RunEventPage>, JournalError> {
-        read_run_page(&self.connection, run_id, after, limit)
+        ConversationStore::new(&self.connection).run_page(run_id, after, limit)
     }
 
     /// Follow an agent's journal across all its requests in this snapshot.
@@ -543,7 +518,7 @@ impl JournalReplay {
         after: u64,
         limit: NonZeroUsize,
     ) -> Result<Vec<JournalEntry>, JournalError> {
-        read_agent_entries(&self.connection, agent, after, limit)
+        ConversationStore::new(&self.connection).agent_entries(agent, after, limit)
     }
 
     /// List children in creation order in this replay snapshot.
@@ -555,113 +530,4 @@ impl JournalReplay {
             .query_map([parent], |r| r.get(0))?
             .collect::<Result<_, _>>()?)
     }
-}
-
-fn read_run_page(
-    connection: &Connection,
-    run_id: RunId,
-    after: u64,
-    limit: NonZeroUsize,
-) -> Result<Option<RunEventPage>, JournalError> {
-    let Some((last, terminal)) = run_tail(connection, run_id)? else {
-        return Ok(None);
-    };
-    let entries = read_entry_page(
-        connection,
-        run_id,
-        after,
-        i64::try_from(limit.get()).unwrap_or(i64::MAX),
-    )?;
-    let through = entries.last().map_or(after, |entry| entry.sequence);
-    Ok(Some(RunEventPage {
-        entries,
-        complete: terminal && through >= last,
-    }))
-}
-
-pub(crate) fn tail(
-    connection: &Connection,
-    agent_id: AgentId,
-) -> Result<Option<(u64, bool)>, JournalError> {
-    Ok(connection
-        .query_row(
-            "SELECT sequence, json_extract(event_json, '$.kind') IN ('run_finished', 'run_failed','run_stopped')
-         FROM run_events WHERE agent_id = ?1 ORDER BY sequence DESC LIMIT 1",
-            [agent_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?)
-}
-
-fn run_tail(connection: &Connection, run: RunId) -> Result<Option<(u64, bool)>, JournalError> {
-    Ok(connection
-        .query_row(
-            "SELECT sequence, json_extract(event_json, '$.kind') IN ('run_finished','run_failed','run_stopped')
-         FROM run_events WHERE run_id=?1 ORDER BY sequence DESC LIMIT 1",
-            [run],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?)
-}
-
-pub(crate) fn run_prompt(
-    connection: &Connection,
-    run: RunId,
-) -> Result<Option<String>, JournalError> {
-    let raw: Option<String> = connection
-        .query_row(
-            "SELECT event_json FROM run_events WHERE run_id=?1 ORDER BY sequence LIMIT 1",
-            [run],
-            |row| row.get(0),
-        )
-        .optional()?;
-    match raw.as_deref().map(serde_json::from_str).transpose()? {
-        Some(RunEvent::RunStarted(prompt)) => Ok(Some(prompt)),
-        _ => Ok(None),
-    }
-}
-
-fn read_entry_page(
-    connection: &Connection,
-    run_id: RunId,
-    sequence: u64,
-    limit: i64,
-) -> Result<Vec<JournalEntry>, JournalError> {
-    if sequence >= i64::MAX as u64 {
-        return Ok(Vec::new());
-    }
-    let mut stmt = connection.prepare_cached(
-        "SELECT sequence, event_json, run_id FROM run_events
-             WHERE run_id = ?1 AND sequence > ?2 ORDER BY sequence LIMIT ?3",
-    )?;
-    decode_entries(stmt.query(params![run_id, sequence, limit])?)
-}
-
-fn read_agent_entries(
-    connection: &Connection,
-    agent: AgentId,
-    after: u64,
-    limit: NonZeroUsize,
-) -> Result<Vec<JournalEntry>, JournalError> {
-    let Ok(after) = i64::try_from(after) else {
-        return Ok(Vec::new());
-    };
-    let limit = i64::try_from(limit.get()).unwrap_or(i64::MAX);
-    let mut query = connection.prepare_cached(
-        "SELECT sequence, event_json, run_id FROM run_events
-         WHERE agent_id=?1 AND sequence>?2 ORDER BY sequence LIMIT ?3",
-    )?;
-    decode_entries(query.query(params![agent, after, limit])?)
-}
-
-fn decode_entries(mut rows: rusqlite::Rows<'_>) -> Result<Vec<JournalEntry>, JournalError> {
-    let mut entries = Vec::new();
-    while let Some(row) = rows.next()? {
-        entries.push(JournalEntry {
-            sequence: row.get(0)?,
-            run_id: row.get(2)?,
-            event: serde_json::from_str(row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?)?,
-        });
-    }
-    Ok(entries)
 }
