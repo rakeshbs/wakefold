@@ -3,9 +3,8 @@
 //! Nori is a single sheet of origami paper with a face, which folds itself
 //! into new shapes as it goes. The app says what Nori is doing and how it
 //! feels ([`Intent`]) and tells it about events worth a reaction
-//! ([`Nori::react`]); Nori's own simulation does the rest: floating while it
-//! waits, swaying while it thinks, blinking, glancing where it is pointed,
-//! folding with its moods, and answering pokes.
+//! ([`Nori::react`]). Nori blinks, glances where it is pointed, folds
+//! with its moods, and answers pokes.
 mod blink;
 mod child;
 mod entrance;

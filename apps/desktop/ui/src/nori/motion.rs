@@ -177,9 +177,11 @@ pub(crate) struct Motion {
     beats: WorkingBeats,
     /// The sheet's folds as they move.
     paper: Paper,
-    /// The folds the sheet has taken a fancy to, and when it next changes its mind.
-    whim: Vec<Fold>,
-    whim_until: f32,
+    clicked: Vec<Fold>,
+    clicked_until: f32,
+    /// Alternate a small shift of weight and a flick of the dog-ear.
+    idle_at: f32,
+    adjust_corner: bool,
     /// How fast Nori is travelling across the window, in sheet units per
     /// second, and how fast that is changing: it leans into the trip and
     /// the paper flexes with it.
@@ -196,8 +198,7 @@ pub(crate) struct Motion {
 }
 
 const SUBSTEPS_PER_SECOND: f32 = 240.;
-/// How restless the paper is: higher folds into new shapes more often.
-const WANDER: f32 = 0.85;
+const IDLE_GESTURE: f32 = 0.95;
 
 /// The sheet folded in half, its left half laid over its right; `open` 1 is flat.
 fn half_fold(open: f32) -> Fold {
@@ -237,8 +238,10 @@ impl Motion {
             rng,
             beats: WorkingBeats::default(),
             paper: Paper::default(),
-            whim: Vec::new(),
-            whim_until: 2.5,
+            clicked: Vec::new(),
+            clicked_until: 0.,
+            idle_at: 5.8,
+            adjust_corner: false,
             transport: (0., 0.),
             transport_accel: 0.,
             entered_at: None,
@@ -320,7 +323,7 @@ impl Motion {
         }
         self.seen.push_back(key);
         self.entered_at = Some((self.time, welcome));
-        self.whim.clear();
+        self.clicked.clear();
         self.paper.hold(half_fold(0.));
         true
     }
@@ -341,39 +344,44 @@ impl Motion {
 
     /// Fold the corner nearest a click, or open it again.
     fn toggle_corner(&mut self, place: Place) {
-        if self.whim.iter().any(|f| f.place == place) {
-            self.whim.retain(|f| f.place != place);
+        if self.clicked.iter().any(|f| f.place == place) {
+            self.clicked.retain(|f| f.place != place);
         } else {
-            self.whim.retain(|f| Place::CORNERS.contains(&f.place));
-            self.whim.push(Fold::corner(place, 22., 22., 0.08, 1.));
+            self.clicked.push(Fold::corner(place, 22., 22., 0.08, 1.));
         }
-        self.whim_until = self.time + 5.;
+        self.clicked_until = self.time + 5.;
     }
 
-    /// The sheet's whims: a fresh fold somewhere, a while to enjoy it, then
-    /// flat again before the next.
-    fn wander(&mut self) {
-        if !self.moving()
-            || self.cue.is_some()
-            || self.entered_at.is_some()
-            || self.time < self.whim_until
-        {
-            return;
+    fn schedule_idle(&mut self, busy: bool) {
+        if self.time >= self.clicked_until {
+            self.clicked.clear();
         }
-        let working = self.intent.activity == Activity::Working;
-        let flat = self.whim.is_empty();
-        self.whim = if flat {
-            vec![Fold::corner(Place::TopRight, 17., 17., 0.36, 1.)]
-        } else {
-            Vec::new()
-        };
-        let stay = match (flat, working) {
-            (true, true) => 3.5,
-            (true, false) => 6.,
-            (false, true) => 1.8,
-            (false, false) => 2.6,
-        };
-        self.whim_until = self.time + (stay + self.rng.next() * stay * 0.6) / WANDER;
+        if busy
+            || !self.moving()
+            || self.intent.activity != Activity::Idle
+            || self.intent.attentive
+            || !self.clicked.is_empty()
+            || self.transport != (0., 0.)
+        {
+            self.idle_at = self.idle_at.max(self.time + 4.);
+        } else if self.time >= self.idle_at + IDLE_GESTURE {
+            self.idle_at = self.time + 5. + self.rng.next() * 4.;
+            self.adjust_corner = !self.adjust_corner;
+        } else if self.time >= self.idle_at {
+            if self.blink.position < 0.99 {
+                self.idle_at = self.time + 1.;
+            } else {
+                self.blinks.defer(self.time + 1.5);
+            }
+        }
+    }
+
+    fn idle_amount(&self) -> f32 {
+        if self.time < self.idle_at || !self.moving() {
+            return 0.;
+        }
+        let t = ((self.time - self.idle_at) / IDLE_GESTURE).min(1.);
+        (t * std::f32::consts::PI).sin().powi(2)
     }
 
     /// Keep the same small dog-ear as Nori perks up or relaxes. The welcome
@@ -406,12 +414,17 @@ impl Motion {
         } else if intent.activity == Activity::Working {
             (16., 0.25)
         } else {
-            (12., 0.21)
+            let lift = if self.adjust_corner {
+                self.idle_amount()
+            } else {
+                0.
+            };
+            (12. + 6. * lift, 0.21 + 0.16 * lift)
         };
         let mut folds = if intent.activity == Activity::Paused {
             vec![Fold::strip(Place::Bottom, 14., 0., 0.12, 1.)]
         } else if intent.activity == Activity::Idle && !intent.attentive {
-            self.whim.clone()
+            self.clicked.clone()
         } else {
             Vec::new()
         };
@@ -625,8 +638,13 @@ impl Motion {
         let intent = &self.intent;
         let moving = self.moving();
         let (t, p) = (self.time, self.phase * 0.47);
-        let float = if moving { (t * 1.3 + p).sin() } else { 0. };
         let working = moving && intent.activity == Activity::Working;
+        let float = if working { (t * 1.3 + p).sin() } else { 0. };
+        let shift = if self.adjust_corner {
+            0.
+        } else {
+            self.idle_amount()
+        };
         let work = working && intent.work.is_some();
         let quiet = self.work_gesture().map_or(1., |(_, progress)| {
             1. - 0.85 * (progress * std::f32::consts::PI).sin()
@@ -648,7 +666,6 @@ impl Motion {
         let entrance = self.entrance();
         let awake = entrance.map_or(1., |e| e.awaken);
         let weight = entrance.map_or(1., |e| e.gesture_weight);
-        let head = 0.;
         let rest_y = if self.sleeping() {
             5.
         } else if curious {
@@ -681,11 +698,11 @@ impl Motion {
             * awake
             + action.rotation * weight * gesture_direction
             + entrance.map_or(0., |e| e.tilt)
-            + head * 9.
+            + shift * 1.6
             // Leaning into a trip across the window.
             + (self.transport.0 * 0.006).clamp(-12., 12.);
         Pose {
-            x: ((if moving {
+            x: ((if working {
                 (t * 0.73 + p).sin() * 0.9
             } else {
                 0.
@@ -693,8 +710,8 @@ impl Motion {
                 * awake
                 + action.x * weight * gesture_direction
                 + entrance.map_or(0., |e| e.sway)
-                + head * 4.5,
-            y: (float * if work { 3.4 } else { 2.6 }
+                + shift * 1.2,
+            y: (float * if work { 3.4 } else { 2.6 } - shift * 1.8
                 + rest_y
                 + if intent.attentive {
                     -2. + reading * 6.
@@ -933,6 +950,7 @@ impl Motion {
             if let Some((id, action)) = self.beats.next(self.time, busy) {
                 self.react(&id, action, 1.);
             }
+            self.schedule_idle(busy);
             let target = self.targets();
             let carry = if self.entered_at.is_some() {
                 spring::ENTRANCE_BODY
@@ -948,7 +966,6 @@ impl Motion {
             let (bend, curl) = self.paper_targets();
             self.bend.step(bend, dt, spring::PAPER);
             self.curl.step(curl, dt, spring::PAPER);
-            self.wander();
             let plan = self.fold_plan(&target);
             match self.entrance() {
                 // The entrance's unfolding follows its own timing exactly.
@@ -959,7 +976,10 @@ impl Motion {
             for (spring, goal) in self.face.springs().into_iter().zip(face.0) {
                 spring.step(goal, dt, spring::FACE);
             }
-            let resting = self.moving();
+            if busy {
+                self.blinks.defer(self.time + 0.8);
+            }
+            let resting = self.moving() && !busy;
             let closing = self.blinks.closing(self.time, resting, &mut self.rng);
             let (goal, settings) = if closing {
                 (0.08, spring::BLINK_CLOSE)
@@ -1110,17 +1130,28 @@ mod tests {
     }
 
     #[test]
-    fn idle_nori_floats_and_blinks_but_a_frozen_one_holds_still() {
+    fn idle_gestures_leave_room_for_stillness_and_stop_when_frozen() {
         let mut motion = Motion::new(Intent::default(), 0);
-        let start = motion.body.y.position;
-        let mut closed = false;
-        let mut moved = false;
-        for _ in 0..(8. * 60.) as usize {
+        let start = (motion.pose(), motion.paper(), motion.folds(), motion.blink);
+        for _ in 0..180 {
             motion.advance(1. / 60.);
-            closed |= motion.blink.position < 0.5;
-            moved |= (motion.body.y.position - start).abs() > 1.;
+            assert_eq!(
+                (motion.pose(), motion.paper(), motion.folds(), motion.blink),
+                start
+            );
         }
-        assert!(moved && closed && motion.active());
+        let (mut closed, mut shifted, mut perked) = (false, false, false);
+        for _ in 0..(18 * 60) {
+            motion.advance(1. / 60.);
+            let blinking = motion.blink.position < 0.5;
+            let shifting = motion.body.y.position < -1.;
+            let perking = motion.folds()[0].first > 14.;
+            assert!(u8::from(blinking) + u8::from(shifting) + u8::from(perking) <= 1);
+            closed |= blinking;
+            shifted |= shifting;
+            perked |= perking;
+        }
+        assert!(shifted && closed && perked && motion.active());
 
         motion.set_intent(Intent {
             frozen: true,
@@ -1144,7 +1175,6 @@ mod tests {
             motion.advance(1. / 60.);
             highest = highest.min(motion.body.y.position);
         }
-        // The celebration jumps up (negative y) well past the idle float.
         assert!(highest < -8., "{highest}");
     }
 
@@ -1245,7 +1275,7 @@ mod tests {
     }
 
     #[test]
-    fn the_welcome_entrance_plays_once_and_wakes_into_the_idle_float() {
+    fn the_welcome_entrance_plays_once_and_wakes_into_idle() {
         let mut motion = Motion::new(Intent::default(), 0);
         assert!(motion.enter("chat-1", Welcome::First));
         assert!(!motion.enter("chat-1", Welcome::Repeat));

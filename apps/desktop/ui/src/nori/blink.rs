@@ -10,7 +10,7 @@ pub(crate) struct BlinkSchedule {
 impl BlinkSchedule {
     pub(crate) fn new(rng: &mut Rng) -> Self {
         Self {
-            next_at: 2. + rng.next() * 2.,
+            next_at: 3.4 + rng.next() * 1.4,
             until: 0.,
             cue_at: f32::INFINITY,
         }
@@ -29,6 +29,11 @@ impl BlinkSchedule {
         self.until = 0.;
         self.cancel_cue();
     }
+    /// Give a gesture time to settle before the next spontaneous blink.
+    pub(crate) fn defer(&mut self, until: f32) {
+        self.next_at = self.next_at.max(until);
+    }
+
     /// Whether the eyes should be closing at `time`. `resting` allows the
     /// idle blinks every few seconds, sometimes doubled.
     pub(crate) fn closing(&mut self, time: f32, resting: bool, rng: &mut Rng) -> bool {
