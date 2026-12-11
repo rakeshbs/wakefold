@@ -19,6 +19,23 @@ enum Command {
 type Writers = BTreeMap<PathBuf, Weak<mpsc::Sender<Command>>>;
 static WRITERS: Mutex<Writers> = Mutex::new(BTreeMap::new());
 
+struct Registration {
+    path: PathBuf,
+    jobs: Weak<mpsc::Sender<Command>>,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut writers = WRITERS.lock().expect("workspace writer registry poisoned");
+        if writers
+            .get(&self.path)
+            .is_some_and(|jobs| jobs.ptr_eq(&self.jobs))
+        {
+            writers.remove(&self.path);
+        }
+    }
+}
+
 /// A shared, bounded queue of independent writes to one workspace.
 ///
 /// Clones and schedulers for the same canonical directory share one SQLite
@@ -33,16 +50,20 @@ impl WorkspaceWriter {
     /// Open or reuse the workspace writer, initializing the database once.
     ///
     /// # Errors
-    /// Returns an error if the workspace cannot be opened or the thread cannot start.
+    /// Returns an error if the previous worker is draining, the workspace cannot be opened,
+    /// or the thread cannot start.
     pub fn open(state: impl AsRef<Path>) -> Result<Self, SchedulerError> {
         let state = state.as_ref();
         fs::create_dir_all(state).map_err(WorkspaceError::from)?;
         let state = fs::canonicalize(state).map_err(WorkspaceError::from)?;
         let mut writers = WRITERS.lock().expect("workspace writer registry poisoned");
         if let Some(jobs) = writers.get(&state).and_then(Weak::upgrade) {
+            if jobs.is_closed() {
+                return Err(JournalError::WriterStopped.into());
+            }
             return Ok(Self { jobs });
         }
-        let mut store = WorkspaceStore::open(&state)?;
+        let store = WorkspaceStore::open(&state)?;
         let (sender, mut receiver) = mpsc::channel(QUEUE_CAPACITY);
         let jobs = Arc::new(sender);
         let registered = Arc::downgrade(&jobs);
@@ -50,6 +71,11 @@ impl WorkspaceWriter {
         thread::Builder::new()
             .name("wakefold-workspace-writes".into())
             .spawn(move || {
+                let registration = Registration {
+                    path,
+                    jobs: registered,
+                };
+                let mut store = store;
                 let mut shutdown = Vec::new();
                 while let Some(command) = receiver.blocking_recv() {
                     match command {
@@ -61,11 +87,7 @@ impl WorkspaceWriter {
                     }
                 }
                 drop(store);
-                let mut writers = WRITERS.lock().expect("workspace writer registry poisoned");
-                if writers.get(&path).is_some_and(|w| w.ptr_eq(&registered)) {
-                    writers.remove(&path);
-                }
-                drop(writers);
+                drop(registration);
                 for done in shutdown {
                     let _ = done.send(());
                 }
@@ -101,7 +123,14 @@ impl WorkspaceWriter {
             })))
             .await
             .map_err(|_| JournalError::WriterStopped)?;
-        receive.await.map_err(|_| JournalError::WriterStopped)?
+        match receive.await {
+            Ok(result) => result,
+            Err(_) => {
+                // A panicking job drops its reply before the worker unwinds and unregisters.
+                self.jobs.closed().await;
+                Err(JournalError::WriterStopped.into())
+            }
+        }
     }
 
     /// Stop the shared writer after producers have stopped, drain accepted jobs
@@ -127,6 +156,34 @@ mod tests {
 
     use super::*;
     use crate::{ChatId, RunEvent};
+
+    #[tokio::test]
+    async fn reopening_after_a_panicking_write_keeps_committed_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = WorkspaceWriter::open(dir.path()).unwrap();
+        let failed = writer
+            .submit(|store| -> Result<(), JournalError> {
+                store.create_chat().unwrap();
+                panic!("interrupted after commit");
+            })
+            .await;
+        assert!(matches!(failed, Err(JournalError::WriterStopped)));
+        let reopened = WorkspaceWriter::open(dir.path()).unwrap();
+        reopened
+            .submit(|store| Ok::<_, JournalError>(store.create_chat().unwrap()))
+            .await
+            .unwrap();
+        reopened.shutdown().await.unwrap();
+        let reader = WorkspaceStore::open_read_only(dir.path()).unwrap();
+        assert_eq!(
+            reader
+                .saved_chats(None, std::num::NonZeroUsize::new(10).unwrap())
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(writer.jobs.is_closed());
+    }
 
     #[tokio::test]
     async fn live_reader_rejects_writes_and_observes_the_shared_writer() {
@@ -189,7 +246,8 @@ mod tests {
                 Ok::<_, JournalError>(())
             });
             // Drop each caller. Only the last request is still waiting for space.
-            assert!(poll!(std::pin::pin!(write)).is_pending());
+            // Exercise channel capacity even when the test task exhausts its Tokio poll budget.
+            assert!(poll!(std::pin::pin!(tokio::task::unconstrained(write))).is_pending());
         }
         drop(send);
         let shutdown = writer.clone().shutdown();
