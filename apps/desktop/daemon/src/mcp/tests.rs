@@ -67,6 +67,7 @@ async fn discovers_and_calls_authenticated_stateless_http_tools() {
     let tool = mcp
         .tool("connector", "list_connections".into(), None)
         .unwrap();
+    assert!(tool.call(&json!([])).await.unwrap()["error"].is_string());
     assert_eq!(
         tool.call(&json!({})).await.unwrap()["content"][0]["text"],
         "connected"

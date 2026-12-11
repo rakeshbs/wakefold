@@ -347,6 +347,12 @@ pub(crate) fn tool_names() -> [&'static str; 2] {
 
 struct ListActions(Arc<Manager>);
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActionFilter {
+    service: Option<String>,
+}
+
 #[async_trait]
 impl Tool for ListActions {
     fn catalog_hint(&self) -> Option<String> {
@@ -395,7 +401,10 @@ impl Tool for ListActions {
 
     async fn call(&self, arguments: &Value) -> Result<Value, ToolError> {
         let manager = &self.0;
-        let service = arguments["service"].as_str();
+        let Ok(ActionFilter { service }) = ActionFilter::deserialize(arguments) else {
+            return Ok(json!({"error":"Provide an optional service name as a string."}));
+        };
+        let service = service.as_deref();
         let records = manager.grants.records.lock().await.clone();
         if records.is_empty() {
             return Ok(
@@ -543,9 +552,11 @@ impl Tool for Execute {
         context: ToolContext,
         arguments: &Value,
     ) -> Result<Value, ToolError> {
-        let mut execution: Execution = serde_json::from_value(arguments.clone()).map_err(|_| {
-            ToolError::new("Enter the account, action and input from the Connections tool catalog.")
-        })?;
+        let Ok(mut execution) = Execution::deserialize(arguments) else {
+            return Ok(
+                json!({"error":"Enter the account, action and input from the Connections tool catalog."}),
+            );
+        };
         let manager = &self.0;
         let access = manager
             .action_access(&execution.account, execution.action)
@@ -553,10 +564,18 @@ impl Tool for Execute {
             .map_err(tool_error)?;
         if !execution.artifact_attachments.is_empty() {
             if access.action != "gmail.send_email" || execution.artifact_attachments.len() > 10 {
-                return Err(ToolError::new(
-                    "Published artifact attachments are available for Gmail sending, up to ten per message.",
-                ));
+                return Ok(
+                    json!({"error":"Published artifact attachments are available for Gmail sending, up to ten per message."}),
+                );
             }
+            let Some(input) = execution
+                .input
+                .entry("attachments")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+            else {
+                return Ok(json!({"error":"Gmail attachments must be an array."}));
+            };
             let workspace = context
                 .workspace()
                 .ok_or_else(|| ToolError::new("This tool run has no conversation workspace."))?;
@@ -567,14 +586,7 @@ impl Tool for Execute {
                 tokio::task::spawn_blocking(move || artifact_attachments(state, path, references))
                     .await
                     .map_err(|_| ToolError::new("Could not load the published attachment."))??;
-            let input = execution
-                .input
-                .entry("attachments")
-                .or_insert_with(|| json!([]));
-            input
-                .as_array_mut()
-                .ok_or_else(|| ToolError::new("Gmail attachments must be an array."))?
-                .extend(attachments);
+            input.extend(attachments);
         }
         let params = json!({ "actionId": access.action, "connectionName": access.account.alias, "input": execution.input });
         crate::mcp::call_openconnector(&manager.origin, access.token, params).await
@@ -863,6 +875,14 @@ mod tests {
             );
         }
         let execute = Execute(manager.clone());
+        assert!(execute.call(&json!({})).await.unwrap()["error"].is_string());
+        assert!(
+            ListActions(manager.clone())
+                .call(&json!({"service":1}))
+                .await
+                .unwrap()["error"]
+                .is_string()
+        );
         let args = |action: &str| {
             json!({
                 "account":"account", "action":action, "input":{"title":"Notes"},

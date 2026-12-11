@@ -9,7 +9,7 @@ use cap_fs_ext::DirExt as _;
 use cap_std::fs::{Dir, File};
 use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use wakefold::{
     AgentId, ArtifactPublication, RunWorkspace, Tool, ToolContext, ToolError, ToolOutput,
     ToolRecovery, ToolSpec,
@@ -58,8 +58,15 @@ impl Tool for Publish {
         context: ToolContext,
         arguments: &Value,
     ) -> Result<ToolOutput, ToolError> {
-        let args: PublishFiles =
-            serde_json::from_value(arguments.clone()).map_err(|e| ToolError::new(e.to_string()))?;
+        let args = match PublishFiles::deserialize(arguments) {
+            Ok(args) => args,
+            Err(error) => return Ok(ToolOutput::Value(json!({"error": error.to_string()}))),
+        };
+        if args.title.trim().is_empty() || args.artifact_id.is_some_and(|id| id <= 0) {
+            return Ok(ToolOutput::Value(json!({
+                "error":"Supply a nonempty title and, for a revision, a positive artifact_id."
+            })));
+        }
         let workspace = context
             .workspace()
             .cloned()

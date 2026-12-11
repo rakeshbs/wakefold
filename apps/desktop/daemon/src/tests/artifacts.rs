@@ -31,6 +31,69 @@ const UPDATED: &str = "item,quantity\nnotebook,6\n";
 const FIRST_TASK: &str = "Write the first inventory report.";
 const SECOND_TASK: &str = "Write the updated inventory report.";
 
+#[tokio::test]
+async fn model_can_correct_invalid_preview_and_publication_arguments() -> Result<(), DaemonError> {
+    struct Repair;
+    #[async_trait]
+    impl Provider for Repair {
+        async fn complete_response(
+            &self,
+            request: ModelRequest<'_>,
+        ) -> Result<ModelResponse, ProviderError> {
+            let valid = json!({"title":"Report","path":"report.html"});
+            let Message::Tool(result) = request.messages.last().unwrap() else {
+                return Ok(dispatch(
+                    "write",
+                    "artifacts.write_file",
+                    json!({"path":"report.html","content":"<p>Ready</p>"}),
+                )
+                .into());
+            };
+            Ok(match result.call_id.as_str() {
+                "write" => dispatch("bad-preview", "artifacts.preview", json!({})).into(),
+                "bad-preview" => {
+                    assert!(result.value["error"].as_str().unwrap().contains("title"));
+                    dispatch("preview", "artifacts.preview", valid).into()
+                }
+                "preview" => {
+                    assert!(result.value["preview_id"].is_string());
+                    dispatch("bad-publish", "artifacts.publish", json!({})).into()
+                }
+                "bad-publish" => {
+                    assert!(result.value["error"].as_str().unwrap().contains("title"));
+                    dispatch("publish", "artifacts.publish", valid).into()
+                }
+                "publish" => {
+                    assert_eq!(result.value["revision"], 1);
+                    ModelResponse::Final("Published".into())
+                }
+                other => panic!("unexpected tool result {other}"),
+            })
+        }
+    }
+
+    let state = tempfile::tempdir()?;
+    let mut store = wakefold::WorkspaceStore::open(state.path())?;
+    let chat = wakefold::ChatId::new_v4();
+    let skill = crate::files::skill(crate::package::Publish {
+        read_peers: BTreeMap::new(),
+    });
+    let handlers: Vec<_> = skill.tools.iter().map(Box::as_ref).collect();
+    let artifacts = wakefold::Skill::built_in("artifacts", "Files", "", &handlers);
+    let report = store
+        .open_journal(chat, "repair")?
+        .run_or_resume(
+            "Publish",
+            &Repair,
+            &[artifacts],
+            wakefold::RunOptions::new(6),
+        )
+        .await?;
+    assert_eq!(report.answer, "Published");
+    assert_eq!(store.artifact_revisions(chat)?.len(), 1);
+    Ok(())
+}
+
 struct PauseAfterCopy(PathBuf);
 
 impl<S: Subscriber> Layer<S> for PauseAfterCopy {

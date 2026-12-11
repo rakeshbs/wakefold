@@ -87,8 +87,10 @@ impl Tool for PreviewTool {
             .workspace()
             .cloned()
             .ok_or_else(|| ToolError::new("Missing agent workspace"))?;
-        let definition =
-            serde_json::from_value(arguments.clone()).map_err(|e| ToolError::new(e.to_string()))?;
+        let definition = match Definition::deserialize(arguments) {
+            Ok(definition) => definition,
+            Err(error) => return Ok(json!({"error": error.to_string()})),
+        };
         let result = tokio::task::spawn_blocking(move || {
             register(
                 &files::open_agent(&workspace)?,

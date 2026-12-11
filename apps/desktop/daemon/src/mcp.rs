@@ -285,11 +285,11 @@ async fn call_mcp(
     remote_name: &str,
     arguments: &JsonValue,
 ) -> Result<JsonValue, ToolError> {
-    let arguments = arguments
-        .as_object()
-        .cloned()
-        .ok_or_else(|| ToolError::new("MCP arguments must be a JSON object"))?;
-    let request = CallToolRequestParams::new(remote_name.to_owned()).with_arguments(arguments);
+    let Some(arguments) = arguments.as_object() else {
+        return Ok(serde_json::json!({"error":"MCP arguments must be a JSON object"}));
+    };
+    let request =
+        CallToolRequestParams::new(remote_name.to_owned()).with_arguments(arguments.clone());
     let response = timeout(CALL_TIMEOUT, client.call_tool_once(request))
         .await
         .map_err(|source| ToolError::with_source("MCP tool call timed out", source))?
