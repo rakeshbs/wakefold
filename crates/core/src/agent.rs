@@ -85,7 +85,7 @@ impl RunOptions {
 
     /// Stop the run when the caller cancels this token.
     ///
-    /// The token is also available to tools through [`ToolContext`]. The
+    /// The token is also available to tools through [`crate::ToolContext`]. The
     /// driver drops an in-flight provider call, retry delay, or tool call when
     /// cancellation interrupts it.
     pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
