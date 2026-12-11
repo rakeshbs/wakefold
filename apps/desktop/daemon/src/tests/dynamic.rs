@@ -41,7 +41,10 @@ impl Provider for DynamicProvider {
         else {
             panic!("missing startup context")
         };
-        assert!(instructions.starts_with("Coordinate research"));
+        assert!(instructions.starts_with(
+            "Coordinate research\nBefore using tools, give a short public progress update"
+        ));
+        assert_eq!(instructions.matches("\nBefore using tools,").count(), 1);
         assert!(instructions.contains("\nRun a script for calculations and data transformations"));
         assert!(instructions.contains("Process the full dataset from a workspace file."));
         assert!(instructions.contains("Limit both the record count and total output size."));
@@ -248,6 +251,7 @@ async fn parent_and_children_resume_after_restart() {
     assert!(state.path().join("lookup").is_file());
     drop(process);
     config["defaults"]["model"] = json!("updated");
+    config["defaults"]["instructions"] = json!("New chats only");
     config["defaults"]["max_model_turns"] = json!(300);
     config["defaults"]["token_budget"] = json!(1_000_000);
     std::fs::write(&path, config.to_string()).unwrap();

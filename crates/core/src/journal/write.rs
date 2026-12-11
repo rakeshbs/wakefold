@@ -1,6 +1,7 @@
 //! Journal writes and their post-commit diagnostics.
 
 use std::cell::RefCell;
+use std::num::NonZeroUsize;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
@@ -32,6 +33,19 @@ impl<'a> JournalTransaction<'a> {
 
     pub(crate) fn sql(&self) -> &Transaction<'a> {
         &self.transaction
+    }
+
+    pub(crate) fn startup_instructions(
+        &self,
+        agent: AgentId,
+    ) -> Result<Option<String>, JournalError> {
+        // Startup context follows the first RunStarted, even after later checkpoints.
+        let mut entries =
+            ConversationStore::new(&self.transaction).agent_entries(agent, 1, NonZeroUsize::MIN)?;
+        Ok(match entries.pop().map(|entry| entry.event) {
+            Some(RunEvent::StartupContext { instructions, .. }) => Some(instructions),
+            _ => None,
+        })
     }
 
     pub(crate) fn append(

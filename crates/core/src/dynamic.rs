@@ -56,6 +56,7 @@ pub struct ChatTurnOptions<'a> {
 #[serde(deny_unknown_fields)]
 pub struct AgentSettings {
     pub model: String,
+    /// Host instructions for the root and its children, followed by their skill catalog.
     #[serde(default)]
     pub instructions: String,
     pub max_model_turns: NonZeroUsize,
@@ -280,6 +281,16 @@ fn zone_for_chat(tx: &JournalTransaction<'_>, chat: ChatId) -> Result<chrono_tz:
         .map_err(|_| JournalError::InvalidWait("invalid saved chat time zone"))
 }
 
+fn skill_catalog(settings: &AgentSettings, child: bool) -> String {
+    let mut catalog = String::from("\nAvailable skills:");
+    for (name, description) in &settings.catalog {
+        if !child || name != "agents" {
+            catalog.push_str(&format!("\n{name}: {description}"));
+        }
+    }
+    catalog
+}
+
 fn admit(
     tx: &JournalTransaction<'_>,
     run: RunId,
@@ -294,27 +305,15 @@ fn admit(
         return Ok(());
     }
     let mut instructions = settings.instructions.clone();
-    instructions.push_str("\nBefore using tools, give a short public progress update about what you are doing. Use commentary for progress and keep private reasoning private.");
-    instructions.push_str(
-        "\nRun a script for calculations and data transformations, including filtering rows by \
-         field value, applying conditional field updates, and aggregating data. Base your answer \
-         on the script's output. Use a short inline script for quick calculations.\n\
-         Process the full dataset from a workspace file. Read existing source files directly \
-         and save datasets supplied inline to a file before analyzing them. To understand the \
-         format, inspect the schema or header first and preview only a small subset of the \
-         records when useful. Limit both the record count and total output size. Keep the full \
-         dataset and detailed results in workspace files. Bring only schemas, bounded previews, \
-         summary statistics, and file paths into model context. Save scripts for large datasets \
-         or multi-step calculations in the workspace.\n\
-         If script execution is unavailable, tell the user which calculation or transformation \
-         could not be run.",
-    );
-    instructions.push_str("\nAvailable skills:");
-    for (name, description) in &settings.catalog {
-        if parent.is_none() || name != "agents" {
-            instructions.push_str(&format!("\n{name}: {description}"));
-        }
+    // Older roots saved part of their instructions only in the journal.
+    // Remove just the exact root catalog so children get their own skill list.
+    if let Some(parent) = parent
+        && let Some(saved) = tx.startup_instructions(parent)?
+        && let Some(original) = saved.strip_suffix(&skill_catalog(settings, false))
+    {
+        instructions = original.to_owned();
     }
+    instructions.push_str(&skill_catalog(settings, parent.is_some()));
     let mut run_details = format!("Your agent ID is {}.", agent.get());
     if let Some(parent) = parent {
         run_details.push_str(&format!(" Your parent agent ID is {}.", parent.get()));
@@ -443,6 +442,56 @@ impl Tool for SpawnAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn children_inherit_the_recorded_instructions_with_their_own_catalog_and_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = WorkspaceStore::open(directory.path()).unwrap();
+        let settings = serde_json::from_value(json!({
+            "model": "test", "max_model_turns": 10, "token_budget": 100,
+            "instructions": "Review the order. Check every item.",
+            "catalog": {"agents": "Delegate", "orders": "Look up orders"}
+        }))
+        .unwrap();
+        let (parent, root) = store
+            .queue_chat_turn(ChatId::new_v4(), "root", "delegate", &settings, None)
+            .unwrap();
+        // Older versions recorded extra instructions only in the startup event.
+        store.connection.execute(
+            "UPDATE agent_sessions SET settings_json=json_set(settings_json, '$.instructions', ?2)
+             WHERE agent_id=?1",
+            params![parent, "Review the order."],
+        ).unwrap();
+        let tx = JournalTransaction::begin(&mut store.connection, &store.signals).unwrap();
+        let child = spawn(&tx, parent, "child", "check").unwrap();
+        tx.commit().unwrap();
+        let child_run = serde_json::from_value(child["run_id"].clone()).unwrap();
+        for (run, catalog) in [
+            (root, "agents: Delegate\norders: Look up orders"),
+            (child_run, "orders: Look up orders"),
+        ] {
+            let page = store
+                .run_event_page(run, 1, NonZeroUsize::MIN)
+                .unwrap()
+                .unwrap();
+            let RunEvent::StartupContext {
+                instructions,
+                run_details,
+            } = &page.entries[0].event
+            else {
+                panic!("expected startup context")
+            };
+            assert_eq!(
+                instructions,
+                &format!("Review the order. Check every item.\nAvailable skills:\n{catalog}")
+            );
+            assert!(run_details.starts_with("Your agent ID is "));
+            assert_eq!(
+                run_details.contains("Your parent agent ID is "),
+                run == child_run
+            );
+        }
+    }
 
     #[test]
     fn stopping_a_turn_covers_children_and_preserves_other_chats() {
