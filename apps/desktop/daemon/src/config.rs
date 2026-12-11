@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) mod management;
+#[cfg(test)]
+mod tests;
 use serde::{Deserialize, Serialize};
 use wakefold::{Provider, RunOptions, SendMessage, TimerWait, Tool, ToolGrant, WaitForMessage};
 
@@ -70,6 +72,7 @@ impl Config {
     pub(crate) fn load(path: &Path) -> Result<Self, DaemonError> {
         let path = path.canonicalize()?;
         let mut config: Self = serde_json::from_slice(&std::fs::read(&path)?)?;
+        config.validate_skill_names()?;
         config.directory = path
             .parent()
             .expect("the canonical configuration file has a parent")
@@ -80,6 +83,32 @@ impl Config {
         config.path = path;
         Ok(config)
     }
+
+    fn validate_skill_names(&self) -> Result<(), DaemonError> {
+        for (name, skill) in &self.skills {
+            if !valid_name(name) {
+                return Err(format!("invalid skill name {name:?}").into());
+            }
+            let mut names = std::collections::BTreeSet::new();
+            for tool in &skill.tools {
+                let local = tool.local_name();
+                if !valid_name(local) {
+                    return Err(format!("invalid local tool name {local:?} in skill {name}").into());
+                }
+                if !names.insert(local) {
+                    return Err(format!("duplicate tool {name}.{local}").into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
 fn default_bind() -> SocketAddr {
@@ -121,6 +150,19 @@ enum ToolConfig {
         args: Vec<String>,
         parameters: serde_json::Value,
     },
+}
+
+impl ToolConfig {
+    fn local_name(&self) -> &str {
+        match self {
+            Self::TimerWait => "wait",
+            Self::SendMessage => "send",
+            Self::WaitForMessage => "receive",
+            Self::Mcp { tool, name, .. } => name.as_deref().unwrap_or(tool),
+            #[cfg(feature = "sandbox")]
+            Self::SandboxCommand { name, .. } => name,
+        }
+    }
 }
 
 pub(crate) struct RegisteredSkill {

@@ -1,5 +1,5 @@
 //! Operator edits to the same configuration file used at daemon startup.
-use super::{Config, SkillConfig, ToolConfig};
+use super::{Config, SkillConfig, ToolConfig, valid_name};
 use crate::{
     DaemonError,
     mcp::{McpServer, ServerConfig},
@@ -247,12 +247,6 @@ impl McpManagement {
     }
 }
 
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-}
 fn changed() -> ManagementError {
     ManagementError(
         StatusCode::CONFLICT,
@@ -260,18 +254,6 @@ fn changed() -> ManagementError {
     )
 }
 
-impl ToolConfig {
-    fn local_name(&self) -> &str {
-        match self {
-            Self::TimerWait => "wait",
-            Self::SendMessage => "send",
-            Self::WaitForMessage => "receive",
-            Self::Mcp { tool, name, .. } => name.as_deref().unwrap_or(tool),
-            #[cfg(feature = "sandbox")]
-            Self::SandboxCommand { name, .. } => name,
-        }
-    }
-}
 impl Config {
     fn replace_server(&mut self, name: &str, change: ServerChange) -> Result<(), ManagementError> {
         let mut emptied = BTreeSet::new();

@@ -237,11 +237,7 @@ impl McpServer {
             .get(&remote_name)
             .ok_or_else(|| format!("MCP server {server_name} has no tool {remote_name}"))?;
         let local_name = local_name.unwrap_or_else(|| remote_name.clone());
-        if local_name.is_empty()
-            || !local_name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-        {
+        if !crate::config::valid_name(&local_name) {
             return Err(format!("MCP tool {remote_name} needs a Wakefold name using ASCII letters, numbers, underscores, or hyphens").into());
         }
         // Remote recovery hints cannot make a call safe to replay after a crash.
