@@ -61,6 +61,12 @@ pub(crate) struct Intent {
 }
 
 impl Intent {
+    fn asking(&self) -> bool {
+        self.activity == Activity::Waiting
+            && self.attentive
+            && self.expression == Expression::Curious
+    }
+
     fn listening(&self) -> bool {
         self.activity == Activity::Idle && self.attentive && self.expression == Expression::Neutral
     }
@@ -208,6 +214,8 @@ pub(crate) struct Motion {
 
 const SUBSTEPS_PER_SECOND: f32 = 240.;
 const IDLE_GESTURE: f32 = 0.95;
+/// Look at the decision briefly, then wait for the person to respond.
+const DECISION_GLANCE: f32 = 0.78;
 
 /// The sheet folded in half, its left half laid over its right; `open` 1 is flat.
 fn half_fold(open: f32) -> Fold {
@@ -282,7 +290,8 @@ impl Motion {
             } else {
                 self.time
             };
-            self.blinks.defer(self.time + 1.);
+            self.blinks
+                .defer(self.time + if next.asking() { 2.5 } else { 1. });
         }
         if next.listening() && !self.reduced {
             if self.time >= self.listen_until {
@@ -424,7 +433,11 @@ impl Motion {
             ];
         }
 
-        let (span, open) = if intent.expression == Expression::Curious {
+        let (span, open) = if intent.asking() && self.focus_age() < 0.22 {
+            (12., 0.21)
+        } else if intent.asking() && self.focus_age() >= DECISION_GLANCE + 0.22 {
+            (18., 0.26)
+        } else if intent.expression == Expression::Curious {
             (22., 0.32)
         } else if intent.expression == Expression::Happy || self.lingering_happy() {
             (10., 0.15)
@@ -617,7 +630,9 @@ impl Motion {
                 x: ((self.contact_point.0 - 70.) / 38.).clamp(-1., 1.),
                 y: ((self.contact_point.1 - 75.) / 50.).clamp(-1., 1.),
             }
-        } else if self.intent.listening() && !self.following_caret(0.) {
+        } else if (self.intent.listening() && !self.following_caret(0.))
+            || (self.intent.asking() && self.focus_age() >= DECISION_GLANCE)
+        {
             Gaze::default()
         } else if let Some((x, y)) = self
             .cue
@@ -690,6 +705,8 @@ impl Motion {
         let weight = entrance.map_or(1., |e| e.gesture_weight);
         let rest_y = if self.sleeping() {
             5.
+        } else if intent.asking() && self.focus_age() < DECISION_GLANCE + 0.1 {
+            if self.focus_age() < 0.1 { 0. } else { 1.5 }
         } else if curious {
             -3.
         } else if concerned {
@@ -707,6 +724,14 @@ impl Motion {
         };
         let lean = if self.sleeping() {
             -6.
+        } else if intent.asking() {
+            if self.focus_age() < 0.1 {
+                0.
+            } else if self.focus_age() < DECISION_GLANCE + 0.1 {
+                9. * direction
+            } else {
+                5. * direction
+            }
         } else if curious {
             11. * direction
         } else if concerned {
@@ -754,6 +779,7 @@ impl Motion {
             || (intent.expression == Expression::Asleep && cue == Some(Action::Celebrate));
         let attention = self.attention();
         let direction = self.attention_direction();
+        let waiting = intent.asking() && self.focus_age() >= DECISION_GLANCE;
         let listening = self.following_caret(0.);
         let scanning = self.reading_tool();
         let nod = self
@@ -788,7 +814,7 @@ impl Motion {
                 + ax * 4.
                 + if sleeping {
                     -6. / 7. * 0.8
-                } else if curious {
+                } else if curious && !waiting {
                     3. * direction
                 } else {
                     0.
@@ -797,7 +823,7 @@ impl Motion {
             ay * 4.
                 + if sleeping {
                     3.
-                } else if curious {
+                } else if curious && !waiting {
                     1.
                 } else if considering {
                     -1.5
@@ -839,6 +865,8 @@ impl Motion {
             } else {
                 (if happy {
                     1.1
+                } else if waiting {
+                    0.7
                 } else if curious || considering || scanning {
                     0.45
                 } else {
@@ -856,7 +884,9 @@ impl Motion {
                 1.
             },
             // curiosity: one eye lifts toward what Nori looks at
-            (if curious {
+            (if waiting {
+                0.5
+            } else if curious {
                 1.
             } else if considering {
                 0.55
@@ -889,7 +919,9 @@ impl Motion {
         if self.reduced {
             return (0., 0.);
         }
-        let bend = (if self.intent.expression == Expression::Curious {
+        let bend = (if self.intent.asking() && self.focus_age() < 0.22 {
+            0.
+        } else if self.intent.expression == Expression::Curious {
             -4.5 * self.attention_direction()
         } else if self.following_caret(0.22) {
             -self.intent.looking_at.x.clamp(-1., 1.) * 2.
@@ -1055,6 +1087,38 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asking_glances_at_the_decision_then_holds_eye_contact() {
+        let mut m = Motion::new(Intent::default(), 0);
+        let asking = Intent {
+            activity: Activity::Waiting,
+            expression: Expression::Curious,
+            attentive: true,
+            looking_at: Gaze { x: 0.75, y: 0.65 },
+            ..Intent::default()
+        };
+        m.set_intent(asking.clone());
+        run(&mut m, 0.0834);
+        assert!(m.face.x.position > 1. && m.face.y.position > 0.5);
+        assert_eq!(m.body.rotation.position, 0.);
+        run(&mut m, 0.6);
+        assert!(m.look().x > 0.7 && m.look().y > 0.6);
+        assert!(m.body.rotation.position > 8.);
+        run(&mut m, 1.5);
+        assert!(m.face.x.near(0., 0.01) && m.face.y.near(0., 0.01));
+        assert!(m.body.rotation.near(5., 0.01));
+        for _ in 0..360 {
+            m.set_intent(asking.clone());
+            m.advance(1. / 60.);
+            assert_eq!(m.attention(), Gaze::default());
+        }
+        m.set_intent(Intent::default());
+        m.set_reduced(true);
+        m.set_intent(asking);
+        assert_eq!(m.look(), Gaze::default());
+        assert!(!m.active());
+    }
 
     #[test]
     fn listening_returns_to_eye_contact_even_while_the_composer_has_focus() {
