@@ -1,49 +1,94 @@
 use std::collections::BTreeMap;
-use std::fs::File;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 
 use futures_channel::oneshot;
+use tokio::sync::mpsc;
 
-use crate::{JournalError, SchedulerError, WorkspaceStore};
+use crate::{JournalError, SchedulerError, WorkspaceError, WorkspaceStore};
 
+const QUEUE_CAPACITY: usize = 128;
 type Job = Box<dyn FnOnce(&mut WorkspaceStore) + Send>;
+enum Command {
+    Write(Job),
+    Shutdown(oneshot::Sender<()>),
+}
 
-pub(crate) struct JournalWriter {
-    jobs: Arc<mpsc::Sender<Job>>,
+type Writers = BTreeMap<PathBuf, Weak<mpsc::Sender<Command>>>;
+static WRITERS: Mutex<Writers> = Mutex::new(BTreeMap::new());
+
+/// A shared, bounded queue of independent writes to one workspace.
+///
+/// Clones and schedulers for the same canonical directory share one SQLite
+/// connection in this process. A direct [`WorkspaceStore::open`] is independent.
+/// Use [`WorkspaceStore::open_read_only`] for concurrent queries.
+#[derive(Clone, Debug)]
+pub struct WorkspaceWriter {
+    jobs: Arc<mpsc::Sender<Command>>,
 }
 
 pub(crate) struct JournalWriteSession<'a> {
-    pub(crate) writer: &'a JournalWriter,
+    pub(crate) writer: &'a WorkspaceWriter,
     pub(crate) lock: Arc<File>,
 }
 
-impl JournalWriter {
-    pub(crate) fn open(state: &Path) -> Result<Self, SchedulerError> {
-        type Writers = BTreeMap<PathBuf, Weak<mpsc::Sender<Job>>>;
-        static WRITERS: Mutex<Writers> = Mutex::new(BTreeMap::new());
-        let mut writers = WRITERS.lock().expect("journal writer registry poisoned");
-        if let Some(jobs) = writers.get(state).and_then(Weak::upgrade) {
+impl WorkspaceWriter {
+    /// Open or reuse the workspace writer, initializing the database once.
+    ///
+    /// # Errors
+    /// Returns an error if the workspace cannot be opened or the thread cannot start.
+    pub fn open(state: impl AsRef<Path>) -> Result<Self, SchedulerError> {
+        let state = state.as_ref();
+        fs::create_dir_all(state).map_err(WorkspaceError::from)?;
+        let state = fs::canonicalize(state).map_err(WorkspaceError::from)?;
+        let mut writers = WRITERS.lock().expect("workspace writer registry poisoned");
+        if let Some(jobs) = writers.get(&state).and_then(Weak::upgrade) {
             return Ok(Self { jobs });
         }
-        let mut store = WorkspaceStore::open(state)?;
-        let (jobs, receiver) = mpsc::channel::<Job>();
+        let mut store = WorkspaceStore::open(&state)?;
+        let (sender, mut receiver) = mpsc::channel(QUEUE_CAPACITY);
+        let jobs = Arc::new(sender);
+        let registered = Arc::downgrade(&jobs);
+        let path = state.clone();
         thread::Builder::new()
-            .name("wakefold-journal-writes".into())
+            .name("wakefold-workspace-writes".into())
             .spawn(move || {
-                for job in receiver {
-                    job(&mut store);
+                let mut shutdown = Vec::new();
+                while let Some(command) = receiver.blocking_recv() {
+                    match command {
+                        Command::Write(job) => job(&mut store),
+                        Command::Shutdown(done) => {
+                            receiver.close();
+                            shutdown.push(done);
+                        }
+                    }
+                }
+                drop(store);
+                let mut writers = WRITERS.lock().expect("workspace writer registry poisoned");
+                if writers.get(&path).is_some_and(|w| w.ptr_eq(&registered)) {
+                    writers.remove(&path);
+                }
+                drop(writers);
+                for done in shutdown {
+                    let _ = done.send(());
                 }
             })
             .map_err(SchedulerError::StartWorker)?;
-        let jobs = Arc::new(jobs);
-        writers.retain(|_, writer| writer.strong_count() > 0);
-        writers.insert(state.to_owned(), Arc::downgrade(&jobs));
+        writers.insert(state, Arc::downgrade(&jobs));
         Ok(Self { jobs })
     }
 
-    pub(crate) async fn submit<T, E>(
+    /// Queue a short synchronous store operation and await its own result.
+    ///
+    /// A full queue suspends the sender. Once accepted, the operation runs even
+    /// if its caller is cancelled. Keep model calls and unrelated I/O outside
+    /// the closure. The operation retains its own transaction boundaries.
+    ///
+    /// # Errors
+    /// Returns the operation's error or [`JournalError::WriterStopped`].
+    pub async fn submit<T, E>(
         &self,
         job: impl FnOnce(&mut WorkspaceStore) -> Result<T, E> + Send + 'static,
     ) -> Result<T, E>
@@ -52,31 +97,121 @@ impl JournalWriter {
         E: From<JournalError> + Send + 'static,
     {
         let (send, receive) = oneshot::channel();
-        // A queued job keeps the registered worker alive through shutdown.
+        // A queued job keeps the registered worker alive through cancellation.
         let jobs = self.jobs.clone();
         self.jobs
-            .send(Box::new(move |store| {
+            .send(Command::Write(Box::new(move |store| {
                 let _jobs = jobs;
                 let _ = send.send(job(store));
-            }))
+            })))
+            .await
             .map_err(|_| JournalError::WriterStopped)?;
         receive.await.map_err(|_| JournalError::WriterStopped)?
+    }
+
+    /// Stop the shared writer after producers have stopped, drain accepted jobs
+    /// and wait for SQLite to close. This closes the queue for all clones.
+    ///
+    /// # Errors
+    /// Returns [`JournalError::WriterStopped`] if the worker has already stopped.
+    pub async fn shutdown(self) -> Result<(), JournalError> {
+        let (done, closed) = oneshot::channel();
+        self.jobs
+            .send(Command::Shutdown(done))
+            .await
+            .map_err(|_| JournalError::WriterStopped)?;
+        closed.await.map_err(|_| JournalError::WriterStopped)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use futures_util::{pin_mut, poll};
 
     use super::*;
     use crate::{ChatId, RunEvent};
 
     #[tokio::test]
+    async fn live_reader_rejects_writes_and_observes_the_shared_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(WorkspaceStore::open_read_only(dir.path()).is_err());
+        assert!(!dir.path().join("wakefold.sqlite3").exists());
+        let writer = WorkspaceWriter::open(dir.path()).unwrap();
+        let reader = WorkspaceStore::open_read_only(dir.path()).unwrap();
+        let other = WorkspaceWriter::open(dir.path().join(".")).unwrap();
+        assert!(Arc::ptr_eq(&writer.jobs, &other.jobs));
+        assert!(reader.create_chat().is_err());
+        let first = other
+            .submit(|store| {
+                assert_eq!(
+                    store
+                        .connection
+                        .pragma_query_value(None, "synchronous", |r| r.get::<_, i32>(0))?,
+                    2
+                );
+                Ok::<_, JournalError>(store.create_chat().unwrap())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            reader
+                .saved_chats(None, std::num::NonZeroUsize::MIN)
+                .unwrap()[0]
+                .chat_id,
+            first
+        );
+        writer.shutdown().await.unwrap();
+        assert!(matches!(
+            other.submit(|_| Ok::<_, JournalError>(())).await,
+            Err(JournalError::WriterStopped)
+        ));
+        let reopened = WorkspaceWriter::open(dir.path()).unwrap();
+        assert!(!Arc::ptr_eq(&reopened.jobs, &other.jobs));
+        reopened.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn full_queue_backpressures_and_shutdown_drains_accepted_jobs_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = WorkspaceWriter::open(dir.path()).unwrap();
+        let (entered, started) = oneshot::channel();
+        let (release, gate) = mpsc::channel();
+        let blocked = writer.submit(move |_| {
+            entered.send(()).unwrap();
+            gate.recv().unwrap();
+            Ok::<_, JournalError>(())
+        });
+        pin_mut!(blocked);
+        assert!(poll!(&mut blocked).is_pending());
+        started.await.unwrap();
+        let (send, results) = mpsc::channel();
+        for i in 0..=QUEUE_CAPACITY {
+            let send = send.clone();
+            let write = writer.submit(move |_| {
+                send.send(i).unwrap();
+                Ok::<_, JournalError>(())
+            });
+            // Drop each caller. Only the last request is still waiting for space.
+            assert!(poll!(std::pin::pin!(write)).is_pending());
+        }
+        drop(send);
+        let shutdown = writer.clone().shutdown();
+        pin_mut!(shutdown);
+        assert!(poll!(&mut shutdown).is_pending());
+        release.send(()).unwrap();
+        shutdown.await.unwrap();
+        blocked.await.unwrap();
+        assert!(results.into_iter().eq(0..QUEUE_CAPACITY));
+    }
+
+    #[tokio::test]
     async fn queued_write_keeps_the_driver_lock_when_its_agent_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = WorkspaceStore::open(dir.path()).unwrap();
-        let writer = JournalWriter::open(&store.state).unwrap();
-        let other_writer = JournalWriter::open(&store.state).unwrap();
+        let writer = WorkspaceWriter::open(&store.state).unwrap();
+        let other_writer = WorkspaceWriter::open(&store.state).unwrap();
         assert!(Arc::ptr_eq(&writer.jobs, &other_writer.jobs));
         let mut journal = store.open_journal(ChatId::from_u128(1), "turn").unwrap();
 

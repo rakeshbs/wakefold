@@ -20,7 +20,8 @@ use crate::{
 
 mod worker;
 mod write;
-pub(crate) use worker::{JournalWriteSession, JournalWriter};
+pub(crate) use worker::JournalWriteSession;
+pub use worker::WorkspaceWriter;
 pub(crate) use write::JournalTransaction;
 
 /// A completed storage boundary in the life of one run.

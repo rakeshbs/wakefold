@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, ErrorCode, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, params};
 use thiserror::Error;
 use tokio::sync::Notify;
 
@@ -212,6 +212,29 @@ impl WorkspaceStore {
         connection.execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")?;
         if schema_version(&connection)? != SCHEMA_VERSION {
             initialize_schema(&mut connection, &state)?;
+        }
+        Ok(Self {
+            connection,
+            scheduler_wake: scheduler_wake(&state),
+            state,
+        })
+    }
+
+    /// Open a live, read-only connection to an initialized workspace.
+    ///
+    /// This neither creates nor migrates the database. Each query can see new
+    /// commits without pinning a replay snapshot between requests.
+    ///
+    /// # Errors
+    /// Returns an error if the workspace is missing, unreadable or incompatible.
+    pub fn open_read_only(state_directory: impl AsRef<Path>) -> Result<Self, WorkspaceError> {
+        let state = fs::canonicalize(state_directory)?;
+        let connection = Connection::open_with_flags(
+            state.join("wakefold.sqlite3"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        if schema_version(&connection)? != SCHEMA_VERSION {
+            return Err(WorkspaceError::IncompatibleDatabase(state));
         }
         Ok(Self {
             connection,

@@ -13,7 +13,7 @@ use futures_util::future::{Either, select};
 
 use thiserror::Error;
 
-use crate::journal::{JournalWriteSession, JournalWriter};
+use crate::journal::{JournalWriteSession, WorkspaceWriter};
 use crate::skill::{LOADER, RunSkills, ToolExecution};
 use crate::{
     CancellationToken, Message, ModelRequest, ModelRetryPolicy, ModelUpdate, PendingWait, Provider,
@@ -555,7 +555,7 @@ impl RunJournal<'_> {
         skills: &[Skill<'_>],
         options: RunOptions,
         on_update: impl FnMut(u64, ModelUpdate<'_>) + Send,
-        writer: Option<&JournalWriter>,
+        writer: Option<&WorkspaceWriter>,
     ) -> Result<RunOutcome, RunError> {
         if options
             .workspace

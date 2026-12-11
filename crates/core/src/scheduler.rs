@@ -15,7 +15,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 
-use crate::journal::JournalWriter;
+use crate::journal::WorkspaceWriter;
 use crate::wait::current_millis;
 use crate::{
     AgentId, CancellationToken, ChatId, JournalError, ModelUpdate, Provider, RunError, RunId,
@@ -273,7 +273,7 @@ impl WorkspaceStore {
     ) -> Result<(), SchedulerError> {
         let state = self.state.clone();
         let scheduler_wake = self.scheduler_wake.clone();
-        let writer = JournalWriter::open(&state)?;
+        let writer = WorkspaceWriter::open(&state)?;
         let record_failures = on_failure.is_none();
         let mut store = self;
         let (requests, commands) =
@@ -425,7 +425,7 @@ impl WorkspaceStore {
 
 async fn drive_run(
     state: &Path,
-    writer: &JournalWriter,
+    writer: &WorkspaceWriter,
     ready: ReadyRun,
     config: Option<ScheduledRunConfig<'_>>,
     record_failures: bool,
@@ -449,7 +449,7 @@ async fn drive_run(
 }
 
 async fn record_run_failure(
-    writer: &JournalWriter,
+    writer: &WorkspaceWriter,
     error: SchedulerError,
 ) -> Result<(), SchedulerError> {
     let (run, message) = match error {
@@ -488,7 +488,7 @@ async fn record_run_failure(
 
 async fn resume(
     state: &Path,
-    writer: &JournalWriter,
+    writer: &WorkspaceWriter,
     ready: ReadyRun,
     mut config: ScheduledRunConfig<'_>,
 ) -> (ScheduledRun, Result<Option<RunOutcome>, SchedulerError>) {
