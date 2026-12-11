@@ -27,7 +27,7 @@ use crate::{
     input::TextInput,
     local_daemon,
     motion::Glow,
-    nori::{Nori, Rig},
+    nori::{Nori, Rig, Welcome},
     profiles::{ChatLocation, LOCAL, Profile, Profiles},
     style::*,
 };
@@ -132,6 +132,7 @@ pub(crate) struct Servers {
     /// The empty chat whose welcome Nori is showing, so its first turn can
     /// receive Nori with a hop.
     welcomed: Option<Uuid>,
+    greeting: Welcome,
 }
 impl Servers {
     pub(crate) fn new(runtime: Runtime, cx: &mut Context<Self>) -> Self {
@@ -205,6 +206,7 @@ impl Servers {
             connections: None,
             busy_seen: None,
             welcomed: None,
+            greeting: Welcome::First,
         };
         view.connect(view.active.clone(), cx);
         view
@@ -557,7 +559,8 @@ impl Servers {
         self.character.update(cx, |nori, cx| {
             nori.set_intent(intent, cx);
             if let Some(id) = welcome {
-                nori.enter(&id, cx);
+                nori.enter(&id, self.greeting, cx);
+                self.greeting = Welcome::Repeat;
             }
         });
         // When the first turn of a welcomed chat appears, Nori hops from the
@@ -629,7 +632,7 @@ impl Servers {
         let root = self.runs.iter().rev().find(|r| r.parent_agent_id.is_none());
         let intent = root.map_or_else(Default::default, |r| self.phase(r).intent(r));
         let id = root.map_or(0, |r| r.run_id);
-        let failed = root.is_some_and(|r| r.status == "failed");
+        let status = root.map(|r| r.status.as_str());
         let file = self
             .artifacts
             .revisions
@@ -637,17 +640,16 @@ impl Servers {
             .map(|f| format!("file-{}-{}", f.artifact_id, f.revision));
         self.portrait.update(cx, |nori, cx| {
             nori.set_intent(intent, cx);
-            if let (true, Some(file)) = (published, file) {
+            if change == Some((true, false)) {
+                match status {
+                    Some("completed") => nori.react(&format!("end-{id}"), Action::Celebrate, cx),
+                    Some("failed") => nori.react(&format!("end-{id}"), Action::Concern, cx),
+                    _ => {}
+                }
+            } else if busy && let (true, Some(file)) = (published, file) {
                 nori.react(&file, Action::Peek, cx);
-            } else if change == Some((false, true)) {
+            } else if change == Some((false, true)) && status != Some("paused") {
                 nori.react(&format!("start-{id}"), Action::Acknowledge, cx);
-            } else if change == Some((true, false)) {
-                let action = if failed {
-                    Action::Concern
-                } else {
-                    Action::Celebrate
-                };
-                nori.react(&format!("end-{id}"), action, cx);
             }
         });
     }

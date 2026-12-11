@@ -2684,10 +2684,10 @@ mod tests {
             server.apply(snapshot(vec![run(1)]), cx);
             server
         });
-        let step = |cx: &mut VisualTestContext, status: &str| {
+        let step = |cx: &mut VisualTestContext, id, status: &str| {
             cx.update(|_, app| {
                 view.update(app, |s, cx| {
-                    let mut second = run(2);
+                    let mut second = run(id);
                     second.status = status.into();
                     if status == "runnable" {
                         second.outcome = None;
@@ -2712,8 +2712,19 @@ mod tests {
             )
         });
         assert_eq!(opened, (Activity::Stopped, Expression::Happy, None));
+        step(cx, 2, "runnable");
         assert_eq!(
-            step(cx, "runnable"),
+            step(cx, 2, "paused"),
+            (Activity::Paused, Expression::Neutral, None)
+        );
+        assert_eq!(step(cx, 2, "runnable").0, Activity::Working);
+        assert_eq!(
+            step(cx, 2, "stopped"),
+            (Activity::Stopped, Expression::Neutral, None),
+            "stopping should leave the sheet neutral"
+        );
+        assert_eq!(
+            step(cx, 3, "runnable"),
             (
                 Activity::Working,
                 Expression::Neutral,
@@ -2721,7 +2732,7 @@ mod tests {
             )
         );
         assert_eq!(
-            step(cx, "completed"),
+            step(cx, 3, "completed"),
             (
                 Activity::Stopped,
                 Expression::Happy,

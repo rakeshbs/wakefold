@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 
 use super::blink::BlinkSchedule;
-use super::entrance::{self, Entrance};
+use super::entrance::{Entrance, Welcome};
 use super::gestures::{Action, Pose};
 use super::paper::{self, Fold, Paper, Place};
 use super::spring::{self, Spring};
@@ -21,6 +21,7 @@ pub(crate) enum Activity {
     Idle,
     Working,
     Waiting,
+    Paused,
     Stopped,
 }
 
@@ -185,7 +186,7 @@ pub(crate) struct Motion {
     transport: (f32, f32),
     transport_accel: f32,
     /// When the welcome entrance started, while it plays.
-    entered_at: Option<f32>,
+    entered_at: Option<(f32, Welcome)>,
     /// Where Nori is looking, eased toward its attention so the sheet turns
     /// smoothly however the attention jumps.
     look: (Spring, Spring),
@@ -258,9 +259,10 @@ impl Motion {
         {
             self.end_cue(false);
         }
-        if next.expression == Expression::Concerned
-            || (next.activity == Activity::Working && self.intent.activity != Activity::Working)
-        {
+        if next.activity != Activity::Idle {
+            self.entered_at = None;
+        }
+        if next.expression == Expression::Concerned || next.activity != self.intent.activity {
             self.happy_until = 0.;
         }
         // Reading along keeps one side; anything else turns to the new attention.
@@ -311,13 +313,13 @@ impl Motion {
 
     /// Play the welcome entrance once for `id`: the sheet drifts down folded
     /// in half, opens, and wakes. Repeated ids are ignored.
-    pub(crate) fn enter(&mut self, id: &str) -> bool {
+    pub(crate) fn enter(&mut self, id: &str, welcome: Welcome) -> bool {
         let key = format!("enter:{id}");
         if self.seen.iter().any(|s| *s == key) || self.reduced {
             return false;
         }
         self.seen.push_back(key);
-        self.entered_at = Some(self.time);
+        self.entered_at = Some((self.time, welcome));
         self.whim.clear();
         self.paper.hold(half_fold(0.));
         true
@@ -387,7 +389,10 @@ impl Motion {
         } else if self.sleeping() {
             // A little nightcap folded over the brow.
             vec![Fold::strip(Place::Top, 15., 2.5, 0.08, 1.)]
-        } else if intent.activity == Activity::Stopped && intent.expression == Expression::Happy {
+        } else if intent.activity == Activity::Paused {
+            vec![Fold::strip(Place::Bottom, 14., 0., 0.12, 1.)]
+        } else if intent.activity == Activity::Stopped && intent.expression != Expression::Concerned
+        {
             Vec::new()
         } else if intent.expression == Expression::Concerned {
             vec![
@@ -395,14 +400,44 @@ impl Motion {
                 Fold::corner(Place::TopRight, 18., 18., 0.45, 1.),
             ]
         } else if intent.expression == Expression::Curious || intent.attentive {
-            let low = intent.looking_at.y > 0.3;
+            let low =
+                !matches!(intent.expression, Expression::Curious) && intent.looking_at.y > 0.3;
             let place = match (self.attention_direction() > 0., low) {
                 (true, true) => Place::BottomRight,
                 (true, false) => Place::TopRight,
                 (false, true) => Place::BottomLeft,
                 (false, false) => Place::TopLeft,
             };
-            vec![Fold::corner(place, 22., 22., 0.5, 1.)]
+            vec![Fold::corner(
+                place,
+                22.,
+                22.,
+                if intent.expression == Expression::Curious {
+                    0.24
+                } else {
+                    0.5
+                },
+                1.,
+            )]
+        } else if intent.tool
+            || self
+                .work_gesture()
+                .is_some_and(|(action, _)| action == Action::Scan)
+        {
+            vec![Fold::corner(Place::TopLeft, 23., 19., 0.34, 1.)]
+        } else if let Some((action, progress)) = self.work_gesture() {
+            let place = if action == Action::Tilt {
+                Place::TopRight
+            } else {
+                Place::BottomRight
+            };
+            vec![Fold::corner(
+                place,
+                19.,
+                19.,
+                1. - 0.72 * (progress * std::f32::consts::PI).sin(),
+                1.,
+            )]
         } else {
             self.whim.clone()
         };
@@ -435,7 +470,8 @@ impl Motion {
 
     /// The entrance pose, while the entrance plays.
     pub(crate) fn entrance(&self) -> Option<Entrance> {
-        self.entered_at.map(|at| entrance::pose(self.time - at))
+        self.entered_at
+            .map(|(at, welcome)| welcome.sample(self.time - at))
     }
 
     /// React to a poke at a point on the sheet: the paper dents and Nori
@@ -608,7 +644,10 @@ impl Motion {
 
     /// How much Nori is reading what the person types below it.
     fn reading(&self) -> f32 {
-        if self.intent.attentive && self.time >= self.touch_attention_until {
+        if self.intent.attentive
+            && self.intent.expression != Expression::Curious
+            && self.time >= self.touch_attention_until
+        {
             ((self.intent.looking_at.y - 0.35) / 0.3).clamp(0., 1.)
         } else {
             0.
@@ -618,7 +657,7 @@ impl Motion {
     fn moving(&self) -> bool {
         !self.reduced
             && !self.intent.frozen
-            && self.intent.activity != Activity::Stopped
+            && !matches!(self.intent.activity, Activity::Stopped | Activity::Paused)
             && !self.sleeping()
     }
 
@@ -656,6 +695,8 @@ impl Motion {
             -3.
         } else if concerned {
             3.
+        } else if intent.activity == Activity::Paused {
+            7.
         } else if intent.activity == Activity::Stopped {
             2.
         } else {
@@ -667,8 +708,10 @@ impl Motion {
             11. * direction
         } else if concerned {
             -7.
-        } else if intent.activity == Activity::Stopped {
+        } else if intent.expression == Expression::Happy {
             -3.
+        } else if intent.activity == Activity::Working && !intent.tool {
+            4. * direction
         } else if intent.attentive {
             (5. * direction + gaze_x * 3.) * (1. - reading) + reading * gaze_x * 9.
         } else {
@@ -728,7 +771,8 @@ impl Motion {
         let gesture = self.work_gesture();
         let look = gesture.map_or(Pose::NEUTRAL, |(action, progress)| {
             let strength = self.cue.as_ref().map_or(1., |c| c.strength);
-            action.sample((progress + 0.14).min(1.), strength)
+            // Lead with the eyes by the same interval for every gesture.
+            action.sample((progress + 0.1 / action.duration()).min(1.), strength)
         });
         let scan = if matches!(gesture, Some((Action::Scan, _))) {
             look.rotation / 6. * 4.
@@ -788,9 +832,9 @@ impl Motion {
                     0.
                 },
             // gaze x: the eyes within the face
-            ax * 3. * reading + (scan + tilt * 0.75) * (1. - reading),
+            ax * (1.5 + 1.5 * reading) + (scan + tilt * 0.75) * (1. - reading),
             // gaze y
-            ay * 2.4 * reading + nod * 0.9 * (1. - reading),
+            ay * (1.6 + 0.8 * reading) + nod * 0.9 * (1. - reading),
             // eye width
             if curious { 1.08 } else { 1. } + joy * 0.13,
             // eye height
@@ -800,6 +844,8 @@ impl Motion {
                 1.13
             } else if concerned {
                 0.8
+            } else if intent.activity == Activity::Paused {
+                0.52
             } else if happy {
                 0.78
             } else {
@@ -812,6 +858,8 @@ impl Motion {
                 0.25
             } else if concerned {
                 -0.85
+            } else if !happy && matches!(intent.activity, Activity::Stopped | Activity::Paused) {
+                0.
             } else {
                 (if happy {
                     1.1
@@ -901,7 +949,7 @@ impl Motion {
             }
             if self
                 .entered_at
-                .is_some_and(|at| self.time - at >= entrance::DURATION)
+                .is_some_and(|(at, welcome)| self.time - at >= welcome.duration())
             {
                 self.entered_at = None;
             }
@@ -935,7 +983,7 @@ impl Motion {
             for (spring, goal) in self.face.springs().into_iter().zip(face.0) {
                 spring.step(goal, dt, spring::FACE);
             }
-            let resting = !self.intent.frozen && !self.sleeping();
+            let resting = self.moving();
             let closing = self.blinks.closing(self.time, resting, &mut self.rng);
             let (goal, settings) = if closing {
                 (0.08, spring::BLINK_CLOSE)
@@ -1158,6 +1206,52 @@ mod tests {
     }
 
     #[test]
+    fn tools_prompt_a_scan_and_bursts_do_not_interrupt_it() {
+        let working = |progress, tool| Intent {
+            activity: Activity::Working,
+            tool,
+            work: Some(Work {
+                identity: "7".into(),
+                progress,
+            }),
+            ..Intent::default()
+        };
+        let mut m = Motion::new(working(1, false), 0);
+        run(&mut m, 0.1);
+        m.set_intent(working(2, true));
+        run(&mut m, 0.15);
+        assert_eq!(m.playing(), Some(Action::Scan));
+        for n in 3..20 {
+            m.set_intent(working(n, false));
+            run(&mut m, 0.05);
+            assert_eq!(m.playing(), Some(Action::Scan));
+        }
+        assert!(m.folds().iter().any(|f| f.place == Place::TopLeft));
+        run(&mut m, 1.3);
+        assert_eq!(m.playing(), Some(Action::Nod));
+    }
+
+    #[test]
+    fn paused_paper_folds_then_stops_drawing_and_unfolds_on_stop() {
+        let mut m = Motion::new(Intent::default(), 0);
+        m.set_intent(Intent {
+            activity: Activity::Paused,
+            ..Intent::default()
+        });
+        run(&mut m, 3.);
+        assert!(!m.active());
+        assert_eq!(m.folds()[0].place, Place::Bottom);
+        m.set_intent(Intent {
+            activity: Activity::Stopped,
+            frozen: true,
+            ..Intent::default()
+        });
+        run(&mut m, 3.);
+        assert!(m.folds().is_empty() && !m.active());
+        assert_eq!(m.face.smile.position, 0.);
+    }
+
+    #[test]
     fn pokes_answer_by_zone_and_dent_the_sheet() {
         let mut motion = Motion::new(Intent::default(), 0);
         assert_eq!(motion.poke(70., 50.), Action::Flinch);
@@ -1172,15 +1266,19 @@ mod tests {
     #[test]
     fn the_welcome_entrance_plays_once_and_wakes_into_the_idle_float() {
         let mut motion = Motion::new(Intent::default(), 0);
-        assert!(motion.enter("chat-1"));
-        assert!(!motion.enter("chat-1"));
+        assert!(motion.enter("chat-1", Welcome::First));
+        assert!(!motion.enter("chat-1", Welcome::Repeat));
         run(&mut motion, 0.6);
         let falling = motion.entrance().unwrap();
         assert!(falling.height > 5. && falling.unfolded == 0.);
         assert_eq!(motion.folds().len(), 1, "it falls folded in half");
         run(&mut motion, 3.4);
         assert!(motion.entrance().is_none());
-        assert!(motion.enter("chat-2"), "a new empty chat greets again");
+        assert!(motion.enter("chat-2", Welcome::Repeat));
+        run(&mut motion, 1.4);
+        assert!(motion.entrance().is_some_and(|e| e.eyes == 1.));
+        run(&mut motion, 0.12);
+        assert!(motion.entrance().is_none());
     }
 
     #[test]

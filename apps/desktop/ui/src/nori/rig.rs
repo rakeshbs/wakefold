@@ -1085,7 +1085,7 @@ impl Rig {
 #[cfg(test)]
 mod tests {
     use super::super::gestures::Action;
-    use super::super::motion::{Activity, Expression, Intent};
+    use super::super::motion::{Activity, Expression, Gaze, Intent};
     use super::svg::SvgPen;
     use super::*;
 
@@ -1321,7 +1321,7 @@ mod tests {
         let small = Bounds::new(point(px(0.), px(0.)), size(px(40.), px(34.)));
         for seed in 0..6 {
             let mut m = Motion::new(Intent::default(), seed);
-            m.enter("welcome");
+            m.enter("welcome", crate::nori::Welcome::First);
             let intents = [
                 Intent::default(),
                 Intent {
@@ -1393,6 +1393,10 @@ mod tests {
         run(&mut m, 0.55);
         moments.push(("celebrate", m));
         for (name, expression, activity, attentive) in [
+            ("thinking", Expression::Neutral, Activity::Working, false),
+            ("paused", Expression::Neutral, Activity::Paused, false),
+            ("stopped", Expression::Neutral, Activity::Stopped, false),
+            ("finished", Expression::Happy, Activity::Stopped, false),
             ("asking you", Expression::Curious, Activity::Waiting, true),
             ("concerned", Expression::Concerned, Activity::Stopped, false),
             ("asleep", Expression::Asleep, Activity::Idle, false),
@@ -1402,6 +1406,13 @@ mod tests {
                 expression,
                 activity,
                 attentive,
+                looking_at: if attentive {
+                    Gaze { x: 0.75, y: 0.65 }
+                } else if activity == Activity::Working {
+                    Gaze { x: 0.32, y: -0.8 }
+                } else {
+                    Gaze::default()
+                },
                 ..Intent::default()
             });
             run(&mut m, 2.);
@@ -1411,13 +1422,24 @@ mod tests {
         m.poke(104., 28.);
         run(&mut m, 1.5);
         moments.push(("corner clicked", m));
+        let mut reading = Motion::new(
+            Intent {
+                activity: Activity::Working,
+                tool: true,
+                ..Intent::default()
+            },
+            0,
+        );
+        reading.react("scan", Action::Scan, 1.);
+        run(&mut reading, 0.7);
+        moments.push(("reading", reading));
         for (name, at) in [
             ("entrance falling", 0.7),
             ("entrance opening", 2.1),
             ("entrance waking", 3.),
         ] {
             let mut m = Motion::new(Intent::default(), 0);
-            m.enter("w");
+            m.enter("w", crate::nori::Welcome::First);
             run(&mut m, at);
             moments.push((name, m));
         }

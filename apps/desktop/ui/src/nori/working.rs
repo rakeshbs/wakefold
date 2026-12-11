@@ -1,6 +1,5 @@
-//! Beats of visible thought while a run works: a tilt, nod or scan every
-//! five to eight seconds. New progress queues a nod and a running tool queues
-//! a scan for the next beat, so bursts of activity never make Nori twitch.
+//! Respond to meaningful progress after a short coalescing window. Only the
+//! quiet thinking tilt runs on a timer when no progress arrives.
 use super::gestures::Action;
 
 /// The run Nori is working on, and how far it has got.
@@ -10,7 +9,8 @@ pub(crate) struct Work {
     pub progress: u64,
 }
 
-const BEATS: [Action; 3] = [Action::Tilt, Action::Nod, Action::Scan];
+const RESPONSE_DELAY: f32 = 0.12;
+const MIN_INTERVAL: f32 = 2.1;
 
 #[derive(Default)]
 pub(crate) struct WorkingBeats {
@@ -19,7 +19,7 @@ pub(crate) struct WorkingBeats {
     tool: bool,
     enabled: bool,
     random: u32,
-    step: usize,
+    available_at: f32,
     serial: u64,
     pending: Option<Action>,
     next_at: f32,
@@ -41,18 +41,22 @@ impl WorkingBeats {
             }
             self.identity = identity;
             self.random = hash;
-            self.step = hash as usize % BEATS.len();
+            self.available_at = time;
             self.enabled = false;
         }
         match work {
             Some(_) if active && !self.enabled => {
                 self.enabled = true;
-                self.pending = None;
-                self.next_at = time + self.delay();
+                self.pending = tool.then_some(Action::Scan);
+                self.available_at = time;
+                self.next_at = time + if tool { RESPONSE_DELAY } else { self.delay() };
             }
             Some(w) if active => {
                 if Some(w.progress) != self.progress || tool != self.tool {
-                    // Keep the current deadline; coalesce bursts into the next beat.
+                    // Give tool calls priority without postponing an earlier cue.
+                    self.next_at = self
+                        .next_at
+                        .min((time + RESPONSE_DELAY).max(self.available_at));
                     if tool {
                         self.pending = Some(Action::Scan);
                     } else if self.pending != Some(Action::Scan) {
@@ -75,11 +79,8 @@ impl WorkingBeats {
         if !self.enabled || busy || time < self.next_at {
             return None;
         }
-        let action = self
-            .pending
-            .take()
-            .unwrap_or(BEATS[self.step % BEATS.len()]);
-        self.step += 1;
+        let action = self.pending.take().unwrap_or(Action::Tilt);
+        self.available_at = time + MIN_INTERVAL;
         self.next_at = time + self.delay();
         self.serial += 1;
         let id = format!(

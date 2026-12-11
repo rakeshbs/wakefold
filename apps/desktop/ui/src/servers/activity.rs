@@ -138,16 +138,16 @@ impl<'a> Phase<'a> {
     pub(super) fn intent(self, run: &Run) -> Intent {
         let mut intent = Intent::default();
         match self {
-            Self::Paused
-            | Self::Stopped
-            | Self::Queued
+            Self::Paused => intent.activity = AvatarActivity::Paused,
+            Self::Queued
             | Self::Waiting
             | Self::WaitingForMessage
             | Self::Choice
             | Self::Approval => {
                 intent.activity = AvatarActivity::Waiting;
-                if self == Self::Approval {
+                if matches!(self, Self::Approval | Self::Choice) {
                     intent.attentive = true;
+                    intent.looking_at = Gaze { x: 0.75, y: 0.65 };
                     intent.expression = Expression::Curious;
                 } else if self != Self::Queued {
                     intent.looking_at = Gaze { x: -0.65, y: 0.2 };
@@ -157,18 +157,21 @@ impl<'a> Phase<'a> {
                 intent.activity = AvatarActivity::Working;
                 intent.work = Some(Work {
                     identity: run.run_id.to_string(),
-                    progress: run.latest_sequence,
+                    progress: run.activity.last().map_or(0, |item| item.sequence),
                 });
                 if matches!(self, Self::Tool(_)) {
                     intent.tool = true;
                     intent.looking_at = Gaze { x: 0.6, y: 0.35 };
+                } else {
+                    intent.looking_at = Gaze { x: 0.32, y: -0.8 };
                 }
             }
-            Self::Complete | Self::Failed => {
+            Self::Complete | Self::Failed | Self::Stopped => {
                 intent.activity = AvatarActivity::Stopped;
                 intent.frozen = true;
                 intent.expression = match (self, run.parent_agent_id) {
                     (Self::Failed, _) => Expression::Concerned,
+                    (Self::Stopped, _) => Expression::Neutral,
                     (_, Some(_)) => Expression::Asleep,
                     _ => Expression::Happy,
                 };

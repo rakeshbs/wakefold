@@ -25,6 +25,7 @@ use gpui::{
 };
 
 pub(crate) use child::ChildPortrait;
+pub(crate) use entrance::Welcome;
 pub(crate) use gestures::Action;
 pub(crate) use motion::{Activity, Expression, Gaze, Intent};
 pub use rig::Rig;
@@ -199,8 +200,8 @@ impl Nori {
     }
 
     /// Play the welcome entrance once for `id`.
-    pub(crate) fn enter(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.motion.enter(id) {
+    pub(crate) fn enter(&mut self, id: &str, welcome: Welcome, cx: &mut Context<Self>) {
+        if self.motion.enter(id, welcome) {
             cx.notify();
         }
     }

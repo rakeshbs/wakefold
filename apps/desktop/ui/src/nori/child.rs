@@ -34,16 +34,17 @@ impl ChildPortrait {
             return;
         }
         let finished = intent.frozen && !self.motion.intent.frozen;
-        let failed = intent.expression == Expression::Concerned;
+        let outcome = match intent.expression {
+            Expression::Concerned => Some(Action::Concern),
+            Expression::Asleep => Some(Action::Celebrate),
+            _ => None,
+        };
         self.motion.set_reduced(cx.reduce_motion());
         self.motion.set_intent(intent);
         if finished {
-            let action = if failed {
-                Action::Concern
-            } else {
-                Action::Celebrate
-            };
-            if self.recently_visible() {
+            if let Some(action) = outcome
+                && self.recently_visible()
+            {
                 self.motion.react("outcome", action, 0.65);
             } else {
                 self.motion.settle();

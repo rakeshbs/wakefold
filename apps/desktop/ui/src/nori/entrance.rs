@@ -2,7 +2,33 @@
 //! a falling piece of paper, swaying and tilting. It lands softly, opens
 //! inward, then wakes with a blink and a little greeting.
 
-pub(crate) const DURATION: f32 = 3.7;
+const DURATION: f32 = 3.7;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Welcome {
+    First,
+    Repeat,
+}
+
+impl Welcome {
+    pub(super) fn duration(self) -> f32 {
+        match self {
+            Self::First => DURATION,
+            Self::Repeat => 1.5,
+        }
+    }
+
+    pub(super) fn sample(self, elapsed: f32) -> Entrance {
+        let mut frame = pose(elapsed * DURATION / self.duration());
+        if matches!(self, Self::Repeat) {
+            // Shorter fall keeps the quick greeting gentle.
+            frame.height *= 0.4;
+            frame.sway *= 0.45;
+            frame.tilt *= 0.5;
+        }
+        frame
+    }
+}
 
 fn smooth(from: f32, to: f32, value: f32) -> f32 {
     let t = ((value - from) / (to - from)).clamp(0., 1.);
