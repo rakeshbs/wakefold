@@ -246,11 +246,80 @@ impl<'a> Drivers<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum RunSelection {
+    AllRunnable,
+    AdmittedOnly,
+}
+
+enum FailurePolicy<F> {
+    Propagate,
+    Handle(F),
+    Record,
+}
+
+type BuiltInFailurePolicy = FailurePolicy<fn(SchedulerError) -> Result<(), SchedulerError>>;
+
+impl<F: FnMut(SchedulerError) -> Result<(), SchedulerError>> FailurePolicy<F> {
+    fn report(&mut self, error: SchedulerError) -> Result<(), SchedulerError> {
+        match self {
+            Self::Handle(handler) => handler(error),
+            // Errors that escape a recording driver must reach the caller.
+            Self::Propagate | Self::Record => Err(error),
+        }
+    }
+}
+
 struct ActiveRun {
     id: RunId,
     pause: CancellationToken,
     // A committed wake can arrive just before this driver reports suspension.
     ready_after_exit: Option<RunId>,
+}
+
+#[derive(Default)]
+struct ActiveRuns {
+    by_agent: HashMap<AgentId, ActiveRun>,
+    recheck: VecDeque<RunId>,
+}
+
+impl ActiveRuns {
+    fn defer_if_running(&mut self, agent: AgentId, run: RunId) -> bool {
+        if let Some(active) = self.by_agent.get_mut(&agent) {
+            active.ready_after_exit = Some(run);
+            return true;
+        }
+        false
+    }
+
+    fn started(&mut self, agent: AgentId, run: RunId, pause: CancellationToken) {
+        self.by_agent.insert(
+            agent,
+            ActiveRun {
+                id: run,
+                pause,
+                ready_after_exit: None,
+            },
+        );
+    }
+
+    fn finished(&mut self, agent: AgentId) {
+        if let Some(run) = self
+            .by_agent
+            .remove(&agent)
+            .and_then(|active| active.ready_after_exit)
+        {
+            self.recheck.push_back(run);
+        }
+    }
+
+    fn pause(&self, agent: AgentId, run: RunId) {
+        if let Some(active) = self.by_agent.get(&agent)
+            && active.id == run
+        {
+            active.pause.cancel();
+        }
+    }
 }
 
 enum DispatchRead {
@@ -313,12 +382,12 @@ impl WorkspaceStore {
         on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
     ) -> Result<(), SchedulerError> {
         self.drive_scheduler(
-            false,
+            RunSelection::AllRunnable,
             max_concurrent,
             cancellation,
             |run| configure(run).map(RunDriverConfig::Borrowed),
             on_outcome,
-            Some(Err),
+            BuiltInFailurePolicy::Propagate,
         )
         .await
     }
@@ -334,15 +403,16 @@ impl WorkspaceStore {
         self,
         max_concurrent: NonZeroUsize,
         cancellation: &CancellationToken,
-        configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
+        mut configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
         on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
     ) -> Result<(), SchedulerError> {
-        self.run_admitted_agents_with_failure_handler(
+        self.drive_scheduler(
+            RunSelection::AdmittedOnly,
             max_concurrent,
             cancellation,
-            configure,
+            |run| configure(run).map(RunDriverConfig::Borrowed),
             on_outcome,
-            Err,
+            BuiltInFailurePolicy::Propagate,
         )
         .await
     }
@@ -365,12 +435,12 @@ impl WorkspaceStore {
         on_failure: impl FnMut(SchedulerError) -> Result<(), SchedulerError>,
     ) -> Result<(), SchedulerError> {
         self.drive_scheduler(
-            true,
+            RunSelection::AdmittedOnly,
             max_concurrent,
             cancellation,
             |run| configure(run).map(RunDriverConfig::Borrowed),
             on_outcome,
-            Some(on_failure),
+            FailurePolicy::Handle(on_failure),
         )
         .await
     }
@@ -389,12 +459,12 @@ impl WorkspaceStore {
         on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
     ) -> Result<(), SchedulerError> {
         self.drive_scheduler(
-            true,
+            RunSelection::AdmittedOnly,
             max_concurrent,
             cancellation,
             |run| configure(run).map(RunDriverConfig::Borrowed),
             on_outcome,
-            None::<fn(SchedulerError) -> Result<(), SchedulerError>>,
+            BuiltInFailurePolicy::Record,
         )
         .await
     }
@@ -416,24 +486,24 @@ impl WorkspaceStore {
         on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
     ) -> Result<(), SchedulerError> {
         self.drive_scheduler(
-            true,
+            RunSelection::AdmittedOnly,
             max_concurrent,
             cancellation,
             |run| configure(run).map(RunDriverConfig::Owned),
             on_outcome,
-            None::<fn(SchedulerError) -> Result<(), SchedulerError>>,
+            BuiltInFailurePolicy::Record,
         )
         .await
     }
 
     async fn drive_scheduler<'a>(
         mut self,
-        admitted_only: bool,
+        selection: RunSelection,
         max_concurrent: NonZeroUsize,
         cancellation: &CancellationToken,
         mut configure: impl FnMut(&ScheduledRun) -> Option<RunDriverConfig<'a>>,
         mut on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
-        mut on_failure: Option<impl FnMut(SchedulerError) -> Result<(), SchedulerError>>,
+        mut failures: FailurePolicy<impl FnMut(SchedulerError) -> Result<(), SchedulerError>>,
     ) -> Result<(), SchedulerError> {
         let signals = self.signals.clone();
         // Subscribe before startup discovery so a concurrent commit cannot disappear.
@@ -449,10 +519,9 @@ impl WorkspaceStore {
         });
         let reader = &storage.reader;
         let writer = &storage.writer;
-        let record_failures = on_failure.is_none();
+        let record_failures = matches!(failures, FailurePolicy::Record);
         let mut drivers = Drivers::default();
-        let mut active = HashMap::<AgentId, ActiveRun>::new();
-        let mut after_exit = VecDeque::new();
+        let mut active = ActiveRuns::default();
         let mut read = Fuse::<BoxFuture<'static, Result<DispatchRead, JournalError>>>::terminated();
         let mut timers = Fuse::<BoxFuture<'static, Result<usize, JournalError>>>::terminated();
         let mut recovery_tick = Fuse::<Delay>::terminated();
@@ -462,11 +531,11 @@ impl WorkspaceStore {
 
         let result = async {
             while !cancellation.is_cancelled() {
-                let full = active.len() >= max_concurrent.get();
+                let full = active.by_agent.len() >= max_concurrent.get();
                 if read.is_terminated() {
                     if check_pauses {
                         check_pauses = false;
-                        if !active.is_empty() {
+                        if !active.by_agent.is_empty() {
                             let reader = reader.clone();
                             read = async move {
                                 reader.control(|store| store.paused_runs().map(DispatchRead::Paused)).await
@@ -475,15 +544,15 @@ impl WorkspaceStore {
                     }
                     if !full && read.is_terminated() {
                         let reader = reader.clone();
-                        if let Some(run) = after_exit.pop_front() {
-                            read = lookup_ready(reader, run, admitted_only).boxed().fuse();
+                        if let Some(run) = active.recheck.pop_front() {
+                            read = lookup_ready(reader, run, selection).boxed().fuse();
                         } else if recover {
                             recover = false;
                             recovery_tick = Fuse::terminated();
-                            let running = active.keys().copied().collect();
+                            let running = active.by_agent.keys().copied().collect();
                             read = async move {
                                 reader.control(move |store| {
-                                    store.read_schedule(max_concurrent, admitted_only, &running)
+                                    store.read_schedule(max_concurrent, selection, &running)
                                         .map(DispatchRead::Schedule)
                                 }).await
                             }.boxed().fuse();
@@ -495,29 +564,25 @@ impl WorkspaceStore {
                 // with borrowed resources can drive agents while discovery is in flight.
                 let candidates = tokio::select! {
                     _ = cancellation.cancelled() => break,
-                    completion = drivers.next(), if !active.is_empty() => {
+                    completion = drivers.next(), if !active.by_agent.is_empty() => {
                         let (run, outcome) = completion?;
-                        if let Some(id) = active.remove(&run.agent_id).and_then(|entry| entry.ready_after_exit) {
-                            after_exit.push_back(id);
-                        }
+                        active.finished(run.agent_id);
                         if let Ok(Some(RunOutcome::Suspended(wait))) = &outcome
                             && matches!(wait.on, crate::WaitOn::Timer { .. })
                         {
                             recover = true;
                         }
-                        match (outcome, &mut on_failure) {
-                            (Ok(Some(outcome)), _) => on_outcome(&run, &outcome),
-                            (Ok(None), _) => {}
-                            (Err(error @ SchedulerError::Resume { .. }), Some(on_failure)) => {
-                                on_failure(error)?;
-                            }
-                            (Err(error), _) => return Err(error),
+                        match outcome {
+                            Ok(Some(outcome)) => on_outcome(&run, &outcome),
+                            Ok(None) => {}
+                            Err(error @ SchedulerError::Resume { .. }) => failures.report(error)?,
+                            Err(error) => return Err(error),
                         }
                         continue;
                     }
                     signal = ready_events.recv(), if !full && read.is_terminated() => {
                         match signal {
-                            Ok(run) => read = lookup_ready(reader.clone(), run, admitted_only).boxed().fuse(),
+                            Ok(run) => read = lookup_ready(reader.clone(), run, selection).boxed().fuse(),
                             Err(RecvError::Lagged(_)) => recover = true,
                             Err(RecvError::Closed) => return Err(SchedulerError::WorkerStopped),
                         }
@@ -540,9 +605,7 @@ impl WorkspaceStore {
                             }
                             DispatchRead::Paused(paused) => {
                                 for (agent, run) in paused {
-                                    if let Some(entry) = active.get(&agent) && entry.id == run {
-                                        entry.pause.cancel();
-                                    }
+                                    active.pause(agent, run);
                                 }
                                 continue;
                             }
@@ -568,24 +631,19 @@ impl WorkspaceStore {
                 };
                 for ready in candidates {
                     let run = &ready.run;
-                    if let Some(entry) = active.get_mut(&run.agent_id) {
-                        entry.ready_after_exit = Some(run.run_id);
+                    if active.defer_if_running(run.agent_id, run.run_id) {
                         continue;
                     }
-                    if active.len() >= max_concurrent.get() || cancellation.is_cancelled() {
+                    if active.by_agent.len() >= max_concurrent.get() || cancellation.is_cancelled() {
                         break;
                     }
                     let config = configure(run);
-                    if config.is_none() && let Some(on_failure) = &mut on_failure {
-                        on_failure(SchedulerError::MissingAgent(ready.run))?;
+                    if config.is_none() && !record_failures {
+                        failures.report(SchedulerError::MissingAgent(ready.run))?;
                         continue;
                     }
                     let pause = cancellation.child_token();
-                    active.insert(run.agent_id, ActiveRun {
-                        id: run.run_id,
-                        pause: pause.clone(),
-                        ready_after_exit: None,
-                    });
+                    active.started(run.agent_id, run.run_id, pause.clone());
                     crate::trace_resume(run.run_id, "driver_queued");
                     drivers.start(storage.clone(), ready, config, record_failures, pause);
                 }
@@ -614,7 +672,7 @@ impl WorkspaceStore {
     fn read_schedule(
         &self,
         limit: NonZeroUsize,
-        admitted_only: bool,
+        selection: RunSelection,
         running: &HashSet<AgentId>,
     ) -> Result<Schedule, JournalError> {
         let now = SystemTime::now();
@@ -643,13 +701,13 @@ impl WorkspaceStore {
         )?;
         let mut rows = query.query(rusqlite::params![
             i64::try_from(limit.get()).unwrap_or(i64::MAX),
-            admitted_only
+            matches!(selection, RunSelection::AdmittedOnly)
         ])?;
         let mut ready = Vec::new();
         while ready.len() < available {
             let Some(row) = rows.next()? else { break };
             if !running.contains(&row.get(1)?)
-                && let Some(run) = self.ready_run(row.get(0)?, admitted_only)?
+                && let Some(run) = self.ready_run(row.get(0)?, selection)?
             {
                 ready.push(run);
             }
@@ -664,7 +722,7 @@ impl WorkspaceStore {
     fn ready_run(
         &self,
         run_id: RunId,
-        admitted_only: bool,
+        selection: RunSelection,
     ) -> Result<Option<ReadyRun>, JournalError> {
         let mut query = self.connection.prepare_cached(
             "SELECT r.agent_id, r.chat_id, r.run_key,
@@ -676,17 +734,20 @@ impl WorkspaceStore {
         )?;
         let Some((agent_id, chat_id, run_key, first, settings, parent_agent_id, model_override)) =
             query
-                .query_row(rusqlite::params![run_id, admitted_only], |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, Option<String>>(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                    ))
-                })
+                .query_row(
+                    rusqlite::params![run_id, matches!(selection, RunSelection::AdmittedOnly)],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get::<_, String>(3)?,
+                            row.get::<_, Option<String>>(4)?,
+                            row.get(5)?,
+                            row.get(6)?,
+                        ))
+                    },
+                )
                 .optional()?
         else {
             return Ok(None);
@@ -715,14 +776,10 @@ impl WorkspaceStore {
 async fn lookup_ready(
     reader: Arc<WorkspaceReader>,
     run_id: RunId,
-    admitted_only: bool,
+    selection: RunSelection,
 ) -> Result<DispatchRead, JournalError> {
     reader
-        .control(move |store| {
-            store
-                .ready_run(run_id, admitted_only)
-                .map(DispatchRead::Ready)
-        })
+        .control(move |store| store.ready_run(run_id, selection).map(DispatchRead::Ready))
         .await
 }
 
@@ -893,6 +950,96 @@ mod tests {
             self.returned.notify_one();
             Ok(ModelResponse::Final("done".into()))
         }
+    }
+
+    #[test]
+    fn readiness_before_driver_exit_is_rechecked_once_for_the_same_agent() {
+        let agent = AgentId::from(1);
+        let first = RunId::from(1);
+        // A wake of this run and admission of a subsequent turn have the same race with exit.
+        for ready in [first, RunId::from(2)] {
+            let mut active = ActiveRuns::default();
+            let pause = CancellationToken::new();
+            active.started(agent, first, pause.clone());
+            assert!(active.defer_if_running(agent, ready));
+            assert!(active.defer_if_running(agent, ready));
+            assert!(active.recheck.is_empty());
+            active.pause(agent, RunId::from(2));
+            assert!(!pause.is_cancelled());
+            active.finished(agent);
+            assert_eq!(active.recheck.pop_front(), Some(ready));
+            assert!(active.recheck.is_empty());
+            assert!(!active.defer_if_running(agent, ready));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_replacement_turn_waits_for_the_same_agents_driver() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = WorkspaceStore::open(dir.path()).unwrap();
+        let chat = ChatId::new_v4();
+        let settings =
+            serde_json::from_value(json!({"model":"test","max_model_turns":2,"token_budget":100}))
+                .unwrap();
+        let (agent, first) = store
+            .queue_chat_turn(chat, "first", "one", &settings, None)
+            .unwrap();
+        let models = [GatedModel::default(), GatedModel::default()];
+        let stop = CancellationToken::new();
+        let scheduler = WorkspaceStore::open_read_only(dir.path())
+            .unwrap()
+            .run_admitted_agents(
+                NonZeroUsize::new(2).unwrap(),
+                &stop,
+                |run| {
+                    assert_eq!(run.agent_id, agent);
+                    Some(ScheduledRunConfig::new(
+                        &models[usize::from(run.run_id != first)],
+                        &[],
+                        RunOptions::new(2),
+                    ))
+                },
+                |run, _| {
+                    assert_ne!(run.run_id, first);
+                    stop.cancel();
+                },
+            );
+        let replace = async {
+            models[0].started.notified().await;
+            assert!(matches!(
+                store.queue_chat_turn(chat, "second", "two", &settings, None),
+                Err(crate::QueueRunError::Busy)
+            ));
+            store.set_chat_turn_paused(chat, first, true).unwrap();
+            let (next_agent, second) = store
+                .queue_chat_turn_with_options(
+                    chat,
+                    "second",
+                    "two",
+                    &settings,
+                    None,
+                    crate::ChatTurnOptions {
+                        replace_paused: Some(first),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(next_agent, agent);
+            assert_ne!(second, first);
+            models[0].release.notify_one();
+            models[1].started.notified().await;
+            assert!(models[0].dropped.notified().now_or_never().is_some());
+            models[1].release.notify_one();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(scheduler, replace)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        let runs = store.chat_runs(chat).unwrap();
+        assert_eq!(runs[0]["status"], "stopped");
+        assert_eq!(runs[1]["status"], "completed");
     }
 
     #[tokio::test]
@@ -1145,13 +1292,23 @@ mod tests {
         let mut first = scheduler.signals.ready.subscribe();
         let mut second = writer.signals.ready.subscribe();
         let mut unrelated = other.signals.ready.subscribe();
-        assert!(scheduler.ready_run(run_id, false).unwrap().is_none());
+        assert!(
+            scheduler
+                .ready_run(run_id, RunSelection::AllRunnable)
+                .unwrap()
+                .is_none()
+        );
         let event = WakeEvent::Webhook(json!(42));
         assert!(writer.resolve_wait("result", event.clone()).unwrap());
         assert_eq!(first.try_recv().unwrap(), run_id);
         assert_eq!(second.try_recv().unwrap(), run_id);
         assert!(unrelated.try_recv().is_err());
-        assert!(scheduler.ready_run(run_id, false).unwrap().is_some());
+        assert!(
+            scheduler
+                .ready_run(run_id, RunSelection::AllRunnable)
+                .unwrap()
+                .is_some()
+        );
 
         assert!(!writer.resolve_wait("result", event).unwrap());
         assert!(first.try_recv().is_err());
