@@ -1314,35 +1314,69 @@ impl Servers {
             .activity_expanded
             .get(&key)
             .copied()
-            .unwrap_or(!root.finished());
-        let mut body = column()
-            .gap_3()
-            .flex_1()
-            .min_w_0()
-            .child(heading(colors, "Nori", text::BODY))
-            .child(
-                hit(format!("activity-{id}"))
-                    .gap_2()
-                    .py_1()
-                    .child(crate::motion::chevron(
-                        expanded,
-                        format!("activity-turn-{id}"),
-                        13.,
-                        colors.muted,
-                    ))
-                    .child(heading(colors, "Activity", text::SMALL))
-                    .child(self.phase(root).status_line(colors, text::SMALL))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.conversation.activity_expanded.insert(key, !expanded);
-                        if !expanded {
-                            s.conversation.open(format!("activity-{id}"));
-                        }
-                        s.conversation
-                            .transcript
-                            .invalidate_hidden_turn(&s.runs, id);
-                        cx.notify();
-                    })),
-            );
+            .unwrap_or(false);
+        let phase = self.phase(root);
+        let steps = root
+            .activity
+            .iter()
+            .filter(|item| {
+                item.tool.is_some() || item.text.as_ref().is_some_and(|s| !s.trim().is_empty())
+            })
+            .count();
+        let summary = match steps {
+            0 => "Activity".to_owned(),
+            1 => "1 step".to_owned(),
+            n => format!("{n} steps"),
+        };
+        let disclosure = hit(format!("activity-{id}"))
+            .role(gpui::Role::Button)
+            .aria_label(format!(
+                "{} activity, {summary}",
+                if expanded { "Hide" } else { "Show" }
+            ))
+            .flex_none()
+            .gap_1()
+            .px_1()
+            .py_1()
+            .hover(move |s| s.bg(rgb(colors.tint)))
+            .child(crate::motion::chevron(
+                expanded,
+                format!("activity-turn-{id}"),
+                12.,
+                colors.secondary,
+            ))
+            .child(label(summary, text::SMALL, colors.secondary))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.conversation.activity_expanded.insert(key, !expanded);
+                if !expanded {
+                    s.conversation.open(format!("activity-{id}"));
+                }
+                s.conversation
+                    .transcript
+                    .invalidate_hidden_turn(&s.runs, id);
+                cx.notify();
+            }));
+        let mut body = column().gap_2().flex_1().min_w_0().child(
+            row()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .child(
+                    heading(colors, "Nori", text::BODY)
+                        .flex_none()
+                        .debug_selector(move || format!("author-{id}")),
+                )
+                .child(
+                    phase
+                        .status_line(colors, text::SMALL)
+                        .debug_selector(move || format!("phase-{id}")),
+                )
+                .child(div().flex_1())
+                .child(disclosure),
+        );
+        let commentary = live
+            .map(|d| d.commentary.as_str())
+            .filter(|s| !s.trim().is_empty());
         if expanded {
             let mut timeline = column()
                 .gap_2()
@@ -1360,10 +1394,7 @@ impl Servers {
                     }
                 };
             }
-            if let Some(commentary) = live
-                .map(|draft| draft.commentary.as_str())
-                .filter(|text| !text.trim().is_empty())
-            {
+            if let Some(commentary) = commentary {
                 timeline = timeline.child(label(commentary.to_owned(), text::UI, colors.muted));
             }
             let key = format!("activity-{id}");
@@ -1372,6 +1403,26 @@ impl Servers {
                 format!("{key}-slide"),
                 self.conversation.just_opened(&key),
             ));
+        } else if !root.finished() {
+            // Decisions and live collaborators must stay reachable with the log closed.
+            if let Some(text) = commentary {
+                body = body.child(label(text.to_owned(), text::UI, colors.muted));
+            } else if matches!(phase, activity::Phase::Thinking | activity::Phase::Tool(_))
+                && let Some((sequence, text)) = root.activity.iter().rev().find_map(|item| {
+                    Some((
+                        item.sequence,
+                        item.text.as_deref().filter(|s| !s.trim().is_empty())?,
+                    ))
+                })
+            {
+                body = body.child(
+                    label(text.to_owned(), text::UI, colors.muted)
+                        .debug_selector(move || format!("activity-progress-{id}-{sequence}")),
+                );
+            }
+            if !children.is_empty() {
+                body = body.child(self.child_cards(children.to_vec(), cx));
+            }
         }
         let draft_text = live
             .map(|draft| draft.text.as_str())
@@ -1804,7 +1855,7 @@ impl Servers {
         let draft = self.current_draft()?;
         let colors = crate::theme::palette(cx);
         let status = if let Some(paused) = draft.changing_pause {
-            if paused { "Stopping…" } else { "Resuming…" }
+            if paused { "Pausing…" } else { "Resuming…" }
         } else if draft.sending {
             "Sending…"
         } else if let Some(run) = self.active_root() {
@@ -1845,7 +1896,7 @@ impl Servers {
             && draft.input.read(cx).text().trim().is_empty();
         let stop = active.is_some_and(|r| r.status != "paused");
         let (id, icon, title) = if stop {
-            ("stop", Icon::Stop, "Stop response")
+            ("stop", Icon::Pause, "Pause response")
         } else if resume {
             ("resume", Icon::Resume, "Resume response")
         } else {
@@ -2998,6 +3049,12 @@ mod tests {
         });
         cx.simulate_resize(size(px(1180.), px(745.)));
         cx.run_until_parked();
+        let author = cx.debug_bounds("author-1").unwrap();
+        let phase = cx.debug_bounds("phase-1").unwrap();
+        let summary = cx.debug_bounds("activity-1").unwrap();
+        assert!(author.right() < phase.left() && phase.right() < summary.left());
+        assert!((author.center().y - phase.center().y).abs() <= px(1.));
+        assert!(cx.debug_bounds("events-1").is_none());
         assert!(cx.debug_bounds("activity-progress-1-2").is_some());
         assert!(cx.debug_bounds("child-2").is_some());
 

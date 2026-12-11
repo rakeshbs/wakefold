@@ -126,13 +126,20 @@ impl<'a> Phase<'a> {
     }
 
     pub(super) fn status_line(self, colors: crate::theme::Palette, size: f32) -> Div {
+        let (caption, ink) = match self {
+            Self::Approval => ("Needs approval".into(), colors.warning),
+            Self::Choice => ("Needs a choice".into(), colors.warning),
+            Self::Failed => (self.label(), colors.icon_coral),
+            Self::Complete => (self.label(), colors.accent),
+            _ => (self.label(), colors.muted),
+        };
         row()
             .min_w_0()
             .gap_1()
             .when(self.shows_spinner(), |line| {
                 line.child(crate::motion::run_spinner(colors.accent))
             })
-            .child(label(self.label(), size, colors.muted).min_w_0().truncate())
+            .child(label(caption, size, ink).min_w_0().truncate())
     }
 
     pub(super) fn intent(self, run: &Run) -> Intent {
