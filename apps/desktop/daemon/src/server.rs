@@ -15,7 +15,12 @@ pub(crate) async fn serve(
 ) -> Result<(), DaemonError> {
     let result = serve_runtime(listener, &mut runtime, stop).await;
     runtime.close_tools().await;
-    result
+    // All producers have stopped. Drain accepted writes and close SQLite while
+    // the runtime still owns daemon.lock, including after a serving error.
+    let closed = runtime.writer.shutdown().await;
+    result?;
+    closed?;
+    Ok(())
 }
 
 async fn serve_runtime(
@@ -26,18 +31,15 @@ async fn serve_runtime(
     if runtime.remote.is_none() && !listener.local_addr()?.ip().is_loopback() {
         return Err("daemon listener must be loopback".into());
     }
-    let store = WorkspaceStore::open(&runtime.state_directory)?;
     tracing::info!(address = %listener.local_addr()?, "daemon started");
     let remote = runtime.remote.take();
     let replies = ReplyStreams::default();
     let app = api::router(
-        store,
-        runtime.state_directory.join("workspaces"),
         runtime,
         stop.clone(),
         remote.as_ref().map(|r| r.bearer.clone()),
         replies.clone(),
-    );
+    )?;
     let http = async {
         let result = match remote {
             Some(remote) => remote.serve(listener, app, stop.clone()).await,
@@ -58,7 +60,13 @@ async fn serve_runtime(
     let titles = async {
         let provider = runtime.profiles.get(&runtime.defaults);
         if let Some(profile) = provider.filter(|_| runtime.chat_titles) {
-            crate::titles::run(&runtime.state_directory, profile.provider.as_ref(), &stop).await
+            crate::titles::run(
+                &runtime.state_directory,
+                &runtime.writer,
+                profile.provider.as_ref(),
+                &stop,
+            )
+            .await
         } else {
             Ok(())
         }
@@ -136,7 +144,7 @@ async fn drive(
             (settings, (root, child))
         })
         .collect();
-    WorkspaceStore::open(&runtime.state_directory)?
+    WorkspaceStore::open_read_only(&runtime.state_directory)?
         .run_admitted_agents_recording_failures(
             runtime.max_concurrent,
             stop,

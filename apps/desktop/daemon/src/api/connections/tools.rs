@@ -596,7 +596,7 @@ fn artifact_attachments(
         .filter(|_| chat_root.parent() == Some(state.join("workspaces").as_path()))
         .and_then(|name| serde_json::from_value(json!(name)).ok())
         .ok_or_else(|| ToolError::new("Could not identify the current conversation."))?;
-    let store = WorkspaceStore::open(&state)
+    let store = WorkspaceStore::open_read_only(&state)
         .map_err(|_| ToolError::new("Could not open the artifact store."))?;
     let mut total = 0u64;
     references
@@ -723,7 +723,7 @@ mod tests {
         use axum::response::{IntoResponse, Response};
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::net::TcpListener;
-        use wakefold::{CancellationToken, WorkspaceStore};
+        use wakefold::CancellationToken;
 
         async fn mcp(
             State(reads): State<Arc<AtomicUsize>>,
@@ -815,14 +815,8 @@ mod tests {
             Manager::new(directory.path(), &state, connector_port, "admin".into()).unwrap(),
         );
         runtime.connections = Some(manager.clone());
-        let app = crate::api::router(
-            WorkspaceStore::open(&state).unwrap(),
-            state,
-            &runtime,
-            CancellationToken::new(),
-            None,
-            Default::default(),
-        );
+        let app = crate::api::router(&runtime, CancellationToken::new(), None, Default::default())
+            .unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let url = format!(
             "http://{}/connections/accounts/account/google-docs/doc-1",

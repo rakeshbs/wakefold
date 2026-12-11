@@ -5,7 +5,9 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Duration;
 
-use wakefold::{CancellationToken, ChatId, Message, ModelRequest, Provider, WorkspaceStore};
+use wakefold::{
+    CancellationToken, ChatId, Message, ModelRequest, Provider, WorkspaceStore, WorkspaceWriter,
+};
 
 use crate::DaemonError;
 
@@ -22,14 +24,17 @@ const INTERVAL: Duration = Duration::from_secs(2);
 /// fails keeps showing its first request until the daemon restarts.
 pub(crate) async fn run(
     state: &Path,
+    writer: &WorkspaceWriter,
     provider: &dyn Provider,
     stop: &CancellationToken,
 ) -> Result<(), DaemonError> {
     let mut failed = BTreeSet::new();
+    let store = WorkspaceStore::open_read_only(state)?;
     while !stop.is_cancelled() {
-        let store = WorkspaceStore::open(state)?;
-        name_untitled(&store, provider, &mut failed).await?;
-        drop(store);
+        tokio::select! {
+            () = stop.cancelled() => break,
+            result = name_untitled(&store, writer, provider, &mut failed) => result?,
+        }
         tokio::select! {
             () = stop.cancelled() => break,
             () = tokio::time::sleep(INTERVAL) => {}
@@ -41,6 +46,7 @@ pub(crate) async fn run(
 /// Title up to one batch of chats, skipping those that already failed.
 pub(crate) async fn name_untitled(
     store: &WorkspaceStore,
+    writer: &WorkspaceWriter,
     provider: &dyn Provider,
     failed: &mut BTreeSet<ChatId>,
 ) -> Result<(), DaemonError> {
@@ -50,7 +56,14 @@ pub(crate) async fn name_untitled(
             continue;
         }
         match write_title(provider, &chat.request).await {
-            Some(title) => store.set_chat_title(chat.chat_id, &title)?,
+            Some(title) => {
+                writer
+                    .submit(move |store| {
+                        store.set_chat_title(chat.chat_id, &title)?;
+                        Ok::<_, DaemonError>(())
+                    })
+                    .await?
+            }
             None => {
                 tracing::warn!(chat_id = %chat.chat_id, "could not write a chat title");
                 failed.insert(chat.chat_id);
@@ -132,10 +145,17 @@ mod tests {
         let mut store = WorkspaceStore::open(state.path()).unwrap();
         let named = start(&mut store, "genearate a report about python");
         let offline = start(&mut store, "please fail");
+        drop(store);
+        let writer = WorkspaceWriter::open(state.path()).unwrap();
+        let store = WorkspaceStore::open_read_only(state.path()).unwrap();
         let provider = Titler(Mutex::default());
         let mut failed = BTreeSet::new();
-        name_untitled(&store, &provider, &mut failed).await.unwrap();
-        name_untitled(&store, &provider, &mut failed).await.unwrap();
+        name_untitled(&store, &writer, &provider, &mut failed)
+            .await
+            .unwrap();
+        name_untitled(&store, &writer, &provider, &mut failed)
+            .await
+            .unwrap();
 
         let titles: BTreeSet<_> = store
             .saved_chats(None, BATCH)

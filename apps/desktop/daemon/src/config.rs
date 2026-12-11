@@ -139,6 +139,7 @@ pub(crate) struct Runtime {
     #[cfg(feature = "sandbox")]
     pub(crate) sandbox: Option<Arc<Sandbox>>,
     pub(crate) management: std::sync::Arc<management::McpManagement>,
+    pub(crate) writer: wakefold::WorkspaceWriter,
     _state_lock: Arc<File>,
 }
 
@@ -349,8 +350,11 @@ impl Runtime {
             false
         };
         let mut defaults = config.defaults;
-        let saved =
-            wakefold::WorkspaceStore::open(&config.state_directory)?.active_agent_settings()?;
+        // Initialize and migrate only after acquiring daemon.lock. All runtime
+        // writers, including the scheduler, share this registered owner.
+        let writer = wakefold::WorkspaceWriter::open(&config.state_directory)?;
+        let saved = wakefold::WorkspaceStore::open_read_only(&config.state_directory)?
+            .active_agent_settings()?;
         for (name, description, tools) in [
             (
                 "agents",
@@ -524,6 +528,7 @@ impl Runtime {
             chat_titles: config.chat_titles,
             #[cfg(feature = "sandbox")]
             sandbox,
+            writer,
             _state_lock: state_lock,
         })
     }

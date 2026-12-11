@@ -29,7 +29,8 @@ const DRAFT_INTERVAL: Duration = Duration::from_millis(40);
 
 #[derive(Clone)]
 struct AppState {
-    store: Arc<Mutex<WorkspaceStore>>,
+    reader: Arc<Mutex<WorkspaceStore>>,
+    writer: wakefold::WorkspaceWriter,
     workspace_root: std::path::PathBuf,
     defaults: Arc<wakefold::AgentSettings>,
     chat_models: Arc<Vec<&'static str>>,
@@ -41,14 +42,21 @@ struct AppState {
 }
 
 impl AppState {
-    async fn database<T: Send + 'static>(
+    async fn write<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&mut WorkspaceStore) -> Result<T, ApiError> + Send + 'static,
     ) -> Result<T, ApiError> {
-        let store = self.store.clone();
+        self.writer.submit(operation).await
+    }
+
+    async fn read<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&WorkspaceStore) -> Result<T, ApiError> + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let reader = self.reader.clone();
         tokio::task::spawn_blocking(move || {
-            let mut store = store.lock().map_err(ApiError::internal)?;
-            operation(&mut store)
+            let store = reader.lock().map_err(ApiError::internal)?;
+            operation(&store)
         })
         .await
         .map_err(ApiError::internal)?
@@ -68,6 +76,12 @@ impl ApiError {
     }
 }
 
+impl From<wakefold::JournalError> for ApiError {
+    fn from(error: wakefold::JournalError) -> Self {
+        Self::internal(error)
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.0, Json(json!({ "error": self.1 }))).into_response()
@@ -75,14 +89,13 @@ impl IntoResponse for ApiError {
 }
 
 pub(crate) fn router(
-    store: WorkspaceStore,
-    workspace_root: std::path::PathBuf,
     runtime: &crate::config::Runtime,
     stop: CancellationToken,
     bearer: Option<Arc<str>>,
     replies: crate::reply_stream::ReplyStreams,
-) -> Router {
-    Router::new()
+) -> Result<Router, wakefold::WorkspaceError> {
+    let reader = WorkspaceStore::open_read_only(&runtime.state_directory)?;
+    Ok(Router::new()
         .merge(connections::routes())
         .route(
             "/models",
@@ -136,8 +149,9 @@ pub(crate) fn router(
         )
         .layer(middleware::from_fn_with_state(bearer, authorize))
         .with_state(AppState {
-            store: Arc::new(Mutex::new(store)),
-            workspace_root,
+            reader: Arc::new(Mutex::new(reader)),
+            writer: runtime.writer.clone(),
+            workspace_root: runtime.state_directory.join("workspaces"),
             defaults: Arc::new(runtime.defaults.clone()),
             chat_models: Arc::new(
                 crate::OPENAI_CHAT_MODELS
@@ -151,7 +165,7 @@ pub(crate) fn router(
             management: runtime.management.clone(),
             connections: runtime.connections.clone(),
             stop,
-        })
+        }))
 }
 
 async fn dashboard_drafts(
@@ -160,7 +174,7 @@ async fn dashboard_drafts(
 ) -> Result<Json<Vec<crate::preview::DraftSummary>>, ApiError> {
     let workspace = state.workspace_root.clone();
     state
-        .database(move |store| {
+        .read(move |store| {
             if store.chat_is_deleted(chat).map_err(ApiError::internal)? {
                 return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
             }
@@ -177,7 +191,7 @@ async fn dashboard_draft(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let workspace = state.workspace_root.clone();
     state
-        .database(move |store| {
+        .read(move |store| {
             if store.chat_is_deleted(chat).map_err(ApiError::internal)? {
                 return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
             }
@@ -195,7 +209,7 @@ async fn app_draft(
 ) -> Result<Response, ApiError> {
     let workspace = state.workspace_root.clone();
     let bytes = state
-        .database(move |store| {
+        .read(move |store| {
             if store.chat_is_deleted(chat).map_err(ApiError::internal)? {
                 return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
             }
@@ -253,7 +267,7 @@ async fn create_chat(
     State(state): State<AppState>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     let chat_id = state
-        .database(|store| store.create_chat().map_err(ApiError::internal))
+        .write(|store| store.create_chat().map_err(ApiError::internal))
         .await?;
     Ok((StatusCode::CREATED, Json(json!({ "chat_id": chat_id }))))
 }
@@ -263,7 +277,7 @@ async fn list_artifacts(
     Query(chat): Query<ArtifactChat>,
 ) -> Result<Json<Vec<ArtifactRevision>>, ApiError> {
     state
-        .database(move |store| store.artifacts(chat.chat_id).map_err(ApiError::internal))
+        .read(move |store| store.artifacts(chat.chat_id).map_err(ApiError::internal))
         .await
         .map(Json)
 }
@@ -273,7 +287,7 @@ async fn artifact_revisions(
     Path(chat): Path<ChatId>,
 ) -> Result<Json<Vec<wakefold::PublishedArtifactRevision>>, ApiError> {
     state
-        .database(move |store| {
+        .read(move |store| {
             store
                 .artifact_revisions(chat)
                 .map(Json)
@@ -293,7 +307,7 @@ async fn package_member(
         _ => return Err(ApiError(StatusCode::NOT_FOUND, "unknown package file")),
     };
     let (meta, file) = state
-        .database(move |store| {
+        .read(move |store| {
             store
                 .open_artifact(chat.chat_id, id, revision)
                 .map_err(ApiError::internal)?
@@ -337,7 +351,7 @@ async fn download_artifact(
             "invalid artifact identifier",
         ))?;
     let (metadata, file) = state
-        .database(move |store| {
+        .read(move |store| {
             store
                 .open_artifact(chat.chat_id, artifact_id, revision)
                 .map_err(ApiError::internal)
@@ -372,7 +386,7 @@ async fn post_message(
     Json(request): Json<PostMessage>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     let id = state
-        .database(move |store| {
+        .write(move |store| {
             store
                 .post_run_message(run_id, &request.message_key, &request.payload)
                 .map_err(|error| match error {
@@ -407,7 +421,7 @@ async fn saved_chats(
     Query(cursor): Query<ChatCursor>,
 ) -> Result<Json<Vec<wakefold::SavedChat>>, ApiError> {
     state
-        .database(move |store| {
+        .read(move |store| {
             store
                 .saved_chats(cursor.before, PAGE_SIZE)
                 .map(Json)
@@ -516,7 +530,7 @@ async fn start_run(
         .transpose()
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "unknown time_zone"))?;
     let (agent_id, run_id) = state
-        .database(move |store| {
+        .write(move |store| {
             store
                 .queue_chat_turn_with_options(
                     request.chat_id,
@@ -566,7 +580,7 @@ async fn set_paused(
     Json(request): Json<PauseRequest>,
 ) -> Result<StatusCode, ApiError> {
     state
-        .database(move |store| {
+        .write(move |store| {
             if store
                 .set_chat_turn_paused(chat, run, request.paused)
                 .map_err(ApiError::internal)?
@@ -595,7 +609,7 @@ async fn chat_runs(
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let ui = state.ui.clone();
     state
-        .database(move |s| {
+        .read(move |s| {
             if s.chat_is_deleted(chat).map_err(ApiError::internal)? {
                 return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
             }
@@ -634,9 +648,37 @@ async fn answer_choice(
     Path((chat, run_id, wait_id)): Path<(ChatId, RunId, String)>,
     Json(answer): Json<ChoiceAnswer>,
 ) -> Result<StatusCode, ApiError> {
+    // Project history on the reader. Concurrent answers are decided by the
+    // wait transaction, and a retry of the winning answer is idempotent.
+    let choice = || choice_payload(&state, chat, run_id, &wait_id, &answer.option_id);
+    let Some(payload) = choice().await? else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    let id = wait_id.clone();
+    let recorded = state
+        .write(move |store| Ok(store.resolve_wait(&id, WakeEvent::Message(payload))?))
+        .await?;
+    if !recorded && choice().await?.is_some() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "this choice has already closed",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn choice_payload(
+    state: &AppState,
+    chat: ChatId,
+    run_id: RunId,
+    wait_id: &str,
+    option_id: &str,
+) -> Result<Option<serde_json::Value>, ApiError> {
     let ui = state.ui.clone();
+    let wait_id = wait_id.to_owned();
+    let option_id = option_id.to_owned();
     state
-        .database(move |store| {
+        .read(move |store| {
             if store.chat_is_deleted(chat).map_err(ApiError::internal)? {
                 return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
             }
@@ -662,22 +704,12 @@ async fn answer_choice(
             let option = choice
                 .options
                 .iter()
-                .find(|o| o.id == answer.option_id)
+                .find(|o| o.id == option_id)
                 .ok_or(ApiError(StatusCode::BAD_REQUEST, "unknown choice option"))?;
             if selected.as_ref() == Some(&option.id) {
-                return Ok(StatusCode::NO_CONTENT);
+                return Ok(None);
             }
-            let payload = json!({"option_id":option.id,"label":option.label});
-            if !store
-                .resolve_wait(&wait_id, WakeEvent::Message(payload))
-                .map_err(ApiError::internal)?
-            {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "this choice has already closed",
-                ));
-            }
-            Ok(StatusCode::NO_CONTENT)
+            Ok(Some(json!({"option_id":option.id,"label":option.label})))
         })
         .await
 }
@@ -687,7 +719,7 @@ async fn delete_chat(
     Path(chat): Path<ChatId>,
 ) -> Result<StatusCode, ApiError> {
     state
-        .database(move |store| {
+        .write(move |store| {
             store.delete_chat(chat).map_err(|error| match error {
                 DeleteChatError::Unknown => ApiError(StatusCode::NOT_FOUND, "unknown conversation"),
                 DeleteChatError::Busy => ApiError(
@@ -707,7 +739,7 @@ async fn chat_history(
     Query(cursor): Query<EventCursor>,
 ) -> Result<Json<Vec<StreamEvent>>, ApiError> {
     state
-        .database(move |store| {
+        .read(move |store| {
             let entries = store
                 .chat_history(chat, cursor.after, PAGE_SIZE)
                 .map_err(ApiError::internal)?
@@ -737,7 +769,7 @@ async fn messages(
     Query(cursor): Query<MessageCursor>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     state
-        .database(move |s| {
+        .read(move |s| {
             s.run_mailbox(id, cursor.after)
                 .map(Json)
                 .map_err(ApiError::internal)
@@ -753,7 +785,7 @@ struct Approval {
 
 async fn pending_approvals(State(state): State<AppState>) -> Result<Json<Vec<Approval>>, ApiError> {
     state
-        .database(|store| {
+        .read(|store| {
             let approvals = store.pending_tool_approvals().map_err(ApiError::internal)?;
             Ok(Json(
                 approvals
@@ -771,7 +803,7 @@ async fn deliver_tool_result(
     Json(payload): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     state
-        .database(move |store| {
+        .write(move |store| {
             let recorded = store
                 .resolve_wait(&id, WakeEvent::Webhook(payload))
                 .map_err(ApiError::internal)?;
@@ -792,7 +824,7 @@ async fn resolve_approval(
     Json(decision): Json<ApprovalDecision>,
 ) -> Result<StatusCode, ApiError> {
     state
-        .database(move |store| {
+        .write(move |store| {
             if store
                 .resolve_wait(
                     &id,
@@ -823,7 +855,7 @@ struct EventCursor {
 
 async fn page(state: &AppState, run_id: RunId, after: u64) -> Result<RunEventPage, ApiError> {
     state
-        .database(move |store| {
+        .read(move |store| {
             store
                 .run_event_page(run_id, after, PAGE_SIZE)
                 .map_err(ApiError::internal)?
