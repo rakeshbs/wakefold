@@ -559,6 +559,8 @@ mod tests {
         };
         use std::time::Duration;
 
+        // The loopback server completes requests on Tokio's I/O thread.
+        cx.executor().allow_parking();
         let runtime = Runtime::new().unwrap();
         let listener = runtime
             .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
