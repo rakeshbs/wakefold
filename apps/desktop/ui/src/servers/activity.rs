@@ -247,7 +247,7 @@ impl Servers {
         }
     }
 
-    fn child_index(&self, child: &Run) -> usize {
+    pub(super) fn child_index(&self, child: &Run) -> usize {
         // Runs are returned in increasing ID order, and a chat keeps its whole run history.
         self.runs
             .iter()
@@ -294,7 +294,7 @@ impl Servers {
         }
     }
 
-    pub(super) fn child_cards(&self, agents: Vec<&Run>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn child_cards(&self, agents: &[&Run], cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
         let mut cards = row().flex_wrap().gap_2();
         for child in agents {
@@ -311,7 +311,18 @@ impl Servers {
                     } else {
                         colors.border
                     }))
-                    .child(self.child_avatar(child, 34., 30.))
+                    .child(
+                        if let Some(slot) = self.conversation.flights.placeholder(id) {
+                            div()
+                                .flex_none()
+                                .w(px(34.))
+                                .h(px(30.))
+                                .child(slot)
+                                .into_any_element()
+                        } else {
+                            self.child_avatar(child, 34., 30.).into_any_element()
+                        },
+                    )
                     .child(
                         column()
                             .min_w_0()

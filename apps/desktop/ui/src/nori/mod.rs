@@ -28,6 +28,7 @@ pub(crate) use child::ChildPortrait;
 pub(crate) use entrance::Welcome;
 pub(crate) use gestures::Action;
 pub(crate) use motion::{Activity, Expression, Gaze, Intent};
+pub(crate) use rig::Delivery;
 pub use rig::Rig;
 pub(crate) use working::Work;
 

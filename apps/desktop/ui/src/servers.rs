@@ -5,6 +5,7 @@ mod chat_ui;
 mod connections;
 mod conversation;
 mod dashboard;
+mod delegation;
 mod discovery;
 mod dock;
 mod google_docs;
@@ -393,6 +394,14 @@ impl Servers {
                 self.chats = chats;
                 self.chats
                     .sort_by_key(|c| std::cmp::Reverse(c.latest_run_id));
+                if runs_changed && self.chat_visible() && !cx.reduce_motion() {
+                    let previous = if self.conversation.is_loaded() {
+                        &self.runs
+                    } else {
+                        &runs
+                    };
+                    self.conversation.flights.sync(previous, &runs);
+                }
                 self.runs = runs;
                 self.conversation.prune_live_reply(&self.runs);
                 self.approvals = approvals;
@@ -498,6 +507,11 @@ impl Servers {
                             }
                             .into();
                             run.outcome = e.event.data.as_str().map(str::to_owned);
+                            if child_changed {
+                                self.conversation.flights.finished(run);
+                            } else if run.status != "completed" {
+                                self.conversation.flights = Default::default();
+                            }
                         }
                     }
                     let root_id = run.spawned_by_run_id.unwrap_or(run.run_id);
@@ -1472,6 +1486,13 @@ impl Render for Servers {
         }
         let width = f32::from(viewport.width);
         let chat_visible = self.chat_visible();
+        if !chat_visible || cx.reduce_motion() {
+            self.conversation.flights = Default::default();
+        } else if !self.character.read(cx).travelling()
+            && self.conversation.flights.advance(std::time::Instant::now())
+        {
+            window.request_animation_frame();
+        }
         #[cfg(target_os = "macos")]
         if !chat_visible || self.runs.is_empty() {
             self.conversation.openui.clear();

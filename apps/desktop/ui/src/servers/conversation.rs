@@ -33,6 +33,7 @@ pub(super) struct Conversation {
     decisions: BTreeSet<(String, String)>,
     deletions: BTreeMap<(String, Uuid), ChatDeletion>,
     pub(super) child_portraits: BTreeMap<i64, Entity<crate::nori::ChildPortrait>>,
+    pub(super) flights: super::delegation::Flights,
     activity_expanded: BTreeMap<(i64, bool), bool>,
     tool_history: BTreeSet<i64>,
     show_events: bool,
@@ -121,6 +122,7 @@ impl Conversation {
         #[cfg(target_os = "macos")]
         self.openui.clear();
         self.child_portraits.clear();
+        self.flights = Default::default();
         self.activity_expanded.clear();
         self.tool_history.clear();
         self.show_events = false;
@@ -1390,7 +1392,7 @@ impl Servers {
                             .debug_selector(move || format!("activity-progress-{id}-{sequence}")),
                     ),
                     activity::Entry::Children(agents) => {
-                        timeline.child(self.child_cards(agents, cx))
+                        timeline.child(self.child_cards(&agents, cx))
                     }
                 };
             }
@@ -1420,9 +1422,10 @@ impl Servers {
                         .debug_selector(move || format!("activity-progress-{id}-{sequence}")),
                 );
             }
-            if !children.is_empty() {
-                body = body.child(self.child_cards(children.to_vec(), cx));
-            }
+        }
+        let flying = self.conversation.flights.active(id);
+        if !expanded && (!root.finished() || flying) && !children.is_empty() {
+            body = body.child(self.child_cards(children, cx));
         }
         let draft_text = live
             .map(|draft| draft.text.as_str())
@@ -1502,6 +1505,7 @@ impl Servers {
                 &root.task,
             )));
         let answer = row()
+            .relative()
             .w_full()
             .min_w_0()
             .items_start()
@@ -1518,7 +1522,8 @@ impl Servers {
                     .overflow_hidden()
                     .child(figure),
             )
-            .child(body);
+            .child(body)
+            .when(flying, |answer| answer.child(self.deliveries(children, cx)));
         column()
             .w_full()
             .min_w_0()
@@ -2999,6 +3004,76 @@ mod tests {
         assert!(conversation.arriving("turn-2".into()));
         conversation.reset_view();
         assert!(conversation.arriving("turn-1".into()));
+    }
+
+    #[gpui::test]
+    fn delegated_paper_only_flies_for_live_changes(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let mut root = run(1);
+        root.status = "runnable".into();
+        root.outcome = None;
+        let mut child = root.clone();
+        child.run_id = 2;
+        child.agent_id = 2;
+        child.parent_agent_id = Some(1);
+        child.spawned_by_run_id = Some(1);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut server = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
+            server.load = None;
+            server.chat = Some(Uuid::new_v4());
+            server.apply(snapshot(vec![root.clone()]), cx);
+            server
+        });
+        cx.run_until_parked();
+        let update = |cx: &mut VisualTestContext, child: &Run| {
+            cx.update(|_, app| {
+                view.update(app, |s, cx| {
+                    s.apply(snapshot(vec![root.clone(), child.clone()]), cx);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, app| view.read(app).conversation.flights.active(1))
+        };
+        assert!(update(cx, &child));
+        assert!(cx.debug_bounds("child-2").is_some());
+        let expire = |cx: &mut VisualTestContext| {
+            cx.update(|_, app| {
+                view.update(app, |s, _| {
+                    assert!(
+                        !s.conversation
+                            .flights
+                            .advance(Instant::now() + Duration::from_secs(3))
+                    );
+                })
+            });
+        };
+        expire(cx);
+        assert!(!update(cx, &child));
+        child.status = "completed".into();
+        assert!(update(cx, &child));
+        expire(cx);
+        assert!(!update(cx, &child));
+        cx.update(|_, app| {
+            view.update(app, |s, _| {
+                s.conversation.reset_view();
+                s.runs.clear();
+            })
+        });
+        child.status = "runnable".into();
+        assert!(!update(cx, &child));
+        child.status = "stopped".into();
+        assert!(!update(cx, &child));
+        child.run_id = 3;
+        child.status = "runnable".into();
+        assert!(update(cx, &child));
+        cx.update(|_, app| app.set_reduce_motion(true));
+        child.status = "completed".into();
+        assert!(!update(cx, &child));
     }
 
     #[gpui::test]
