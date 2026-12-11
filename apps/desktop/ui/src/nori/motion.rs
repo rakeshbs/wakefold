@@ -764,6 +764,8 @@ impl Motion {
         let joy = pose.joy.max(retained);
         let cheerful = !concerned && !sleeping;
         let surprised = matches!(cue, Some(Action::Flinch | Action::Peek));
+        let considering =
+            intent.activity == Activity::Working && !intent.tool && cue != Some(Action::Scan);
         let (ax, ay) = (attention.x.clamp(-1., 1.), attention.y.clamp(-1., 1.));
         FaceTargets([
             // x: where the face sits on the sheet
@@ -807,6 +809,10 @@ impl Motion {
                 0.8
             } else if intent.activity == Activity::Paused {
                 0.52
+            } else if surprised {
+                1.12
+            } else if considering {
+                0.94
             } else if happy {
                 0.78
             } else {
@@ -843,8 +849,10 @@ impl Motion {
             // curiosity: one eye lifts toward what Nori looks at
             (if curious {
                 1.
-            } else if intent.attentive {
+            } else if considering {
                 0.55
+            } else if intent.attentive {
+                0.4
             } else {
                 0.
             }) * direction
@@ -1274,6 +1282,28 @@ mod tests {
         });
         run(&mut m, 0.5);
         assert!(m.face.cheeks.position < rest);
+    }
+
+    #[test]
+    fn thinking_narrows_one_eye_on_the_side_away_from_the_gaze() {
+        for x in [-0.5, 0.5] {
+            let mut m = Motion::new(
+                Intent {
+                    activity: Activity::Working,
+                    looking_at: Gaze { x, y: -0.8 },
+                    ..Intent::default()
+                },
+                0,
+            );
+            assert_eq!(m.face.curiosity.position.signum(), x.signum());
+            assert!((0.4..0.7).contains(&m.face.curiosity.position.abs()));
+            m.set_intent(Intent {
+                tool: true,
+                ..m.intent.clone()
+            });
+            run(&mut m, 0.5);
+            assert!(m.face.curiosity.near(0., 0.01));
+        }
     }
 
     #[test]
