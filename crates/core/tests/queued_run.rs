@@ -179,8 +179,8 @@ fn typed_run_summaries_preserve_the_chat_history_json() {
     };
     assert_eq!(summary.status, RunStatus::Completed);
     assert_eq!(summary.run_id, run);
-    assert_eq!(summary.activity[1].tool.as_deref(), Some("agents.spawn"));
-    assert_eq!(summary.activity[2].child_run, Some(RunId::from(42)));
+    assert_eq!(summary.activity[1].tool(), Some("agents.spawn"));
+    assert_eq!(summary.activity[2].child_run(), Some(RunId::from(42)));
     let expected = json!({
         "agent_id":agent, "run_id":run, "parent_agent_id":null, "spawned_by_run_id":null,
         "run_key":"root", "status":"completed", "can_pause":false, "task":"delegate",
@@ -194,4 +194,42 @@ fn typed_run_summaries_preserve_the_chat_history_json() {
     });
     assert_eq!(serde_json::to_value(summary).unwrap(), expected);
     assert_eq!(store.chat_runs(CHAT).unwrap(), [expected]);
+}
+
+#[test]
+fn run_history_accepts_untyped_tool_fields_from_journals() {
+    use serde_json::json;
+    let state = tempfile::tempdir().unwrap();
+    let mut store = WorkspaceStore::open(state.path()).unwrap();
+    store
+        .queue_chat_turn(CHAT, "root", "inspect", &settings(), None)
+        .unwrap();
+    store
+        .open_journal(CHAT, "root")
+        .unwrap()
+        .append(
+            2,
+            &[
+                RunEvent::ToolCallPrepared {
+                    call: wakefold::ToolCall::new(
+                        "lookup",
+                        "call_tool",
+                        json!({"name":123, "arguments":{}}),
+                    ),
+                    recovery: wakefold::ToolRecovery::StopAfterCrash,
+                    tool_call_key: "old".into(),
+                },
+                RunEvent::ToolCallCompleted(wakefold::ToolResult::new(
+                    "lookup",
+                    json!({"run_id": u64::MAX}),
+                )),
+            ],
+        )
+        .unwrap();
+    let runs = store.chat_run_summaries(CHAT).unwrap();
+    assert_eq!(runs[0].activity[0].tool(), None);
+    assert_eq!(runs[0].activity[1].child_run(), None);
+    let old = store.chat_runs(CHAT).unwrap();
+    assert_eq!(old[0]["activity"][0]["tool"], 123);
+    assert!(old[0]["activity"][1]["child_run"].is_number());
 }

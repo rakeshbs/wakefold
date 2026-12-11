@@ -40,10 +40,25 @@ pub struct RunActivity {
     pub sequence: u64,
     /// Public text from the model.
     pub text: Option<String>,
+    // Older journals can contain unvalidated dispatcher arguments.
+    #[serde(rename = "tool")]
+    reported_tool: Option<JsonValue>,
+    // Tools can return any JSON integer. Preserve the original projection even for
+    // numbers outside SQLite's signed run-ID range.
+    #[serde(rename = "child_run")]
+    reported_run: Option<serde_json::Number>,
+}
+
+impl RunActivity {
     /// Qualified tool name, or the loader name for a skill load.
-    pub tool: Option<String>,
-    /// Run ID reported by a tool result.
-    pub child_run: Option<RunId>,
+    pub fn tool(&self) -> Option<&str> {
+        self.reported_tool.as_ref()?.as_str()
+    }
+
+    /// Return the reported child run when its number is representable as a workspace ID.
+    pub fn child_run(&self) -> Option<RunId> {
+        self.reported_run.as_ref()?.as_i64().map(RunId::from)
+    }
 }
 
 /// The visible messages, status, and activity of one run.

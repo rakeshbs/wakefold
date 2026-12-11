@@ -248,7 +248,7 @@ impl Cache {
             .iter()
             .find(|a| {
                 matches!(
-                    a.tool.as_deref(),
+                    a.tool(),
                     Some(
                         "ui.present"
                             | "ui.ask"
