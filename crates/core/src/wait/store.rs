@@ -109,7 +109,7 @@ impl WorkspaceStore {
             _ => None,
         };
         let (source, payload) = event.into_result();
-        let tx = JournalTransaction::begin(&mut self.connection)?;
+        let tx = JournalTransaction::begin(&mut self.connection, &self.signals)?;
         let pending: Option<(RunId, AgentId, u64)> = tx
             .sql()
             .query_row(
@@ -127,7 +127,6 @@ impl WorkspaceStore {
         tx.commit()?;
         if let Some((run_id, _, _)) = pending {
             crate::trace_resume(run_id, "wake_commit_end");
-            self.signals.ready.notify_waiters();
         }
         if let (Some((_, agent_id, _)), Some(approved)) = (pending, approval) {
             tracing::info!(target: "wakefold::journal", %agent_id, wait_id, approved, "approval decision committed");
@@ -181,7 +180,7 @@ impl WorkspaceStore {
         now: SystemTime,
         limit: NonZeroUsize,
     ) -> Result<usize, JournalError> {
-        let tx = JournalTransaction::begin(&mut self.connection)?;
+        let tx = JournalTransaction::begin(&mut self.connection, &self.signals)?;
         let due = {
             let mut query = tx.sql().prepare_cached(
                 "SELECT run_id, wait_event_sequence, wait_id, wake_at_ms FROM agent_runs
@@ -202,9 +201,6 @@ impl WorkspaceStore {
             record_wake(&tx, run_id, sequence, wait_id, payload)?;
         }
         tx.commit()?;
-        if count > 0 {
-            self.signals.ready.notify_waiters();
-        }
         Ok(count)
     }
 }

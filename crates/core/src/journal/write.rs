@@ -7,18 +7,26 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 use super::{ConversationStore, JournalError, RunEvent, RuntimeStore};
 use crate::skill::DISPATCHER;
 use crate::wait::record_transition;
+use crate::workspace::WorkspaceSignals;
 use crate::{AgentId, RunId, TokenUsage, ToolCallId};
 
 pub(crate) struct JournalTransaction<'a> {
     transaction: Transaction<'a>,
     traces: RefCell<Vec<EventTrace>>,
+    ready: RefCell<Vec<RunId>>,
+    signals: &'a WorkspaceSignals,
 }
 
 impl<'a> JournalTransaction<'a> {
-    pub(crate) fn begin(connection: &'a mut Connection) -> Result<Self, JournalError> {
+    pub(crate) fn begin(
+        connection: &'a mut Connection,
+        signals: &'a WorkspaceSignals,
+    ) -> Result<Self, JournalError> {
         Ok(Self {
             transaction: connection.transaction_with_behavior(TransactionBehavior::Immediate)?,
             traces: RefCell::new(Vec::new()),
+            ready: RefCell::new(Vec::new()),
+            signals,
         })
     }
 
@@ -55,14 +63,26 @@ impl<'a> JournalTransaction<'a> {
             }
             record_transition(self, run_id, agent_id, sequence, event)?;
             conversation.insert(agent_id, run_id, sequence, event)?;
+            if matches!(event, RunEvent::RunStarted(_) | RunEvent::Woken { .. }) {
+                self.mark_ready(run_id);
+            }
         }
         Ok(sequence)
+    }
+
+    pub(crate) fn mark_ready(&self, run_id: RunId) {
+        self.ready.borrow_mut().push(run_id);
     }
 
     pub(crate) fn commit(self) -> Result<(), JournalError> {
         self.transaction.commit()?;
         for trace in self.traces.into_inner() {
             trace.log();
+        }
+        for run_id in self.ready.into_inner() {
+            // SQLite owns the queue. A missing listener or one that falls
+            // behind recovers from saved runnable rows.
+            let _ = self.signals.ready.send(run_id);
         }
         Ok(())
     }

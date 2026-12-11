@@ -134,7 +134,7 @@ impl WorkspaceStore {
         options: ChatTurnOptions<'_>,
     ) -> Result<(AgentId, RunId), QueueRunError> {
         let model = options.model;
-        let tx = JournalTransaction::begin(&mut self.connection)?;
+        let tx = JournalTransaction::begin(&mut self.connection, &self.signals)?;
         if crate::workspace::chat_deleted(tx.sql(), chat_id)? {
             return Err(QueueRunError::Deleted);
         }
@@ -197,7 +197,7 @@ impl WorkspaceStore {
         run: RunId,
         paused: bool,
     ) -> Result<bool, JournalError> {
-        let tx = JournalTransaction::begin(&mut self.connection)?;
+        let tx = JournalTransaction::begin(&mut self.connection, &self.signals)?;
         let changed = tx.sql().execute(
             "UPDATE agent_runs SET paused=?3 WHERE chat_id=?1 AND run_id=?2
              AND status IN ('runnable','waiting')
@@ -207,16 +207,25 @@ impl WorkspaceStore {
         if changed == 0 {
             return Ok(false);
         }
-        tx.sql().execute(
-            "UPDATE agent_runs SET paused=?2 WHERE status IN ('runnable','waiting')
-             AND agent_id IN (SELECT agent_id FROM agent_sessions WHERE spawned_by_run_id=?1)",
-            params![run, paused],
-        )?;
+        {
+            let mut update_children = tx.sql().prepare_cached(
+                "UPDATE agent_runs SET paused=?2 WHERE status IN ('runnable','waiting')
+                 AND agent_id IN (SELECT agent_id FROM agent_sessions WHERE spawned_by_run_id=?1)
+                 RETURNING run_id",
+            )?;
+            let mut children = update_children.query(params![run, paused])?;
+            while let Some(child) = children.next()? {
+                if !paused {
+                    tx.mark_ready(child.get(0)?);
+                }
+            }
+        }
+        if !paused {
+            tx.mark_ready(run);
+        }
         tx.commit()?;
         if paused {
             self.signals.pause.notify_waiters();
-        } else {
-            self.signals.ready.notify_waiters();
         }
         Ok(true)
     }
@@ -521,7 +530,7 @@ mod tests {
         assert!(!store.set_chat_turn_paused(other, root, true).unwrap());
         assert!(store.set_chat_turn_paused(chat, root, true).unwrap());
         // A spawn already in flight inherits a pause committed before its result.
-        let tx = JournalTransaction::begin(&mut store.connection).unwrap();
+        let tx = JournalTransaction::begin(&mut store.connection, &store.signals).unwrap();
         spawn(&tx, parent, "child", "task").unwrap();
         tx.commit().unwrap();
         let statuses = |store: &WorkspaceStore, chat| {
@@ -581,7 +590,7 @@ mod tests {
             panic!("expected spawn result")
         };
         let child: AgentId = serde_json::from_value(result.value["agent_id"].clone()).unwrap();
-        let tx = JournalTransaction::begin(&mut store.connection).unwrap();
+        let tx = JournalTransaction::begin(&mut store.connection, &store.signals).unwrap();
         let child_model: String = tx
             .sql()
             .query_row(

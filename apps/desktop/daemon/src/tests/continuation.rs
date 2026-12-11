@@ -136,9 +136,10 @@ async fn follow_up_keeps_the_agent_and_survives_restart() {
         })
         .await
         .unwrap();
-        runtime
-            .chat_models
-            .insert(FOLLOW_UP_MODEL, Box::new(ReportProvider(FOLLOW_UP_MODEL)));
+        runtime.chat_models.insert(
+            FOLLOW_UP_MODEL,
+            std::sync::Arc::new(ReportProvider(FOLLOW_UP_MODEL)),
+        );
         let listener = TcpListener::bind(runtime.bind).await.unwrap();
         std::fs::write(
             path.parent().unwrap().join("listen"),

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, params};
 use thiserror::Error;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, broadcast};
 
 use crate::{AgentId, ChatId, RunId, ScheduledRun};
 
@@ -78,10 +78,19 @@ pub struct WorkspaceStore {
     pub(crate) signals: Arc<WorkspaceSignals>,
 }
 
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub(crate) struct WorkspaceSignals {
-    pub(crate) ready: Notify,
+    pub(crate) ready: broadcast::Sender<RunId>,
     pub(crate) pause: Notify,
+}
+
+impl Default for WorkspaceSignals {
+    fn default() -> Self {
+        Self {
+            ready: broadcast::channel(1024).0,
+            pause: Notify::new(),
+        }
+    }
 }
 
 // Independently opened handles for the same workspace share a wake-up signal.
@@ -331,25 +340,40 @@ impl WorkspaceStore {
         run_key: &str,
     ) -> Result<crate::RunJournal<'_>, WorkspaceError> {
         let (run_id, run) = self.open_workspace(chat_id, run_key)?;
-        Self::journal(&mut self.connection, &self.state, run_id, run)
+        Self::journal(
+            &mut self.connection,
+            &self.state,
+            self.signals.clone(),
+            run_id,
+            run,
+        )
     }
 
     // A scheduled run already has metadata, so opening its journal needs no write transaction.
-    pub(crate) fn open_scheduled_journal<'a>(
-        connection: &'a mut Connection,
-        state: &Path,
+    pub(crate) fn open_scheduled_journal(
+        &mut self,
         run: &ScheduledRun,
-    ) -> Result<Option<crate::RunJournal<'a>>, WorkspaceError> {
-        if find_run(connection, run.chat_id, &run.run_key)? != Some((run.run_id, run.agent_id)) {
+    ) -> Result<Option<crate::RunJournal<'_>>, WorkspaceError> {
+        if find_run(&self.connection, run.chat_id, &run.run_key)?
+            != Some((run.run_id, run.agent_id))
+        {
             return Ok(None);
         }
-        let workspace = Self::materialize_workspace(state, run.chat_id, run.agent_id)?;
-        Self::journal(connection, state, run.run_id, workspace).map(Some)
+        let workspace = Self::materialize_workspace(&self.state, run.chat_id, run.agent_id)?;
+        Self::journal(
+            &mut self.connection,
+            &self.state,
+            self.signals.clone(),
+            run.run_id,
+            workspace,
+        )
+        .map(Some)
     }
 
     fn journal<'a>(
         connection: &'a mut Connection,
         state: &Path,
+        signals: Arc<WorkspaceSignals>,
         run_id: RunId,
         run: RunWorkspace,
     ) -> Result<crate::RunJournal<'a>, WorkspaceError> {
@@ -363,6 +387,7 @@ impl WorkspaceStore {
             run,
             lock_path,
             artifact_directory,
+            signals,
         ))
     }
 

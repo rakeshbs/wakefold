@@ -47,9 +47,9 @@ pub use provider::{
 #[cfg(feature = "openai")]
 pub use providers::openai::{OpenAiProvider, ReasoningEffort};
 pub use retry::ModelRetryPolicy;
-pub use scheduler::{ScheduledRun, ScheduledRunConfig, SchedulerError};
+pub use scheduler::{ScheduledRun, ScheduledRunConfig, ScheduledTaskConfig, SchedulerError};
 pub use serde_json::Value as JsonValue;
-pub use skill::Skill;
+pub use skill::{SharedSkill, Skill};
 pub use tokio_util::sync::CancellationToken;
 pub use tool::{
     Tool, ToolCall, ToolCallId, ToolContext, ToolError, ToolGrant, ToolOutput, ToolRecovery,

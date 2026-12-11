@@ -115,17 +115,17 @@ pub(crate) struct RegisteredSkill {
 }
 
 pub(crate) struct SharedProfile {
-    pub(crate) provider: Box<dyn Provider>,
+    pub(crate) provider: Arc<dyn Provider>,
     pub(crate) options: RunOptions,
 }
 
 pub(crate) struct Runtime {
-    pub(crate) chat_models: BTreeMap<&'static str, Box<dyn Provider>>,
+    pub(crate) chat_models: BTreeMap<&'static str, Arc<dyn Provider>>,
     pub(crate) remote: Option<crate::remote::Remote>,
     pub(crate) state_directory: PathBuf,
     pub(crate) bind: SocketAddr,
     pub(crate) max_concurrent: NonZeroUsize,
-    pub(crate) skills: BTreeMap<String, RegisteredSkill>,
+    pub(crate) skills: BTreeMap<String, wakefold::SharedSkill>,
     pub(crate) defaults: wakefold::AgentSettings,
     pub(crate) guides: BTreeMap<&'static str, &'static str>,
     pub(crate) profiles: BTreeMap<wakefold::AgentSettings, SharedProfile>,
@@ -503,7 +503,7 @@ impl Runtime {
                 if let Some(limit) = settings.context_byte_budget {
                     options = options.with_context_byte_budget(limit.get());
                 }
-                let provider = provider(&settings.model)?;
+                let provider = Arc::from(provider(&settings.model)?);
                 entry.insert(SharedProfile { provider, options });
             }
         }
@@ -515,7 +515,13 @@ impl Runtime {
             state_directory: config.state_directory,
             bind: config.bind,
             max_concurrent: config.max_concurrent,
-            skills,
+            skills: skills
+                .into_iter()
+                .map(|(name, skill)| {
+                    let shared = wakefold::SharedSkill::new(&name, &skill.description, skill.tools);
+                    (name, shared)
+                })
+                .collect(),
             defaults,
             guides,
             profiles,

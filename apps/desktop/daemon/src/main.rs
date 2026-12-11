@@ -121,7 +121,7 @@ async fn main() -> Result<(), DaemonError> {
             for &id in OPENAI_CHAT_MODELS {
                 runtime
                     .chat_models
-                    .insert(id, Box::new(selectable.for_model(id)));
+                    .insert(id, std::sync::Arc::new(selectable.for_model(id)));
             }
             let listener = match TcpListener::bind(runtime.bind).await {
                 Ok(listener) => listener,

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::{self, Write};
+use std::sync::Arc;
 
 use serde_json::json;
 
@@ -19,9 +20,35 @@ use crate::{
 pub struct Skill<'a> {
     name: &'a str,
     description: &'a str,
-    tools: &'a [&'a dyn Tool],
+    tools: SkillTools<'a>,
     instructions: Option<&'a str>,
     built_in: bool,
+}
+
+#[derive(Clone, Copy)]
+enum SkillTools<'a> {
+    Borrowed(&'a [&'a dyn Tool]),
+    Owned(&'a [Box<dyn Tool>]),
+}
+
+impl<'a> SkillTools<'a> {
+    fn len(self) -> usize {
+        match self {
+            Self::Borrowed(tools) => tools.len(),
+            Self::Owned(tools) => tools.len(),
+        }
+    }
+
+    fn iter(self) -> impl Iterator<Item = &'a dyn Tool> {
+        let (borrowed, owned) = match self {
+            Self::Borrowed(tools) => (tools, &[][..]),
+            Self::Owned(tools) => (&[][..], tools),
+        };
+        borrowed
+            .iter()
+            .copied()
+            .chain(owned.iter().map(Box::as_ref))
+    }
 }
 
 impl<'a> Skill<'a> {
@@ -35,7 +62,7 @@ impl<'a> Skill<'a> {
         Self {
             name,
             description,
-            tools,
+            tools: SkillTools::Borrowed(tools),
             instructions: None,
             built_in: false,
         }
@@ -46,7 +73,7 @@ impl<'a> Skill<'a> {
         Self {
             name,
             description,
-            tools: &[],
+            tools: SkillTools::Borrowed(&[]),
             instructions: Some(instructions),
             built_in: false,
         }
@@ -62,7 +89,7 @@ impl<'a> Skill<'a> {
         Self {
             name,
             description,
-            tools,
+            tools: SkillTools::Borrowed(tools),
             instructions: Some(instructions),
             built_in: true,
         }
@@ -77,6 +104,71 @@ impl fmt::Debug for Skill<'_> {
             .field("tool_count", &self.tools.len())
             .field("built_in", &self.built_in)
             .finish()
+    }
+}
+
+/// A skill whose tools and descriptions can be shared by independently scheduled agents.
+#[derive(Clone)]
+pub struct SharedSkill {
+    name: Arc<str>,
+    description: Arc<str>,
+    tools: Arc<[Box<dyn Tool>]>,
+    instructions: Option<&'static str>,
+    built_in: bool,
+}
+
+impl SharedSkill {
+    /// Construct an on-demand skill, taking ownership of its tool handlers.
+    pub fn new(name: &str, description: &str, tools: Vec<Box<dyn Tool>>) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            tools: tools.into(),
+            instructions: None,
+            built_in: false,
+        }
+    }
+
+    /// The name used to load this skill.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Use the description saved at admission.
+    #[must_use]
+    pub fn with_description(mut self, description: &str) -> Self {
+        self.description = description.into();
+        self
+    }
+
+    /// Supply instructions alongside the tool definitions.
+    #[must_use]
+    pub fn with_instructions(mut self, instructions: &'static str) -> Self {
+        self.instructions = Some(instructions);
+        self
+    }
+
+    /// Expose the skill from the first model turn.
+    #[must_use]
+    pub fn built_in(mut self) -> Self {
+        self.built_in = true;
+        self
+    }
+
+    pub(crate) fn as_skill(&self) -> Skill<'_> {
+        Skill {
+            name: &self.name,
+            description: &self.description,
+            tools: SkillTools::Owned(&self.tools),
+            instructions: self.instructions,
+            built_in: self.built_in,
+        }
+    }
+}
+
+impl fmt::Debug for SharedSkill {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_skill().fmt(f)
     }
 }
 
@@ -128,7 +220,7 @@ impl<'a> RunSkills<'a> {
             validate_name(skill.name)?;
             let mut tools = Vec::with_capacity(skill.tools.len());
             let mut names = HashSet::new();
-            for &tool in skill.tools {
+            for tool in skill.tools.iter() {
                 let mut spec = tool.spec();
                 validate_name(&spec.name)?;
                 spec.name = format!("{}.{}", skill.name, spec.name);

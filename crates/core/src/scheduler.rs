@@ -1,20 +1,23 @@
 //! Resume durable runs when their saved waits resolve.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
-use std::pin::pin;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use futures_timer::Delay;
-use futures_util::future::{Either, FutureExt, select};
+use futures_util::future::{BoxFuture, Fuse, FusedFuture, FutureExt};
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use rusqlite::OptionalExtension;
 use thiserror::Error;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::task::JoinSet;
 
 use crate::journal::{DriverJournal, PAUSE_INTERVAL, WorkspaceReader, WorkspaceWriter};
 use crate::wait::current_millis;
 use crate::{
     AgentId, CancellationToken, ChatId, JournalError, ModelUpdate, Provider, RunError, RunId,
-    RunOptions, RunOutcome, Skill, WorkspaceError, WorkspaceStore,
+    RunOptions, RunOutcome, SharedSkill, Skill, WorkspaceError, WorkspaceStore,
 };
 
 // Polling also discovers writes from other processes and changes to the wall clock.
@@ -84,6 +87,50 @@ impl std::fmt::Debug for ScheduledRunConfig<'_> {
     }
 }
 
+/// Shared provider and skills for a run dispatched as its own Tokio task.
+pub struct ScheduledTaskConfig {
+    provider: Arc<dyn Provider>,
+    skills: Arc<[SharedSkill]>,
+    options: RunOptions,
+    on_model_update: Option<ModelObserver<'static>>,
+}
+
+impl ScheduledTaskConfig {
+    /// Use the same provider and skill catalog across independently scheduled runs.
+    pub fn new(
+        provider: Arc<dyn Provider>,
+        skills: Arc<[SharedSkill]>,
+        options: RunOptions,
+    ) -> Self {
+        Self {
+            provider,
+            skills,
+            options,
+            on_model_update: None,
+        }
+    }
+
+    /// Observe visible output from each in-flight model turn in this run.
+    #[must_use]
+    pub fn with_model_updates(
+        mut self,
+        observe: impl FnMut(u64, ModelUpdate<'_>) + Send + 'static,
+    ) -> Self {
+        self.on_model_update = Some(Box::new(observe));
+        self
+    }
+}
+
+impl std::fmt::Debug for ScheduledTaskConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ScheduledTaskConfig")
+            .field("skill_count", &self.skills.len())
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A failure to find or resume a run ready to wake.
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -97,6 +144,9 @@ pub enum SchedulerError {
     /// The storage worker exited without returning a response.
     #[error("scheduler storage worker stopped")]
     WorkerStopped,
+    /// An independently scheduled agent task did not exit normally.
+    #[error("scheduled agent task failed")]
+    TaskFailed(#[from] tokio::task::JoinError),
     /// A scheduled run's workspace could not be opened.
     #[error(transparent)]
     Workspace(#[from] WorkspaceError),
@@ -123,6 +173,92 @@ struct Schedule {
     ready: Vec<ReadyRun>,
     delay: Duration,
     timers_due: bool,
+}
+
+enum RunDriverConfig<'a> {
+    Borrowed(ScheduledRunConfig<'a>),
+    Owned(ScheduledTaskConfig),
+}
+
+type DriverResult = (ScheduledRun, Result<Option<RunOutcome>, SchedulerError>);
+
+#[derive(Default)]
+struct Drivers<'a> {
+    borrowed: FuturesUnordered<BoxFuture<'a, DriverResult>>,
+    spawned: JoinSet<DriverResult>,
+}
+
+impl<'a> Drivers<'a> {
+    fn start(
+        &mut self,
+        reader: Arc<WorkspaceReader>,
+        writer: WorkspaceWriter,
+        ready: ReadyRun,
+        config: Option<RunDriverConfig<'a>>,
+        record_failures: bool,
+        pause: CancellationToken,
+    ) {
+        match config {
+            Some(RunDriverConfig::Owned(config)) => {
+                self.spawned.spawn(async move {
+                    let skills: Vec<_> = config.skills.iter().map(SharedSkill::as_skill).collect();
+                    let config = ScheduledRunConfig {
+                        provider: config.provider.as_ref(),
+                        skills: &skills,
+                        options: config.options,
+                        on_model_update: config.on_model_update,
+                    };
+                    drive_run(
+                        &reader,
+                        &writer,
+                        ready,
+                        Some(config),
+                        record_failures,
+                        pause,
+                    )
+                    .await
+                });
+            }
+            config => {
+                let config = match config {
+                    Some(RunDriverConfig::Borrowed(config)) => Some(config),
+                    _ => None,
+                };
+                self.borrowed.push(Box::pin(async move {
+                    drive_run(&reader, &writer, ready, config, record_failures, pause).await
+                }));
+            }
+        }
+    }
+
+    async fn next(&mut self) -> Result<DriverResult, SchedulerError> {
+        tokio::select! {
+            result = self.borrowed.next(), if !self.borrowed.is_empty() => {
+                result.ok_or(SchedulerError::WorkerStopped)
+            }
+            result = self.spawned.join_next(), if !self.spawned.is_empty() => {
+                Ok(result.ok_or(SchedulerError::WorkerStopped)??)
+            }
+        }
+    }
+
+    async fn shutdown(&mut self) {
+        self.borrowed.clear();
+        self.spawned.shutdown().await;
+    }
+}
+
+struct ActiveRun {
+    id: RunId,
+    pause: CancellationToken,
+    // A committed wake can arrive just before this driver reports suspension.
+    ready_after_exit: Option<RunId>,
+}
+
+enum DispatchRead {
+    Schedule(Schedule),
+    Ready(Option<ReadyRun>),
+    Paused(Vec<(AgentId, RunId)>),
 }
 
 impl WorkspaceStore {
@@ -171,14 +307,14 @@ impl WorkspaceStore {
         self,
         max_concurrent: NonZeroUsize,
         cancellation: &CancellationToken,
-        configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
+        mut configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
         on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
     ) -> Result<(), SchedulerError> {
         self.drive_scheduler(
             false,
             max_concurrent,
             cancellation,
-            configure,
+            |run| configure(run).map(RunDriverConfig::Borrowed),
             on_outcome,
             Some(Err),
         )
@@ -221,7 +357,7 @@ impl WorkspaceStore {
         self,
         max_concurrent: NonZeroUsize,
         cancellation: &CancellationToken,
-        configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
+        mut configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
         on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
         on_failure: impl FnMut(SchedulerError) -> Result<(), SchedulerError>,
     ) -> Result<(), SchedulerError> {
@@ -229,7 +365,7 @@ impl WorkspaceStore {
             true,
             max_concurrent,
             cancellation,
-            configure,
+            |run| configure(run).map(RunDriverConfig::Borrowed),
             on_outcome,
             Some(on_failure),
         )
@@ -246,14 +382,41 @@ impl WorkspaceStore {
         self,
         max_concurrent: NonZeroUsize,
         cancellation: &CancellationToken,
-        configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
+        mut configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
         on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
     ) -> Result<(), SchedulerError> {
         self.drive_scheduler(
             true,
             max_concurrent,
             cancellation,
-            configure,
+            |run| configure(run).map(RunDriverConfig::Borrowed),
+            on_outcome,
+            None::<fn(SchedulerError) -> Result<(), SchedulerError>>,
+        )
+        .await
+    }
+
+    /// Drive admitted runs in independent Tokio tasks, recording individual failures.
+    ///
+    /// This entry point requires a Tokio runtime. Each active agent has one task
+    /// and suspended runs release their slots. Configuration is shared with the
+    /// tasks so their execution does not borrow the dispatcher.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if storage, task execution, or recording a failure fails.
+    pub async fn run_admitted_agent_tasks(
+        self,
+        max_concurrent: NonZeroUsize,
+        cancellation: &CancellationToken,
+        mut configure: impl FnMut(&ScheduledRun) -> Option<ScheduledTaskConfig>,
+        on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
+    ) -> Result<(), SchedulerError> {
+        self.drive_scheduler(
+            true,
+            max_concurrent,
+            cancellation,
+            |run| configure(run).map(RunDriverConfig::Owned),
             on_outcome,
             None::<fn(SchedulerError) -> Result<(), SchedulerError>>,
         )
@@ -265,126 +428,165 @@ impl WorkspaceStore {
         admitted_only: bool,
         max_concurrent: NonZeroUsize,
         cancellation: &CancellationToken,
-        mut configure: impl FnMut(&ScheduledRun) -> Option<ScheduledRunConfig<'a>>,
+        mut configure: impl FnMut(&ScheduledRun) -> Option<RunDriverConfig<'a>>,
         mut on_outcome: impl FnMut(&ScheduledRun, &RunOutcome),
         mut on_failure: Option<impl FnMut(SchedulerError) -> Result<(), SchedulerError>>,
     ) -> Result<(), SchedulerError> {
         let signals = self.signals.clone();
+        // Subscribe before startup discovery so a concurrent commit cannot disappear.
+        let mut ready_events = signals.ready.subscribe();
         let writer = WorkspaceWriter::open(&self.state)?;
+        let reader = Arc::new(WorkspaceReader::start(self)?);
         let record_failures = on_failure.is_none();
-        let reader = WorkspaceReader::start(self)?;
+        let mut drivers = Drivers::default();
+        let mut active = HashMap::<AgentId, ActiveRun>::new();
+        let mut after_exit = VecDeque::new();
+        let mut read = Fuse::<BoxFuture<'static, Result<DispatchRead, JournalError>>>::terminated();
+        let mut timers = Fuse::<BoxFuture<'static, Result<usize, JournalError>>>::terminated();
+        let mut recovery_tick = Fuse::<Delay>::terminated();
         let mut pause_tick = Delay::new(PAUSE_INTERVAL);
-        let mut running = FuturesUnordered::new();
-        let mut timer_pending = false;
-        let mut active = HashMap::new();
-        let mut delay = MIN_IDLE_DELAY;
-        while !cancellation.is_cancelled() {
-            // notify_waiters reaches this future from construction. A commit racing
-            // the schedule read is either visible to the query or triggers a rescan.
-            let notified = signals.ready.notified();
-            let pause_requested = signals.pause.notified();
-            if active.len() < max_concurrent.get() {
-                let response =
-                    reader.control(move |store| store.read_schedule(max_concurrent, admitted_only));
-                let Either::Left((schedule, _)) =
-                    select(pin!(response), pin!(cancellation.cancelled())).await
-                else {
-                    break;
-                };
-                let schedule = schedule?;
-                delay = schedule.delay;
-                // A due timer competes for the same writer as runs, but consumes
-                // no agent slot. Keep polling drivers while its commit is pending.
-                if schedule.timers_due && !timer_pending {
-                    timer_pending = true;
-                    let wake = writer.submit(move |store| {
-                        store.wake_due_timers(SystemTime::now(), max_concurrent)
-                    });
-                    running.push(Either::Left(wake.map(|count| count.map(|_| None))));
+        let mut recover = true;
+        let mut check_pauses = false;
+
+        let result = async {
+            while !cancellation.is_cancelled() {
+                let full = active.len() >= max_concurrent.get();
+                if read.is_terminated() {
+                    if check_pauses {
+                        check_pauses = false;
+                        if !active.is_empty() {
+                            let reader = reader.clone();
+                            read = async move {
+                                reader.control(|store| store.paused_runs().map(DispatchRead::Paused)).await
+                            }.boxed().fuse();
+                        }
+                    }
+                    if !full && read.is_terminated() {
+                        let reader = reader.clone();
+                        if let Some(run) = after_exit.pop_front() {
+                            read = lookup_ready(reader, run, admitted_only).boxed().fuse();
+                        } else if recover {
+                            recover = false;
+                            recovery_tick = Fuse::terminated();
+                            let running = active.keys().copied().collect();
+                            read = async move {
+                                reader.control(move |store| {
+                                    store.read_schedule(max_concurrent, admitted_only, &running)
+                                        .map(DispatchRead::Schedule)
+                                }).await
+                            }.boxed().fuse();
+                        }
+                    }
                 }
-                for ready in schedule.ready {
-                    if active.contains_key(&ready.run.agent_id) {
+
+                // Control reads are polled alongside completions. Even SDK callers
+                // with borrowed resources can drive agents while discovery is in flight.
+                let candidates = tokio::select! {
+                    _ = cancellation.cancelled() => break,
+                    completion = drivers.next(), if !active.is_empty() => {
+                        let (run, outcome) = completion?;
+                        if let Some(id) = active.remove(&run.agent_id).and_then(|entry| entry.ready_after_exit) {
+                            after_exit.push_back(id);
+                        }
+                        if let Ok(Some(RunOutcome::Suspended(wait))) = &outcome
+                            && matches!(wait.on, crate::WaitOn::Timer { .. })
+                        {
+                            recover = true;
+                        }
+                        match (outcome, &mut on_failure) {
+                            (Ok(Some(outcome)), _) => on_outcome(&run, &outcome),
+                            (Ok(None), _) => {}
+                            (Err(error @ SchedulerError::Resume { .. }), Some(on_failure)) => {
+                                on_failure(error)?;
+                            }
+                            (Err(error), _) => return Err(error),
+                        }
                         continue;
                     }
-                    let config = configure(&ready.run);
-                    if config.is_none()
-                        && let Some(on_failure) = &mut on_failure
-                    {
-                        on_failure(SchedulerError::MissingAgent(ready.run))?;
+                    signal = ready_events.recv(), if !full && read.is_terminated() => {
+                        match signal {
+                            Ok(run) => read = lookup_ready(reader.clone(), run, admitted_only).boxed().fuse(),
+                            Err(RecvError::Lagged(_)) => recover = true,
+                            Err(RecvError::Closed) => return Err(SchedulerError::WorkerStopped),
+                        }
                         continue;
                     }
-                    let pause = CancellationToken::new();
-                    active.insert(ready.run.agent_id, (ready.run.run_id, pause.clone()));
-                    crate::trace_resume(ready.run.run_id, "driver_queued");
-                    let driver = drive_run(&reader, &writer, ready, config, record_failures, pause);
-                    running.push(Either::Right(driver.map(|result| Ok(Some(result)))));
-                    if active.len() == max_concurrent.get() {
-                        break;
-                    }
-                }
-            }
-            let full = active.len() == max_concurrent.get();
-            let next = async {
-                if full {
-                    return running.next().await;
-                }
-                let notified = pin!(notified);
-                let rescan = select(notified, Delay::new(delay));
-                if running.is_empty() {
-                    rescan.await;
-                    return None;
-                }
-                match select(running.next(), rescan).await {
-                    Either::Left((result, _)) => result,
-                    Either::Right(_) => None,
-                }
-            };
-            let next = pin!(next);
-            let pause_requested = pin!(pause_requested);
-            let watch = select(&mut pause_tick, pause_requested);
-            let Either::Left((completed, _)) =
-                select(select(watch, next), pin!(cancellation.cancelled())).await
-            else {
-                break;
-            };
-            let completed = match completed {
-                Either::Right((completed, _)) => completed,
-                Either::Left(_) => {
-                    // One workspace query replaces a poll per in-flight model. This also
-                    // observes updates from other processes when all slots are occupied.
-                    if !active.is_empty() {
-                        let paused = reader.control(|store| store.paused_runs()).await?;
-                        for (agent, run) in paused {
-                            if let Some((current, token)) = active.get(&agent)
-                                && *current == run
-                            {
-                                token.cancel();
+                    result = &mut read, if !read.is_terminated() => {
+                        match result? {
+                            DispatchRead::Ready(ready) => ready.into_iter().collect(),
+                            DispatchRead::Schedule(schedule) => {
+                                recovery_tick = Delay::new(schedule.delay).fuse();
+                                if schedule.timers_due && timers.is_terminated() {
+                                    let writer = writer.clone();
+                                    timers = async move {
+                                        writer.submit(move |store| {
+                                            store.wake_due_timers(SystemTime::now(), max_concurrent)
+                                        }).await
+                                    }.boxed().fuse();
+                                }
+                                schedule.ready
+                            }
+                            DispatchRead::Paused(paused) => {
+                                for (agent, run) in paused {
+                                    if let Some(entry) = active.get(&agent) && entry.id == run {
+                                        entry.pause.cancel();
+                                    }
+                                }
+                                continue;
                             }
                         }
                     }
-                    pause_tick.reset(PAUSE_INTERVAL);
-                    continue;
-                }
-            };
-            if let Some(completed) = completed {
-                let Some((run, result)) = completed? else {
-                    timer_pending = false;
-                    continue;
-                };
-                active.remove(&run.agent_id);
-                match (result, &mut on_failure) {
-                    (Ok(Some(outcome)), _) => on_outcome(&run, &outcome),
-                    (Ok(None), _) => {}
-                    (Err(error @ SchedulerError::Resume { .. }), Some(on_failure)) => {
-                        on_failure(error)?;
+                    _ = &mut recovery_tick, if !recovery_tick.is_terminated() => {
+                        recover = true;
+                        continue;
                     }
-                    (Err(error), _) => return Err(error),
+                    _ = &mut pause_tick => {
+                        check_pauses = true;
+                        pause_tick.reset(PAUSE_INTERVAL);
+                        continue;
+                    }
+                    _ = signals.pause.notified() => {
+                        check_pauses = true;
+                        continue;
+                    }
+                    woke = &mut timers, if !timers.is_terminated() => {
+                        recover |= woke? > 0;
+                        continue;
+                    }
+                };
+                for ready in candidates {
+                    let run = &ready.run;
+                    if let Some(entry) = active.get_mut(&run.agent_id) {
+                        entry.ready_after_exit = Some(run.run_id);
+                        continue;
+                    }
+                    if active.len() >= max_concurrent.get() || cancellation.is_cancelled() {
+                        break;
+                    }
+                    let config = configure(run);
+                    if config.is_none() && let Some(on_failure) = &mut on_failure {
+                        on_failure(SchedulerError::MissingAgent(ready.run))?;
+                        continue;
+                    }
+                    let pause = cancellation.child_token();
+                    active.insert(run.agent_id, ActiveRun {
+                        id: run.run_id,
+                        pause: pause.clone(),
+                        ready_after_exit: None,
+                    });
+                    crate::trace_resume(run.run_id, "driver_queued");
+                    drivers.start(reader.clone(), writer.clone(), ready, config, record_failures, pause);
                 }
             }
-        }
-        // Complete any transactions already submitted by drivers dropped on shutdown.
-        drop(running);
-        writer.submit(|_| Ok::<_, JournalError>(())).await?;
+            Ok(())
+        }.await;
+
+        drivers.shutdown().await;
+        // Join aborted tasks before draining accepted transactions. An externally
+        // dropped scheduler also aborts all its spawned tasks through JoinSet.
+        let drained = writer.submit(|_| Ok::<_, JournalError>(())).await;
+        result?;
+        drained?;
         Ok(())
     }
 
@@ -401,6 +603,7 @@ impl WorkspaceStore {
         &self,
         limit: NonZeroUsize,
         admitted_only: bool,
+        running: &HashSet<AgentId>,
     ) -> Result<Schedule, JournalError> {
         let now = SystemTime::now();
         let now_millis = current_millis(now);
@@ -420,41 +623,24 @@ impl WorkspaceStore {
             }
             _ => MAX_IDLE_DELAY,
         };
+        let available = limit.get().saturating_sub(running.len());
         let mut query = self.connection.prepare_cached(
-            "SELECT r.agent_id, r.chat_id, r.run_key,
-                    (SELECT event_json FROM run_events WHERE run_id=r.run_id ORDER BY sequence LIMIT 1),
-                    s.settings_json, s.parent_agent_id, r.run_id, r.model_override
-             FROM agent_runs r JOIN agent_sessions s USING(agent_id)
+            "SELECT r.run_id, r.agent_id FROM agent_runs r JOIN agent_sessions s USING(agent_id)
              WHERE r.status='runnable' AND NOT r.paused AND (NOT ?2 OR s.settings_json IS NOT NULL)
              ORDER BY r.run_id LIMIT ?1",
         )?;
-        let limit = i64::try_from(limit.get()).unwrap_or(i64::MAX);
-        let mut rows = query.query(rusqlite::params![limit, admitted_only])?;
+        let mut rows = query.query(rusqlite::params![
+            i64::try_from(limit.get()).unwrap_or(i64::MAX),
+            admitted_only
+        ])?;
         let mut ready = Vec::new();
-        while let Some(row) = rows.next()? {
-            let first: String = row.get(3)?;
-            let crate::RunEvent::RunStarted(prompt) = serde_json::from_str(&first)? else {
-                return Err(JournalError::InvalidWait(
-                    "scheduled run is missing its original prompt",
-                ));
-            };
-            let run_id = row.get(6)?;
-            ready.push(ReadyRun {
-                run: ScheduledRun {
-                    agent_id: row.get(0)?,
-                    run_id,
-                    chat_id: row.get(1)?,
-                    run_key: row.get(2)?,
-                    parent_agent_id: row.get(5)?,
-                    model_override: row.get(7)?,
-                    settings: row
-                        .get::<_, Option<String>>(4)?
-                        .map(|json| serde_json::from_str(&json))
-                        .transpose()?,
-                },
-                prompt,
-            });
-            crate::trace_resume(run_id, "runnable_seen");
+        while ready.len() < available {
+            let Some(row) = rows.next()? else { break };
+            if !running.contains(&row.get(1)?)
+                && let Some(run) = self.ready_run(row.get(0)?, admitted_only)?
+            {
+                ready.push(run);
+            }
         }
         Ok(Schedule {
             ready,
@@ -462,6 +648,70 @@ impl WorkspaceStore {
             timers_due,
         })
     }
+
+    fn ready_run(
+        &self,
+        run_id: RunId,
+        admitted_only: bool,
+    ) -> Result<Option<ReadyRun>, JournalError> {
+        let mut query = self.connection.prepare_cached(
+            "SELECT r.agent_id, r.chat_id, r.run_key,
+                    (SELECT event_json FROM run_events WHERE run_id=r.run_id ORDER BY sequence LIMIT 1),
+                    s.settings_json, s.parent_agent_id, r.model_override
+             FROM agent_runs r JOIN agent_sessions s USING(agent_id)
+             WHERE r.run_id=?1 AND r.status='runnable' AND NOT r.paused
+               AND (NOT ?2 OR s.settings_json IS NOT NULL)"
+        )?;
+        let Some((agent_id, chat_id, run_key, first, settings, parent_agent_id, model_override)) =
+            query
+                .query_row(rusqlite::params![run_id, admitted_only], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                })
+                .optional()?
+        else {
+            return Ok(None);
+        };
+        let crate::RunEvent::RunStarted(prompt) = serde_json::from_str(&first)? else {
+            return Err(JournalError::InvalidWait(
+                "scheduled run is missing its original prompt",
+            ));
+        };
+        crate::trace_resume(run_id, "runnable_seen");
+        Ok(Some(ReadyRun {
+            run: ScheduledRun {
+                run_id,
+                agent_id,
+                chat_id,
+                run_key,
+                parent_agent_id,
+                settings: settings.as_deref().map(serde_json::from_str).transpose()?,
+                model_override,
+            },
+            prompt,
+        }))
+    }
+}
+
+async fn lookup_ready(
+    reader: Arc<WorkspaceReader>,
+    run_id: RunId,
+    admitted_only: bool,
+) -> Result<DispatchRead, JournalError> {
+    reader
+        .control(move |store| {
+            store
+                .ready_run(run_id, admitted_only)
+                .map(DispatchRead::Ready)
+        })
+        .await
 }
 
 async fn drive_run(
@@ -518,9 +768,7 @@ async fn record_run_failure(
     );
     writer
         .submit(move |store| {
-            if let Some(mut journal) =
-                WorkspaceStore::open_scheduled_journal(&mut store.connection, &store.state, &run)?
-            {
+            if let Some(mut journal) = store.open_scheduled_journal(&run)? {
                 journal.record_failure(message)?;
             }
             Ok(())
@@ -542,12 +790,9 @@ async fn resume(
         let target = reader
             .submit(move |store| {
                 Ok::<_, SchedulerError>(
-                    WorkspaceStore::open_scheduled_journal(
-                        &mut store.connection,
-                        &store.state,
-                        &identity,
-                    )?
-                    .map(|journal| journal.target),
+                    store
+                        .open_scheduled_journal(&identity)?
+                        .map(|journal| journal.target),
                 )
             })
             .await?;
@@ -873,12 +1118,13 @@ mod tests {
     }
 
     #[test]
-    fn committed_result_wakes_sleepers_and_survives_the_read_to_sleep_race() {
+    fn committed_result_notifies_both_schedulers_of_the_exact_run() {
         let dir = tempfile::tempdir().unwrap();
         let scheduler = WorkspaceStore::open(dir.path()).unwrap();
         let mut writer = WorkspaceStore::open(dir.path().join(".")).unwrap();
         let other = WorkspaceStore::open(dir.path().join("other")).unwrap();
         let mut journal = writer.open_journal(ChatId::from_u128(1), "run").unwrap();
+        let run_id = journal.target.run_id;
         journal
             .append(
                 0,
@@ -892,36 +1138,93 @@ mod tests {
             )
             .unwrap();
 
-        let signals = scheduler.signals.clone();
-        let signal = &signals.ready;
-        let mut sleeping = pin!(signal.notified());
-        assert!(sleeping.as_mut().now_or_never().is_none());
-        let between_read_and_sleep = signal.notified();
-        let unrelated = other.signals.ready.notified();
-        assert!(
-            scheduler
-                .read_schedule(NonZeroUsize::MIN, false)
-                .unwrap()
-                .ready
-                .is_empty()
-        );
-
+        let mut first = scheduler.signals.ready.subscribe();
+        let mut second = writer.signals.ready.subscribe();
+        let mut unrelated = other.signals.ready.subscribe();
+        assert!(scheduler.ready_run(run_id, false).unwrap().is_none());
         let event = WakeEvent::Webhook(json!(42));
         assert!(writer.resolve_wait("result", event.clone()).unwrap());
-        assert!(sleeping.now_or_never().is_some());
-        assert!(between_read_and_sleep.now_or_never().is_some());
-        assert!(unrelated.now_or_never().is_none());
-        assert_eq!(
-            scheduler
-                .read_schedule(NonZeroUsize::MIN, false)
-                .unwrap()
-                .ready
-                .len(),
-            1
-        );
+        assert_eq!(first.try_recv().unwrap(), run_id);
+        assert_eq!(second.try_recv().unwrap(), run_id);
+        assert!(unrelated.try_recv().is_err());
+        assert!(scheduler.ready_run(run_id, false).unwrap().is_some());
 
-        let duplicate = signal.notified();
         assert!(!writer.resolve_wait("result", event).unwrap());
-        assert!(duplicate.now_or_never().is_none());
+        assert!(first.try_recv().is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_spawned_agent_finishes_while_the_dispatcher_is_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = WorkspaceStore::open(dir.path()).unwrap();
+        let first_chat = ChatId::from_u128(1);
+        let second_chat = ChatId::from_u128(2);
+        let settings = crate::AgentSettings {
+            model: "test".into(),
+            instructions: String::new(),
+            max_model_turns: NonZeroUsize::MIN,
+            token_budget: 1_000,
+            context_byte_budget: None,
+            catalog: Default::default(),
+            tool_grants: Default::default(),
+        };
+        let (_, first_run) = store
+            .queue_chat_turn(first_chat, "first", "finish first", &settings, None)
+            .unwrap();
+        let dispatcher = WorkspaceStore::open_read_only(dir.path()).unwrap();
+        let reader = WorkspaceStore::open_read_only(dir.path()).unwrap();
+        let model = Arc::new(GatedModel::default());
+        let provider = model.clone();
+        let stop = CancellationToken::new();
+        let cancel = stop.clone();
+        let (release_lookup, hold_lookup) = mpsc::channel();
+        let lookup_started = Arc::new(tokio::sync::Notify::new());
+        let lookup_signal = lookup_started.clone();
+        // std's Receiver is Send but not Sync. The mutable closure owns it
+        // exclusively on the dispatcher's task.
+        let task = tokio::spawn(async move {
+            dispatcher
+                .run_admitted_agent_tasks(
+                    NonZeroUsize::new(2).unwrap(),
+                    &cancel,
+                    move |run| {
+                        if run.chat_id == second_chat {
+                            lookup_signal.notify_one();
+                            hold_lookup.recv_timeout(Duration::from_secs(5)).unwrap();
+                        }
+                        Some(ScheduledTaskConfig::new(
+                            provider.clone(),
+                            Arc::default(),
+                            RunOptions::new(1),
+                        ))
+                    },
+                    |_, _| {},
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(4), async {
+            model.started.notified().await;
+            store
+                .queue_chat_turn(second_chat, "second", "hold lookup", &settings, None)
+                .unwrap();
+            lookup_started.notified().await;
+            model.release.notify_one();
+            loop {
+                if reader
+                    .run_event_page(first_run, 0, NonZeroUsize::MAX)
+                    .unwrap()
+                    .unwrap()
+                    .complete
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the first run should finish before the second run's lookup returns");
+        stop.cancel();
+        release_lookup.send(()).unwrap();
+        task.await.unwrap().unwrap();
     }
 }

@@ -13,6 +13,7 @@ use thiserror::Error;
 
 use crate::artifact::SavedArtifact;
 use crate::mailbox;
+use crate::workspace::WorkspaceSignals;
 use crate::{
     AgentId, ArtifactPublication, ArtifactRevision, JsonValue, ModelTurn, PendingWait,
     RunCheckpoint, RunError, RunId, RunWorkspace, ToolCall, ToolCallId, ToolRecovery, ToolResult,
@@ -196,6 +197,7 @@ pub(crate) struct JournalTarget {
     lock_path: PathBuf,
     pub(crate) artifact_directory: PathBuf,
     commit_hook: Option<fn(u64, &[RunEvent])>,
+    signals: Arc<WorkspaceSignals>,
 }
 
 impl JournalTarget {
@@ -225,6 +227,7 @@ impl<'a> RunJournal<'a> {
         workspace: RunWorkspace,
         lock_path: PathBuf,
         artifact_directory: PathBuf,
+        signals: Arc<WorkspaceSignals>,
     ) -> Self {
         Self {
             connection,
@@ -234,6 +237,7 @@ impl<'a> RunJournal<'a> {
                 lock_path,
                 artifact_directory,
                 commit_hook: None,
+                signals,
             }),
         }
     }
@@ -270,7 +274,7 @@ impl<'a> RunJournal<'a> {
         expected_last_sequence: u64,
         events: &[RunEvent],
     ) -> Result<(u64, Option<RunEvent>), JournalError> {
-        let tx = JournalTransaction::begin(self.connection)?;
+        let tx = JournalTransaction::begin(self.connection, &self.target.signals)?;
         let sequence = tx.append(self.target.run_id, expected_last_sequence, events)?;
         let wake = match events.last() {
             Some(RunEvent::WaitStarted(PendingWait {
@@ -340,7 +344,7 @@ impl<'a> RunJournal<'a> {
         call_id: ToolCallId,
         effect: impl FnOnce(&JournalTransaction<'_>, AgentId) -> Result<JsonValue, JournalError>,
     ) -> Result<(u64, RunEvent), JournalError> {
-        let tx = JournalTransaction::begin(self.connection)?;
+        let tx = JournalTransaction::begin(self.connection, &self.target.signals)?;
         let id = self.target.workspace.agent_id();
         let event = RunEvent::ToolCallCompleted(ToolResult::new(call_id, effect(&tx, id)?));
         let sequence = tx.append(self.target.run_id, expected, std::slice::from_ref(&event))?;
@@ -357,7 +361,7 @@ impl<'a> RunJournal<'a> {
         call_id: ToolCallId,
         copy: SavedArtifact,
     ) -> Result<(u64, [RunEvent; 2]), RunError> {
-        let tx = JournalTransaction::begin(self.connection)?;
+        let tx = JournalTransaction::begin(self.connection, &self.target.signals)?;
         let agent_id = self.target.workspace.agent_id();
         let revision = copy.record(tx.sql(), agent_id, self.target.run_id)?;
         let result = serde_json::to_value(&revision).map_err(JournalError::from)?;
@@ -393,7 +397,7 @@ impl<'a> RunJournal<'a> {
     /// Returns a journal error if the run is active or the write fails.
     pub fn record_failure(&mut self, error: String) -> Result<bool, JournalError> {
         let _driver_lock = self.target.lock_driver()?;
-        let tx = JournalTransaction::begin(self.connection)?;
+        let tx = JournalTransaction::begin(self.connection, &self.target.signals)?;
         let Some((sequence, terminal)) = conversation::run_tail(tx.sql(), self.target.run_id)?
         else {
             return Ok(false);

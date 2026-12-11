@@ -1,12 +1,18 @@
 //! Daemon lifecycle and scheduler integration.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use tokio::net::TcpListener;
-use wakefold::{CancellationToken, ScheduledRunConfig, Skill, Tool, WorkspaceStore};
+use wakefold::{CancellationToken, ScheduledTaskConfig, SharedSkill, WorkspaceStore};
 
 use crate::config::Runtime;
 use crate::reply_stream::ReplyStreams;
 use crate::{DaemonError, api};
+
+struct ProfileSkills {
+    root: Arc<[SharedSkill]>,
+    child: Arc<[SharedSkill]>,
+}
 
 pub(crate) async fn serve(
     listener: TcpListener,
@@ -92,11 +98,6 @@ async fn drive(
     stop: &CancellationToken,
     replies: &ReplyStreams,
 ) -> Result<(), DaemonError> {
-    let tools: BTreeMap<_, Vec<&dyn Tool>> = runtime
-        .skills
-        .iter()
-        .map(|(name, skill)| (name.as_str(), skill.tools.iter().map(Box::as_ref).collect()))
-        .collect();
     let openui = crate::chat_ui::OPENUI_SKILL;
     let workspace = crate::download::SKILL;
     let shared_skills: BTreeMap<_, _> = runtime
@@ -112,40 +113,48 @@ async fn drive(
                 })
                 .filter_map(|(name, description)| {
                     if let Some(instructions) = runtime.guides.get(name.as_str()) {
-                        return Some(Skill::guide(name, description, instructions));
+                        return Some(
+                            SharedSkill::new(name, description, Vec::new())
+                                .with_instructions(instructions),
+                        );
                     }
-                    tools
-                        .get(name.as_str())
-                        .map(|handlers| Skill::new(name, description, handlers))
+                    runtime
+                        .skills
+                        .get(name)
+                        .map(|skill| skill.clone().with_description(description))
                 })
                 .collect();
             let service = crate::api::connections::tools::SKILL;
             if runtime.managed_openconnector && !settings.catalog.contains_key(service) {
-                let skill = &runtime.skills[service];
-                root.push(Skill::new(service, &skill.description, &tools[service]));
+                root.push(runtime.skills[service].clone());
             }
             if runtime.built_in_workspace {
-                let skill = &runtime.skills[workspace];
-                root.push(Skill::new(workspace, &skill.description, &tools[workspace]));
+                root.push(runtime.skills[workspace].clone());
             }
             if runtime.built_in_openui {
-                root.push(Skill::built_in(
-                    openui,
-                    &runtime.skills[openui].description,
-                    crate::chat_ui::OPENUI_INSTRUCTIONS,
-                    &tools[openui],
-                ));
+                root.push(
+                    runtime.skills[openui]
+                        .clone()
+                        .with_instructions(crate::chat_ui::OPENUI_INSTRUCTIONS)
+                        .built_in(),
+                );
             }
             let child: Vec<_> = root
                 .iter()
-                .copied()
                 .filter(|s| s.name() != "agents")
+                .cloned()
                 .collect();
-            (settings, (root, child))
+            (
+                settings,
+                ProfileSkills {
+                    root: root.into(),
+                    child: child.into(),
+                },
+            )
         })
         .collect();
     WorkspaceStore::open_read_only(&runtime.state_directory)?
-        .run_admitted_agents_recording_failures(
+        .run_admitted_agent_tasks(
             runtime.max_concurrent,
             stop,
             |run| {
@@ -155,21 +164,18 @@ async fn drive(
                 let settings = run.settings.as_deref()?;
                 let profile = runtime.profiles.get(settings)?;
                 let provider = match run.model_override.as_deref() {
-                    Some(model) => runtime.chat_models.get(model)?.as_ref(),
-                    None => profile.provider.as_ref(),
+                    Some(model) => runtime.chat_models.get(model)?.clone(),
+                    None => profile.provider.clone(),
                 };
-                let (root, child) = shared_skills.get(settings)?;
+                let skills = shared_skills.get(settings)?;
+                let skills = if run.parent_agent_id.is_some() {
+                    &skills.child
+                } else {
+                    &skills.root
+                };
                 Some(
-                    ScheduledRunConfig::new(
-                        provider,
-                        if run.parent_agent_id.is_some() {
-                            child
-                        } else {
-                            root
-                        },
-                        profile.options.clone(),
-                    )
-                    .with_model_updates(replies.publish(run.run_id)),
+                    ScheduledTaskConfig::new(provider, skills.clone(), profile.options.clone())
+                        .with_model_updates(replies.publish(run.run_id)),
                 )
             },
             |_, _| {},
