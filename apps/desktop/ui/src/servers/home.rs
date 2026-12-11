@@ -2,6 +2,7 @@
 
 mod pins;
 mod preview;
+mod thumbnail;
 mod view;
 
 use super::{artifacts::Preview, html::HtmlDocument, pdf::PdfReader, *};
@@ -17,6 +18,7 @@ pub(super) struct Home {
     pins: Vec<Pin>,
     options: Option<Uuid>,
     preview: Option<OpenPreview>,
+    thumbnails: std::collections::HashMap<Uuid, thumbnail::TilePreview>,
 }
 
 struct OpenPreview {
@@ -37,6 +39,7 @@ impl Home {
             pins: Vec::new(),
             options: None,
             preview: None,
+            thumbnails: Default::default(),
         };
         home.reload();
         home
@@ -58,6 +61,7 @@ impl Home {
         self.visible = false;
         self.options = None;
         self.preview = None;
+        self.thumbnails.clear();
     }
 
     pub(super) fn document(&self) -> Option<Arc<HtmlDocument>> {
@@ -75,6 +79,11 @@ impl Home {
             .and_then(|path| pins::edit(path, edit));
         match result {
             Ok(pins) => {
+                self.thumbnails.retain(|id, _| {
+                    self.pins.iter().find(|p| p.id == *id).is_some_and(|old| {
+                        pins.iter().any(|p| p.id == *id && p.source == old.source)
+                    })
+                });
                 self.pins = pins;
                 self.error = None;
                 true
@@ -95,21 +104,13 @@ impl Servers {
     fn enter_home(&mut self, preferred: Option<Uuid>, cx: &mut Context<Self>) {
         self.history = None;
         self.home.reload();
+        self.home.thumbnails.clear();
         self.home.visible = true;
         self.mcp = None;
         self.connections = None;
         self.form = None;
         self.save = None;
-        let mut next = preferred;
-        if next.is_none() && self.home.preview.is_none() {
-            next = self
-                .home
-                .pins
-                .iter()
-                .find(|pin| pin.size != Size::Small)
-                .map(|pin| pin.id);
-        }
-        if let Some(id) = next {
+        if let Some(id) = preferred {
             self.load_home_preview(id, cx);
         }
         cx.notify();
@@ -578,5 +579,23 @@ mod tests {
         let reloaded = Home::new(Some(directory.path()));
         assert_eq!(reloaded.pins[1].source, Source::File { path: file });
         assert_eq!(reloaded.pins[1].size, Size::Small);
+        let id = reloaded.pins[1].id;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            cx.run_until_parked();
+            if cx.update(|_, app| {
+                matches!(view.read(app).home.thumbnails.get(&id),
+                Some(thumbnail::TilePreview::Text(t)) if t == "Field notes")
+            }) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing local file preview"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        click(cx, &format!("preview-home-pin-{id}"));
+        cx.update(|_, app| assert_eq!(view.read(app).home.preview.as_ref().unwrap().pin, id));
     }
 }

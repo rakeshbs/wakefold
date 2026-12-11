@@ -6,8 +6,9 @@ use gpui::{Empty, ExternalPaths, ObjectFit, SharedString, Stateful, img};
 struct DraggedPin(Uuid);
 
 impl Servers {
-    pub(in crate::servers) fn home_content(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(in crate::servers) fn home_content(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
         let colors = crate::theme::palette(cx);
+        self.load_thumbnails(cx);
         let width = (width - space::XL * 2. - space::SM).max(1.);
         let (tiles, height) = pins::layout(
             width,
@@ -34,7 +35,12 @@ impl Servers {
                     } else {
                         0.
                     };
-                (size, options_height)
+                let extra = if size == Size::Small && thumbnail::supported(&pin.source) {
+                    78.
+                } else {
+                    0.
+                };
+                (size, options_height + extra)
             }),
         );
         let mut grid = div().relative().flex_none().w(px(width)).h(px(height));
@@ -227,25 +233,42 @@ impl Servers {
         }
         if let Some(active) = active {
             card = card.child(self.home_preview(active, cx));
-        } else if pin.size != Size::Small {
-            card = card.child(
-                column()
-                    .flex_1()
-                    .min_h_0()
+        } else if pin.size != Size::Small || thumbnail::supported(&pin.source) {
+            let tile = hit(format!("preview-home-pin-{id}"))
+                .min_w_0()
+                .min_h_0()
+                .flex_1()
+                .w_full()
+                .overflow_hidden()
+                .rounded_md()
+                .bg(rgb(colors.background))
+                .aria_label(format!("Preview {}", pin.title))
+                .hover(move |s| s.bg(rgb(colors.tint)))
+                .on_click(cx.listener(move |s, _, _, cx| s.load_home_preview(id, cx)));
+            use thumbnail::TilePreview;
+            let content = match self.home.thumbnails.get(&id) {
+                Some(TilePreview::Text(excerpt)) => tile.items_start().p_2().child(
+                    label(excerpt.clone(), text::SMALL, colors.muted)
+                        .min_w_0()
+                        .w_full(),
+                ),
+                Some(TilePreview::Image(image)) => tile.justify_center().child(
+                    img(image.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                ),
+                Some(TilePreview::Loading { .. }) => tile.justify_center().child(label(
+                    "Loading preview…",
+                    text::SMALL,
+                    colors.muted,
+                )),
+                _ => tile
                     .justify_center()
-                    .items_center()
-                    .rounded_lg()
-                    .bg(rgb(colors.background))
-                    .child(
-                        action(
-                            colors,
-                            format!("preview-home-pin-{id}"),
-                            "Open preview",
-                            false,
-                        )
-                        .on_click(cx.listener(move |s, _, _, cx| s.load_home_preview(id, cx))),
-                    ),
-            );
+                    .gap_2()
+                    .child(Icon::External.draw(14., colors.accent))
+                    .child(label("Open preview", text::SMALL, colors.accent)),
+            };
+            card = card.child(content);
         }
         card
     }
