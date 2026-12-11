@@ -9,8 +9,10 @@ const PICKER: &str = include_str!("html_picker.js");
 #[cfg(target_os = "macos")]
 #[derive(serde::Serialize)]
 struct ReviewPortraits {
-    left: String,
-    right: String,
+    paper: String,
+    eyes: String,
+    accent: String,
+    ink: String,
 }
 
 #[cfg(target_os = "macos")]
@@ -24,6 +26,7 @@ pub(super) use dialog::{DialogAction, DialogBounds};
 enum PickerCommand {
     Clear { selection: u64, saved: bool },
     Resize { selection: u64, height: u16 },
+    Read { selection: u64 },
 }
 
 #[cfg(target_os = "macos")]
@@ -283,16 +286,19 @@ impl HtmlSurface {
                     .is_none_or(|(theme, _)| *theme != dark);
             if refresh {
                 let rig = crate::nori::Rig::load();
-                let portrait = |gaze| {
-                    let svg = rig.review_svg(dark, gaze);
+                let (paper, eyes) = rig.review_layers(dark);
+                let portrait = |svg: String| {
                     let encoded = base64::engine::general_purpose::STANDARD.encode(svg);
                     format!("data:image/svg+xml;base64,{encoded}")
                 };
+                let colors = crate::theme::palette(cx);
                 self.portraits = Some((
                     dark,
                     ReviewPortraits {
-                        left: portrait(-0.55),
-                        right: portrait(0.55),
+                        paper: portrait(paper),
+                        eyes: portrait(eyes),
+                        accent: format!("#{:06x}", colors.accent),
+                        ink: format!("#{:06x}", colors.on_accent),
                     },
                 ));
             }
@@ -320,19 +326,29 @@ impl HtmlSurface {
     }
 
     #[cfg(target_os = "macos")]
+    pub(super) fn reading_note(&self, selection: u64, cx: &mut Context<Servers>) {
+        self.update_picker(Some(PickerCommand::Read { selection }), cx);
+    }
+
+    #[cfg(target_os = "macos")]
     fn update_picker(&self, command: Option<PickerCommand>, cx: &mut Context<Servers>) {
         if let Some(view) = &self.view {
             let portraits = self
                 .picker_session
                 .and(self.portraits.as_ref())
                 .map(|(_, portraits)| portraits);
-            let args = serde_json::json!([
-                self.picker_session,
-                portraits,
-                self.reduced,
-                command,
-                self.pins
-            ]);
+            // Reuse the cached layers and pins during typing and layout updates.
+            let args = if let Some(command) = command {
+                serde_json::json!([self.picker_session, null, self.reduced, command])
+            } else {
+                serde_json::json!([
+                    self.picker_session,
+                    portraits,
+                    self.reduced,
+                    null,
+                    self.pins
+                ])
+            };
             let script = format!("window.setWakefoldReview?.(...{args})");
             let _ = view.update(cx, |view, _| view.raw().evaluate_script(&script));
         }

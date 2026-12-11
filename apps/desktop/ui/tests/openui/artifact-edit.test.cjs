@@ -36,7 +36,7 @@ async function preview(t, width) {
     .replace("__DOCUMENT__", () => JSON.stringify([article, null])));
   await page.evaluate(id => window.setWakefoldReview(id, {}, false), session);
   const frame = page.frameLocator("iframe");
-  await frame.locator("html > img").waitFor({ state: "attached" });
+  await frame.locator("html > div > span > img:first-child").waitFor({ state: "attached" });
   return { page, frame };
 }
 const last = page => page.evaluate(() => window.messages.at(-1));
@@ -123,4 +123,50 @@ test("saved notes can be updated or removed inside the private editor", async t 
   assert.deepEqual(await last(page), {type:"save", text:note});
   await page.getByText("Remove").click();
   assert.equal((await last(page)).type, "remove");
+});
+
+test("Nori follows with the eyes, reads, nods in place and travels on the next selection", async t => {
+  const {page, frame} = await preview(t);
+  const nori = frame.locator("html > div:has(> span > img)");
+  const eyes = nori.locator("img").last();
+  const pose = () => nori.evaluate(el => el.style.transform);
+  const gaze = () => eyes.evaluate(el => el.style.transform);
+  const dock = await pose();
+  await frame.locator("#first").hover();
+  assert.equal(await pose(), dock);
+  assert.match(await gaze(), /translate/);
+  await frame.locator("#first").click();
+  await page.waitForFunction(() => window.messages.length);
+  const beside = await pose();
+  assert.notEqual(beside, dock);
+  const seen = await gaze();
+  const command = type => page.evaluate(([id, type]) =>
+    window.setWakefoldReview(id, null, false, {type, selection:1, saved:true}), [session, type]);
+  await command("read");
+  const lookingAtTarget = nori.locator('img:last-child[style*="' + seen + '"]');
+  await lookingAtTarget.waitFor({state:"detached"});
+  assert.notEqual(await gaze(), seen);
+  await lookingAtTarget.waitFor({state:"attached"});
+  await command("clear");
+  await frame.locator("html > div[aria-hidden=true]:not(:has(img))").waitFor({state:"detached"});
+  const after = await pose();
+  assert.equal(after.split(" rotate")[0], beside.split(" rotate")[0]);
+  assert.ok(await nori.evaluate(el => el.querySelector("span").getAnimations().length > 0));
+  await frame.locator("#last").click();
+  await page.waitForFunction(() => window.messages.at(-1).selection === 2);
+  assert.notEqual(await pose(), after);
+  await page.evaluate(() => window.setWakefoldReview(null));
+  await nori.waitFor({state:"detached"});
+});
+
+test("reduced motion keeps selection and save instant", async t => {
+  const {page, frame} = await preview(t);
+  await page.evaluate(id => window.setWakefoldReview(id, {}, true), session);
+  await frame.locator("#last").click();
+  await page.waitForFunction(() => window.messages.length);
+  const animations = () => frame.locator("html").evaluate(el => el.ownerDocument.getAnimations().length);
+  assert.equal(await animations(), 0);
+  await page.evaluate(id => window.setWakefoldReview(id, null, true, {type:"clear", selection:1, saved:true}), session);
+  await frame.locator("html > div[aria-hidden=true]:not(:has(img))").waitFor({state:"detached"});
+  assert.equal(await animations(), 0);
 });

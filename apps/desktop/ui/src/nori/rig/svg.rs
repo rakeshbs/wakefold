@@ -1,7 +1,9 @@
 //! SVG output for Nori’s web preview and pose sheets.
 use super::*;
 
+#[derive(Default)]
 pub(super) struct SvgPen {
+    pub(super) eyes: Option<Box<SvgPen>>,
     pub(super) body: String,
     pub(super) next: usize,
 }
@@ -25,6 +27,15 @@ impl SvgPen {
 }
 
 impl Pen for SvgPen {
+    fn eye_layer(&mut self) -> &mut dyn Pen {
+        match self {
+            Self {
+                eyes: Some(eyes), ..
+            } => eyes.as_mut(),
+            pen => pen,
+        }
+    }
+
     fn fill(&mut self, path: &[Op], fill: Fill) {
         let paint = match fill {
             Fill::Solid(c) => Self::color(c),

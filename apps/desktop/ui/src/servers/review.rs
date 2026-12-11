@@ -190,7 +190,10 @@ impl Servers {
                 self.html.resize_dialog(selection, height, cx);
                 return;
             }
-            html::DialogAction::Input { text } => review.input = text,
+            html::DialogAction::Input { text } => {
+                review.input = text;
+                self.html.reading_note(selection, cx);
+            }
             html::DialogAction::Save { text } => {
                 review.input = text;
                 review.save_note();

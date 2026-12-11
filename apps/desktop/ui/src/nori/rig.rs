@@ -419,6 +419,7 @@ impl Rig {
             let rx = eye_w * s.eye_width;
             let ry = (eye_h * s.eye_height * stretch * (1. - s.tool * 0.08)).max(0.3)
                 * (1. - closed * 0.86);
+            let eyes = pen.eye_layer();
             if closed > 0.55 {
                 // Smile upward through the hop. Sleeping lids curve downward.
                 let dip = if s.smiling_eyes > 0.55 {
@@ -428,7 +429,7 @@ impl Rig {
                 } else {
                     eye_h * 0.07
                 };
-                pen.stroke(
+                eyes.stroke(
                     &[
                         Op::Move(at(ex - rx, ey)),
                         Op::Quad(at(ex, ey + dip), at(ex + rx, ey)),
@@ -437,11 +438,11 @@ impl Rig {
                     ink,
                 );
             } else {
-                pen.fill(&ellipse(&at, (ex, ey), (rx, ry)), Fill::Solid(ink));
+                eyes.fill(&ellipse(&at, (ex, ey), (rx, ry)), Fill::Solid(ink));
                 // A single glint stays legible at chat size.
                 if ry > eye_h * 0.45 {
                     let r = rx.min(ry) * 0.345;
-                    pen.fill(
+                    eyes.fill(
                         &ellipse(&at, (ex - rx * 0.32, ey - ry * 0.38), (r, r)),
                         Fill::Solid(white(0.94)),
                     );
@@ -757,6 +758,8 @@ pub(crate) enum Op {
 
 /// Where the rig draws: the window, or an SVG in tests.
 pub(crate) trait Pen {
+    /// Web previews can move the eyes separately. Other surfaces draw in place.
+    fn eye_layer(&mut self) -> &mut dyn Pen;
     fn fill(&mut self, path: &[Op], fill: Fill);
     fn stroke(&mut self, path: &[Op], width: f32, color: Rgba);
     fn fold_shadow(&mut self, shadow: &FoldShadow<'_>);
@@ -909,6 +912,10 @@ impl WindowPen<'_> {
 }
 
 impl Pen for WindowPen<'_> {
+    fn eye_layer(&mut self) -> &mut dyn Pen {
+        self
+    }
+
     fn fill(&mut self, ops: &[Op], fill: Fill) {
         let Some(path) = Self::build(PathBuilder::fill(), ops) else {
             return;
@@ -1059,21 +1066,15 @@ mod svg;
 
 #[cfg(target_os = "macos")]
 impl Rig {
-    /// Draw the preview portrait looking to the side of its dialogue.
-    pub(crate) fn review_svg(&self, dark: bool, horizontal_gaze: f32) -> String {
-        use super::motion::{Expression, Gaze, Intent};
+    pub(crate) fn review_layers(&self, dark: bool) -> (String, String) {
+        use super::motion::Intent;
         let intent = Intent {
             attentive: true,
-            expression: Expression::Curious,
-            looking_at: Gaze {
-                x: horizontal_gaze,
-                y: 0.2,
-            },
             ..Intent::default()
         };
         let mut pen = svg::SvgPen {
-            body: String::new(),
-            next: 0,
+            eyes: Some(Box::default()),
+            ..Default::default()
         };
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(64.), px(60.)));
         self.draw(
@@ -1083,10 +1084,10 @@ impl Rig {
             Framing::Portrait,
             &mut pen,
         );
-        format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 60">{}</svg>"#,
-            pen.body
-        )
+        let layer = |body: &str| {
+            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 60">{body}</svg>"#)
+        };
+        (layer(&pen.body), layer(&pen.eyes.unwrap().body))
     }
 }
 
@@ -1180,10 +1181,7 @@ mod tests {
         let renderer = gpui::SvgRenderer::new(Arc::new(()));
         let mut snapshot = Snapshot::of(&Motion::new(Intent::default(), 0));
         let render = |s: &Snapshot, dark| {
-            let mut pen = SvgPen {
-                body: String::new(),
-                next: 0,
-            };
+            let mut pen = SvgPen::default();
             rig.draw_at(s, (1., 64.5, 64.5), dark, false, &mut pen);
             let svg = format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">{}</svg>"#,
@@ -1273,6 +1271,23 @@ mod tests {
         assert!(chroma(deep) > chroma(mint), "shade deepens the colour");
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn review_eyes_are_a_separate_aligned_layer() {
+        for dark in [false, true] {
+            let (paper, eyes) = Rig::load().review_layers(dark);
+            assert!(paper.contains("<linearGradient"));
+            assert_eq!(eyes.matches("<path").count(), 4);
+            assert_eq!(eyes.matches("rgba(255,255,255,").count(), 2);
+            if let Ok(dir) = std::env::var("NORI_SHEET") {
+                let theme = if dark { "dark" } else { "light" };
+                for (name, layer) in [("paper", paper), ("eyes", eyes)] {
+                    std::fs::write(format!("{dir}/{theme}-{name}.svg"), layer).unwrap();
+                }
+            }
+        }
+    }
+
     #[test]
     fn portrait_eyes_keep_one_highlight_each_until_closed() {
         let (w, h) = eye_radii(0.4);
@@ -1282,10 +1297,7 @@ mod tests {
         let mut s = Snapshot::of(&Motion::new(Intent::default(), 0));
         for (closed, glints) in [(0., 2), (1., 0)] {
             s.closed = closed;
-            let mut pen = SvgPen {
-                body: String::new(),
-                next: 0,
-            };
+            let mut pen = SvgPen::default();
             rig.face(
                 &s,
                 None,
@@ -1325,6 +1337,10 @@ mod tests {
     }
 
     impl Pen for CheckPen {
+        fn eye_layer(&mut self) -> &mut dyn Pen {
+            self
+        }
+
         fn fill(&mut self, path: &[Op], _: Fill) {
             self.check(path, "fill");
         }
@@ -1485,8 +1501,8 @@ mod tests {
             for (i, (name, motion)) in moments.iter().enumerate() {
                 let (x, y) = ((i % 5) as f32 * cell, (i / 5) as f32 * (cell + 24.));
                 let mut pen = SvgPen {
-                    body: String::new(),
                     next: i * 100,
+                    ..Default::default()
                 };
                 let bounds = Bounds::new(point(px(0.), px(0.)), size(px(cell), px(cell)));
                 rig.draw(

@@ -1,7 +1,9 @@
 // Installed at document start so selection can intercept ordinary page clicks.
 function installWakefoldPicker(send) {
   let session, hovered, selected, outline, pin, nori, flight, destination;
-  let portraits, facing = 'right';
+  let portraits, sheet, paper, eyes, blinkTimer, readTimer, aim;
+  const media = matchMedia('(prefers-reduced-motion: reduce)');
+  const still = () => reduced || media.matches;
   let selection = 0, reduced = false, pickedAt, lastBounds, layoutFrame = 0;
   let resizeObserver, pageObserver, editorHeight;
   const clamp = (n, lo, hi) => Math.max(lo, Math.min(n, hi));
@@ -11,27 +13,103 @@ function installWakefoldPicker(send) {
     const remaining = t - 1;
     return 1 + remaining ** 2 * ((back + 1) * remaining + back);
   };
-  function faceNori(direction) {
-    facing = direction;
-    const portrait = portraits?.[direction];
-    if (nori && portrait && nori.src !== portrait) nori.src = portrait;
+  function gaze(x, y) {
+    if (!eyes) return;
+    const distance = Math.max(1, Math.hypot(x, y));
+    eyes.style.transform = 'translate(' + 1.65 * x / distance + 'px,' + 1.2 * y / distance + 'px)';
   }
-  function placeNori(x, y, travel, size) {
+  function lookAtTarget() {
+    if (aim) gaze(aim.x, aim.y);
+    else gaze(0, 0);
+  }
+  function readNote() {
+    if (!aim || still()) return;
+    clearTimeout(readTimer);
+    gaze(aim.editor, .72);
+    readTimer = setTimeout(() => {
+      readTimer = undefined;
+      lookAtTarget();
+    }, 780);
+  }
+  function blink() {
+    if (!eyes || still()) return;
+    eyes.animate([{scale:'1 1'}, {scale:'1 .12', offset:.42}, {scale:'1 1'}], {duration:145});
+  }
+  function motionPreference() {
+    if (!nori) return;
+    clearTimeout(blinkTimer);
+    eyes.style.transition = still() ? 'none' : 'transform 125ms ease-out';
+    if (still()) {
+      clearTimeout(readTimer);
+      readTimer = undefined;
+      for (const a of nori.getAnimations({subtree:true})) a.cancel();
+      lookAtTarget();
+    } else {
+      const nextBlink = () => {
+        if (!document.hidden) blink();
+        blinkTimer = setTimeout(nextBlink, 3500 + Math.random() * 3500);
+      };
+      blinkTimer = setTimeout(nextBlink, 3200);
+    }
+  }
+  media.addEventListener('change', motionPreference);
+  function loadPortrait() {
+    if (portraits?.paper) paper.src = portraits.paper;
+    if (portraits?.eyes) eyes.src = portraits.eyes;
+  }
+  function enter() {
+    nori = document.createElement('div');
+    nori.setAttribute('aria-hidden', 'true');
+    nori.style.cssText = 'all:initial;position:fixed;left:0;top:0;z-index:2147483646;pointer-events:none';
+    const layer = tag => {
+      const el = document.createElement(tag);
+      el.style.cssText = 'all:initial;position:absolute;inset:0;width:100%;height:100%;pointer-events:none;object-fit:contain';
+      return el;
+    };
+    sheet = layer('span');
+    paper = layer('img');
+    eyes = layer('img');
+    paper.style.filter = 'drop-shadow(0 2px 2px #0003)';
+    loadPortrait();
+    sheet.append(paper, eyes);
+    nori.append(sheet);
+    document.documentElement.append(nori);
+    motionPreference();
+    rest();
+    if (!still()) sheet.animate([
+      {opacity:0, transform:'perspective(120px) rotateY(-83deg) translateY(6px)'},
+      {opacity:1, transform:'perspective(120px) rotateY(9deg) translateY(-1px)', offset:.72},
+      {transform:'perspective(120px) rotateY(0) translateY(0)'}
+    ], {duration:340, easing:'ease-out'});
+  }
+  function leave() {
+    clearTimeout(blinkTimer);
+    clearTimeout(readTimer);
+    if (!nori) return;
+    const exiting = nori;
+    if (still()) exiting.remove();
+    else {
+      const fold = sheet.animate([{}, {transform:'perspective(120px) rotateY(84deg)', opacity:0}],
+        {duration:145, easing:'ease-in', fill:'forwards'});
+      fold.onfinish = fold.oncancel = () => exiting.remove();
+    }
+    nori = sheet = paper = eyes = destination = flight = aim = undefined;
+  }
+  function placeNori(x, y, travel, size, angle = 0) {
     if (!nori) return;
     nori.style.visibility = 'visible';
     nori.style.width = nori.style.height = size + 'px';
-    if (destination?.x === x && destination?.y === y) return;
-    const animate = travel && !reduced && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (destination?.x === x && destination?.y === y && destination.angle === angle && destination.size === size) return;
+    const animate = travel && !still();
     // Retarget from the rendered transform, including any bank from the previous flight.
     const current = animate && destination ? new DOMMatrixReadOnly(getComputedStyle(nori).transform) : null;
-    destination = {x, y};
+    destination = {x, y, size, angle};
     flight?.cancel();
     flight = undefined;
-    nori.style.transform = transform(x, y);
-    if (!animate) return;
-    const fromX = current?.m41 ?? -size;
-    const fromY = current?.m42 ?? clamp(y + 40, 0, innerHeight - size);
-    const fromAngle = current ? Math.atan2(current.m12, current.m11) * 180 / Math.PI : 0;
+    nori.style.transform = transform(x, y, angle);
+    if (!current) return;
+    const {m41: fromX, m42: fromY} = current;
+    const fromAngle = Math.atan2(current.m12, current.m11) * 180 / Math.PI;
     const dx = x - fromX, dy = y - fromY;
     const distance = Math.hypot(dx, dy);
     // The standard curve overshoots by 10%; keep long flights to about 18 px of overshoot.
@@ -50,14 +128,29 @@ function installWakefoldPicker(send) {
       const arc = Math.sin(Math.PI * approach) ** 2;
       const left = clamp(fromX + dx * along, minX, maxX);
       const top = clamp(fromY + dy * along - lift * arc, minY, maxY);
-      frames.push({transform: transform(left, top, fromAngle * (1 - approach) + bank * arc)});
+      frames.push({transform: transform(left, top, fromAngle * (1 - approach) + angle * approach + bank * arc)});
     }
-    frames.push({transform: transform(x, y)});
+    frames.push({transform: transform(x, y, angle)});
     flight = nori.animate(frames, {duration: clamp(220 + distance * .32, 250, 510)});
   }
-  function dockNori(travel) {
-    faceNori('right');
-    placeNori(9, Math.max(0, innerHeight - 53), travel, 44);
+  function rest() {
+    const size = destination?.size ?? 44;
+    const x = destination?.x ?? 9, y = destination?.y ?? innerHeight - size - 9;
+    placeNori(clamp(x, 0, innerWidth - size), clamp(y, 0, innerHeight - size), false, size);
+  }
+  function release(saved) {
+    clearTimeout(readTimer);
+    resizeObserver.unobserve(selected);
+    hovered = selected = aim = undefined;
+    paint();
+    positionPins();
+    gaze(0, 0);
+    rest();
+    if (!still() && saved) {
+      blink();
+      sheet.animate([{transform:'none'}, {transform:'translateY(3px) rotate(5deg) scaleY(.92)', offset:.4},
+        {transform:'none'}], {duration:290, easing:'ease-in-out'});
+    }
   }
   function position(travel) {
     if (!selected?.isConnected || innerWidth < 1 || innerHeight < 1) return null;
@@ -65,7 +158,10 @@ function installWakefoldPicker(send) {
     if (r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) return null;
     const pad = 7, gap = 9;
     const size = Math.min(44, innerWidth * .15);
-    const width = Math.min(292, Math.max(1, innerWidth - 2 * pad - size - 3));
+    const right = innerWidth - r.right, below = innerHeight - r.bottom;
+    const available = Math.max(right, r.left) - pad - gap - size - 3;
+    const preferred = available >= 252 ? Math.min(292, available) : 292;
+    const width = Math.min(preferred, Math.max(1, innerWidth - 2 * pad - size - 3));
     const height = Math.min(editorHeight, Math.max(1, innerHeight - 2 * pad));
     const blockWidth = width + size + 3;
     const x = clamp(r.left + r.width * pickedAt.x, 0, innerWidth);
@@ -74,7 +170,6 @@ function installWakefoldPicker(send) {
     const fitY = top => clamp(top, pad, innerHeight - pad - height);
     // Keep the whole group (including Nori) outside the target. When
     // the target fills the viewport, protect the point the person picked.
-    const right = innerWidth - r.right, below = innerHeight - r.bottom;
     const horizontal = Math.max(right, r.left) >= blockWidth + gap + pad;
     const vertical = Math.max(below, r.top) >= height + gap + pad;
     const dialogOnLeft = horizontal ? r.left > right : x > innerWidth / 2;
@@ -84,8 +179,11 @@ function installWakefoldPicker(send) {
     const top = horizontal ? fitY(y - 24)
       : vertical ? fitY(below >= height + gap + pad ? r.bottom + gap : r.top - gap - height)
       : fitY(y < innerHeight / 2 ? y + gap : y - gap - height);
-    faceNori(dialogOnLeft ? 'left' : 'right');
-    placeNori(dialogOnLeft ? left + width + 4 : left, top + 3, travel, size);
+    const nx = dialogOnLeft ? left + width + 3 : left;
+    const dx = x - nx - size / 2, dy = y - top - size / 2;
+    aim = {x:dx, y:dy, editor:dialogOnLeft ? -1 : 1};
+    placeNori(nx, top + 3, travel, size, Math.sign(dx) * 5);
+    if (!readTimer) lookAtTarget();
     return {left: (dialogOnLeft ? left : left + size + 3) / innerWidth, top: top / innerHeight,
       width: width / innerWidth, height: height / innerHeight};
   }
@@ -94,12 +192,12 @@ function installWakefoldPicker(send) {
     if (!session) return;
     paint();
     positionPins();
-    if (!selected) { dockNori(false); return; }
+    if (!selected) { rest(); return; }
     const bounds = position(flight?.playState === 'running');
     if (!bounds) {
       nori.style.visibility = 'hidden';
       flight?.cancel();
-      flight = destination = undefined;
+      flight = undefined;
     }
     const key = JSON.stringify(bounds);
     if (key !== lastBounds) {
@@ -121,7 +219,9 @@ function installWakefoldPicker(send) {
       button.setAttribute('aria-label', 'Edit note ' + (index + 1));
       button.style.cssText = 'all:initial;position:fixed;z-index:2147483647;display:grid;place-items:center;' +
         'width:20px;height:20px;border:2px solid white;border-radius:50%;cursor:pointer;' +
-        'background:#235e50;color:white;font:600 12px system-ui;box-shadow:0 1px 5px #0003';
+        'font:600 12px system-ui;box-shadow:0 1px 5px #0003';
+      button.style.background = portraits?.accent || '#285d48';
+      button.style.color = portraits?.ink || 'white';
       button.onfocus = () => button.style.outline = '2px solid #235e50';
       button.onblur = () => button.style.outline = '';
       return {selector, button};
@@ -192,11 +292,18 @@ function installWakefoldPicker(send) {
       overlay = document.createElement('div');
       overlay.setAttribute('aria-hidden', 'true');
       overlay.style.cssText = 'all:initial;position:fixed;z-index:2147483647;pointer-events:none;' +
-        'box-sizing:border-box;border:2px ' + style + ' #a78bfa;border-radius:4px;';
+        'box-sizing:border-box;border:2px ' + style + ';border-radius:5px;';
+    }
+    overlay.style.borderColor = portraits?.accent || '#285d48';
+    if (style === 'dashed') {
+      overlay.style.opacity = '.68';
     }
     if (!overlay.isConnected) document.documentElement.append(overlay);
-    Object.assign(overlay.style, {left: rect.left + 'px', top: rect.top + 'px',
-      width: rect.width + 'px', height: rect.height + 'px'});
+    const radius = getComputedStyle(element).borderTopLeftRadius;
+    Object.assign(overlay.style, {left: rect.left - 4 + 'px', top: rect.top - 4 + 'px',
+      width: rect.width + 8 + 'px', height: rect.height + 8 + 'px',
+      borderRadius: 'max(6px, calc(' + radius + ' + 4px))',
+      boxShadow: '0 0 0 1px #0002, inset 0 0 0 1px #fff6'});
     return overlay;
   }
   function paint() {
@@ -207,6 +314,8 @@ function installWakefoldPicker(send) {
     const target = element && describe(element);
     if (!target) return;
     if (selected) resizeObserver.unobserve(selected);
+    clearTimeout(readTimer);
+    readTimer = undefined;
     selected = element;
     resizeObserver.observe(element);
     const rect = element.getBoundingClientRect();
@@ -229,11 +338,16 @@ function installWakefoldPicker(send) {
   addEventListener('pointermove', event => {
     if (!session) return;
     hovered = selectable(event.target);
+    if (destination && !still()) {
+      const {x, y, size} = destination;
+      gaze((event.clientX - x - size / 2) / 80, (event.clientY - y - size / 2) / 80);
+    }
     paint();
   }, true);
   addEventListener('pointerout', event => {
     if (!session || event.relatedTarget) return;
     hovered = undefined;
+    if (!readTimer) lookAtTarget();
     paint();
   }, true);
   for (const name of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu']) {
@@ -264,23 +378,22 @@ function installWakefoldPicker(send) {
   }, true);
   for (const name of ['resize', 'scroll']) addEventListener(name, scheduleLayout, true);
   return (next, nextPortraits, reduce, command, selectors = []) => {
-    portraits = nextPortraits;
-    if (reduce && !reduced) flight?.cancel();
-    reduced = reduce;
+    if (!command) portraits = nextPortraits;
+    if (reduced !== reduce) {
+      reduced = reduce;
+      motionPreference();
+    }
     if (session === next) {
-      if (!command && session) setPins(selectors);
-      if (selected && command?.selection === selection && command.type === 'resize') {
+      if (!command && session) {
+        setPins(selectors);
+        loadPortrait();
+      }
+      if (!selected || command?.selection !== selection) return;
+      if (command.type === 'resize') {
         editorHeight = clamp(command.height, 130, 260);
         scheduleLayout();
-      } else if (selected && command?.selection === selection && command.type === 'clear') {
-        resizeObserver.unobserve(selected);
-        hovered = selected = undefined;
-        paint();
-        positionPins();
-        dockNori(true);
-      } else {
-        faceNori(facing);
-      }
+      } else if (command.type === 'read') readNote();
+      else if (command.type === 'clear') release(command.saved);
       return;
     }
     session = next;
@@ -288,17 +401,12 @@ function installWakefoldPicker(send) {
     pageObserver?.disconnect();
     cancelAnimationFrame(layoutFrame);
     layoutFrame = 0;
-    flight?.cancel();
-    nori?.remove();
-    flight = nori = destination = hovered = selected = undefined;
+    leave();
+    hovered = selected = undefined;
     paint();
     setPins(session ? selectors : []);
     if (!session) return;
-    nori = document.createElement('img');
-    nori.setAttribute('aria-hidden', 'true');
-    nori.style.cssText = 'all:initial;position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;object-fit:contain;filter:drop-shadow(0 2px 2px #0003)';
-    document.documentElement.append(nori);
-    dockNori(true);
+    enter();
     resizeObserver = new ResizeObserver(scheduleLayout);
     resizeObserver.observe(document.documentElement);
     pageObserver = new MutationObserver(scheduleLayout);

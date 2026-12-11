@@ -66,7 +66,7 @@ function updateDashboard(state) {
 }
 
 window.setWakefoldReview = (...args) => {
-  reviewArgs = args;
+  if (!args[3]) reviewArgs = args;
   active?.contentWindow.postMessage({type: 'review-mode', args}, '*');
 };
 
