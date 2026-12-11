@@ -50,7 +50,13 @@ const MOUTH_Y: f32 = 10.;
 const MOUTH_W: f32 = 3.2;
 const BLUSH: f32 = 0.45;
 const ALWAYS_BLUSHING: f32 = 0.55;
-const SPARKLE: f32 = 0.85;
+
+/// Let a small portrait keep its expression as the sheet shrinks. Blend
+/// between sizes so the eyes don't pop during the hop into a conversation.
+fn eye_radii(scale: f32) -> (f32, f32) {
+    let small = ((0.9 - scale) / 0.45).clamp(0., 1.);
+    (EYE_W + small * 0.65, EYE_H + small * 0.5)
+}
 
 /// The paper's look: one sheet, one colour on both sides, and its ink.
 pub struct Rig {
@@ -394,6 +400,7 @@ impl Rig {
             .max(entrance.map_or(0., |e| 1. - e.eyes));
         let (fx, fy) = (s.face_x, FACE_Y + s.face_y);
         let at = |x: f32, y: f32| place(V3::new(x, y, 0.05));
+        let (eye_w, eye_h) = eye_radii(scale);
         let toward_right = s.curiosity.max(0.);
         let toward_left = (-s.curiosity).max(0.);
         let gaze = (s.tool * 2. + s.gaze_x, -s.tool + s.gaze_y);
@@ -411,8 +418,8 @@ impl Rig {
             };
             let ex = fx + side * EYE_GAP / 2. * s.eye_width + gaze.0;
             let ey = fy + lift + gaze.1;
-            let rx = EYE_W * s.eye_width;
-            let ry = (EYE_H * s.eye_height * stretch * (1. - s.tool * 0.08)).max(0.3)
+            let rx = eye_w * s.eye_width;
+            let ry = (eye_h * s.eye_height * stretch * (1. - s.tool * 0.08)).max(0.3)
                 * (1. - closed * 0.86);
             if closed > 0.55 {
                 // A closed eye is a soft curve, smiling when asleep.
@@ -427,16 +434,12 @@ impl Rig {
                 );
             } else {
                 pen.fill(&ellipse(&at, (ex, ey), (rx, ry)), Fill::Solid(ink));
-                // Catch-lights bring the eyes to life.
-                if ry > EYE_H * 0.45 {
-                    let r = rx.min(ry) * 0.34 * SPARKLE;
+                // A single glint stays legible at chat size.
+                if ry > eye_h * 0.45 {
+                    let r = rx.min(ry) * 0.345;
                     pen.fill(
                         &ellipse(&at, (ex - rx * 0.32, ey - ry * 0.38), (r, r)),
                         Fill::Solid(white(0.94)),
-                    );
-                    pen.fill(
-                        &ellipse(&at, (ex + rx * 0.3, ey + ry * 0.35), (r * 0.45, r * 0.45)),
-                        Fill::Solid(white(0.7)),
                     );
                 }
             }
@@ -1263,6 +1266,31 @@ mod tests {
         assert!(lit.r > mint.r && lit.b > mint.b, "light pales the paper");
         let chroma = |c: Rgba| (c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b)) / c.g;
         assert!(chroma(deep) > chroma(mint), "shade deepens the colour");
+    }
+
+    #[test]
+    fn portrait_eyes_keep_one_highlight_each_until_closed() {
+        let (w, h) = eye_radii(0.4);
+        assert!(w > EYE_W && h > EYE_H);
+        assert_eq!(eye_radii(1.), (EYE_W, EYE_H));
+        let rig = Rig::load();
+        let mut s = Snapshot::of(&Motion::new(Intent::default(), 0));
+        for (closed, glints) in [(0., 2), (1., 0)] {
+            s.closed = closed;
+            let mut pen = SvgPen {
+                body: String::new(),
+                next: 0,
+            };
+            rig.face(
+                &s,
+                None,
+                rgb(0),
+                0.4,
+                &|p| point(px(p.x), px(p.y)),
+                &mut pen,
+            );
+            assert_eq!(pen.body.matches("rgba(255,255,255,").count(), glints);
+        }
     }
 
     #[test]
