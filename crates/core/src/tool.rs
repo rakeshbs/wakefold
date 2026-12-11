@@ -313,6 +313,7 @@ impl ToolError {
         }
     }
 
+    #[cfg(feature = "derive")]
     pub(crate) fn before_execution(mut self) -> Self {
         self.rejected_before_execution = true;
         self
