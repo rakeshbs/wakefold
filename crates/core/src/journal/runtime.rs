@@ -1,8 +1,8 @@
 //! Runtime state that gates execution independently of conversation encoding.
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{JournalError, RunEvent};
+use super::{JournalError, JournalTransaction, RunEvent};
 use crate::{AgentId, RunId};
 
 pub(super) struct RuntimeStore<'a> {
@@ -72,4 +72,63 @@ impl<'a> RuntimeStore<'a> {
                 .map_err(|_| JournalError::InvalidWait("invalid saved chat time zone"))
         })
     }
+}
+
+pub(super) fn record_transition(
+    tx: &JournalTransaction<'_>,
+    run_id: RunId,
+    agent_id: AgentId,
+    sequence: u64,
+    event: &RunEvent,
+) -> Result<(), JournalError> {
+    let sql = tx.sql();
+    match event {
+        RunEvent::RunStarted(_) => {
+            sql.execute(
+                "UPDATE agent_runs SET status='runnable' WHERE run_id=?1",
+                [run_id],
+            )?;
+        }
+        RunEvent::MailboxMessageSent {
+            message_id,
+            to_agent_id,
+            payload,
+        } => {
+            crate::mailbox::record_sent_message(
+                tx,
+                message_id,
+                agent_id,
+                *to_agent_id,
+                crate::mailbox::MessageKind::Message,
+                payload,
+            )?;
+        }
+        RunEvent::WaitStarted(wait) => crate::wait::record_wait(tx, run_id, sequence, wait)?,
+        RunEvent::Woken { wait_id, .. } => crate::wait::clear_wait(tx, run_id, wait_id)?,
+        RunEvent::RunFinished(answer) => {
+            finish_run(tx, run_id, "completed")?;
+            crate::dynamic::finish(tx, agent_id, Ok(answer))?;
+        }
+        // The entire turn is retired together. No child outcome needs delivery.
+        RunEvent::RunStopped => finish_run(tx, run_id, "failed")?,
+        RunEvent::RunFailed(error) => {
+            finish_run(tx, run_id, "failed")?;
+            crate::dynamic::finish(tx, agent_id, Err(error))?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn finish_run(
+    tx: &JournalTransaction<'_>,
+    run_id: RunId,
+    status: &str,
+) -> Result<(), JournalError> {
+    tx.sql().execute(
+        "UPDATE agent_runs SET status=?2, wait_id=NULL, wait_kind=NULL,
+             wake_at_ms=NULL, wait_event_sequence=NULL WHERE run_id=?1",
+        params![run_id, status],
+    )?;
+    Ok(())
 }

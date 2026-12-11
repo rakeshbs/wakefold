@@ -10,87 +10,43 @@ use super::{WaitOn, WakeEvent, current_millis, deadline_millis};
 use crate::journal::JournalTransaction;
 use crate::{AgentId, JournalError, JsonValue, PendingWait, RunEvent, RunId, WorkspaceStore};
 
-pub(crate) fn record_transition(
+pub(crate) fn record_wait(
     tx: &JournalTransaction<'_>,
     run_id: RunId,
-    agent_id: AgentId,
     sequence: u64,
-    event: &RunEvent,
+    wait: &PendingWait,
 ) -> Result<(), JournalError> {
-    let sql = tx.sql();
-    match event {
-        RunEvent::RunStarted(_) => {
-            sql.execute(
-                "UPDATE agent_runs SET status='runnable' WHERE run_id=?1",
-                [run_id],
-            )?;
-        }
-        RunEvent::MailboxMessageSent {
-            message_id,
-            to_agent_id,
-            payload,
-        } => {
-            crate::mailbox::record_sent_message(
-                tx,
-                message_id,
-                agent_id,
-                *to_agent_id,
-                crate::mailbox::MessageKind::Message,
-                payload,
-            )?;
-        }
-        RunEvent::WaitStarted(wait) => {
-            let wake_at = match wait.on {
-                WaitOn::Timer { wake_at } => Some(
-                    deadline_millis(wake_at)
-                        .ok_or(JournalError::InvalidWait("timer deadline is out of range"))?,
-                ),
-                _ => None,
-            };
-            let updated = sql.execute(
-                "UPDATE agent_runs SET status='waiting', wait_id=?2, wait_kind=?3,
-                     wake_at_ms=?4, wait_event_sequence=?5 WHERE run_id=?1 AND status='runnable'",
-                params![run_id, wait.id, wait.on.source(), wake_at, sequence],
-            )?;
-            if updated == 0 {
-                return Err(JournalError::InvalidWait("run cannot start a wait"));
-            }
-        }
-        RunEvent::Woken { wait_id, .. } => {
-            let updated = sql.execute(
-                "UPDATE agent_runs SET status='runnable', wait_id=NULL, wait_kind=NULL,
-                     wake_at_ms=NULL, wait_event_sequence=NULL WHERE run_id=?1 AND wait_id=?2",
-                params![run_id, wait_id],
-            )?;
-            if updated == 0 {
-                return Err(JournalError::InvalidWait("no matching pending wait"));
-            }
-        }
-        RunEvent::RunFinished(answer) => {
-            finish_run(tx, run_id, "completed")?;
-            crate::dynamic::finish(tx, agent_id, Ok(answer))?;
-        }
-        // The entire turn is retired together. No child outcome needs delivery.
-        RunEvent::RunStopped => finish_run(tx, run_id, "failed")?,
-        RunEvent::RunFailed(error) => {
-            finish_run(tx, run_id, "failed")?;
-            crate::dynamic::finish(tx, agent_id, Err(error))?;
-        }
-        _ => {}
+    let wake_at = match wait.on {
+        WaitOn::Timer { wake_at } => Some(
+            deadline_millis(wake_at)
+                .ok_or(JournalError::InvalidWait("timer deadline is out of range"))?,
+        ),
+        _ => None,
+    };
+    let updated = tx.sql().execute(
+        "UPDATE agent_runs SET status='waiting', wait_id=?2, wait_kind=?3,
+             wake_at_ms=?4, wait_event_sequence=?5 WHERE run_id=?1 AND status='runnable'",
+        params![run_id, wait.id, wait.on.source(), wake_at, sequence],
+    )?;
+    if updated == 0 {
+        return Err(JournalError::InvalidWait("run cannot start a wait"));
     }
     Ok(())
 }
 
-fn finish_run(
+pub(crate) fn clear_wait(
     tx: &JournalTransaction<'_>,
     run_id: RunId,
-    status: &str,
+    wait_id: &str,
 ) -> Result<(), JournalError> {
-    tx.sql().execute(
-        "UPDATE agent_runs SET status=?2, wait_id=NULL, wait_kind=NULL,
-             wake_at_ms=NULL, wait_event_sequence=NULL WHERE run_id=?1",
-        params![run_id, status],
+    let updated = tx.sql().execute(
+        "UPDATE agent_runs SET status='runnable', wait_id=NULL, wait_kind=NULL,
+             wake_at_ms=NULL, wait_event_sequence=NULL WHERE run_id=?1 AND wait_id=?2",
+        params![run_id, wait_id],
     )?;
+    if updated == 0 {
+        return Err(JournalError::InvalidWait("no matching pending wait"));
+    }
     Ok(())
 }
 

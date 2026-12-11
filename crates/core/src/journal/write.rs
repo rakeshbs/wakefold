@@ -4,9 +4,9 @@ use std::cell::RefCell;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
+use super::runtime::record_transition;
 use super::{ConversationStore, JournalError, RunEvent, RuntimeStore};
 use crate::skill::DISPATCHER;
-use crate::wait::record_transition;
 use crate::workspace::WorkspaceSignals;
 use crate::{AgentId, RunId, TokenUsage, ToolCallId};
 

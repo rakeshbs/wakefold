@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::{AgentId, JsonValue, Tool, ToolContext, ToolError, ToolOutput, ToolRecovery, ToolSpec};
 
 mod store;
-pub(crate) use store::record_transition;
+pub(crate) use store::{clear_wait, record_wait};
 
 /// What must happen before a suspended tool call can return its result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

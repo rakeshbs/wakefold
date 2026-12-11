@@ -562,6 +562,75 @@ mod tests {
     }
 
     #[test]
+    fn child_completion_and_parent_wake_commit_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = WorkspaceStore::open(dir.path()).unwrap();
+        let chat = ChatId::new_v4();
+        let settings =
+            serde_json::from_value(json!({"model":"m","max_model_turns":5,"token_budget":100}))
+                .unwrap();
+        let (parent, root) = store
+            .queue_chat_turn(chat, "root", "delegate", &settings, None)
+            .unwrap();
+        let tx = JournalTransaction::begin(&mut store.connection, &store.signals).unwrap();
+        let child = spawn(&tx, parent, "child", "task").unwrap();
+        let child_run = serde_json::from_value(child["run_id"].clone()).unwrap();
+        tx.append(
+            root,
+            2,
+            &[RunEvent::WaitStarted(crate::PendingWait {
+                id: "wait-child".into(),
+                on: crate::WaitOn::ChildOutcome {
+                    from_agent_id: None,
+                },
+            })],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+
+        // Reject the child's event after its outcome has already woken the parent inside the transaction.
+        store
+            .connection
+            .execute_batch(
+                "CREATE TEMP TRIGGER interrupt_finish BEFORE INSERT ON run_events
+            WHEN json_extract(NEW.event_json, '$.kind')='run_finished'
+            BEGIN SELECT RAISE(ABORT, 'interrupted completion'); END;",
+            )
+            .unwrap();
+        let mut ready = store.signals.ready.subscribe();
+        let finish = |store: &mut WorkspaceStore| -> Result<(), JournalError> {
+            let tx = JournalTransaction::begin(&mut store.connection, &store.signals)?;
+            tx.append(child_run, 2, &[RunEvent::RunFinished("done".into())])?;
+            tx.commit()
+        };
+        assert!(finish(&mut store).is_err());
+        let runs = store.chat_runs(chat).unwrap();
+        assert_eq!(runs[0]["status"], "waiting");
+        assert_eq!(runs[1]["status"], "runnable");
+        assert!(store.run_mailbox(root, 0).unwrap().is_empty());
+        assert!(matches!(
+            ready.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+
+        store
+            .connection
+            .execute_batch("DROP TRIGGER interrupt_finish")
+            .unwrap();
+        finish(&mut store).unwrap();
+        assert_eq!(ready.try_recv().unwrap(), root);
+        assert_eq!(store.run_mailbox(root, 0).unwrap().len(), 1);
+        assert!(matches!(
+            finish(&mut store),
+            Err(JournalError::RunEnded { .. })
+        ));
+        assert!(matches!(
+            ready.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
     fn spawn_rolls_back_with_parent_result_and_checks_saved_parent_link() {
         let directory = tempfile::tempdir().unwrap();
         let mut store = WorkspaceStore::open(directory.path()).unwrap();
