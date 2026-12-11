@@ -14,7 +14,7 @@ use futures_util::future::{Either, select};
 use thiserror::Error;
 
 use crate::journal::DriverJournal;
-use crate::skill::{RunSkills, SkillCall};
+use crate::skill::RunSkills;
 use crate::{
     CancellationToken, Message, ModelRetryPolicy, ModelUpdate, PendingWait, Provider,
     ProviderError, RunEvent, RunJournal, RunWorkspace, Skill, TokenUsage, ToolCall, ToolCallId,
@@ -626,26 +626,11 @@ async fn drive(
             }
             Action::RunTool(call) => {
                 run.state.usage.check_budget(options.token_budget)?;
-                let call = match SkillCall::parse(call) {
-                    Ok(parsed) => parsed,
-                    Err(error) => {
-                        let rejection = tools::rejection(call, &call.name, error);
-                        run.commit([rejection]).await?;
-                        continue;
-                    }
-                };
-                if let Some(event) = run.before_tool(call)? {
-                    run.commit([event]).await?;
+                if matches!(run.phase, RunPhase::ToolPrepared { .. }) {
+                    run.execute_prepared_tool().await?;
                 } else {
-                    let outcome = tools::invoke_tool(
-                        &run.skills,
-                        call,
-                        &options,
-                        run.tool_call_key(),
-                        run.journal.is_some(),
-                    )
-                    .await?;
-                    run.commit_tool_outcome(outcome).await?;
+                    let event = run.prepare_tool(call)?;
+                    run.commit([event]).await?;
                 }
             }
             Action::Finish(answer) => {

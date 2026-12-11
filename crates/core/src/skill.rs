@@ -7,8 +7,8 @@ use std::sync::Arc;
 use serde_json::json;
 
 use crate::{
-    AgentId, JsonValue, ModelToolSpec, RunError, RunEvent, RunOptions, Tool, ToolCall, ToolContext,
-    ToolError, ToolOutput, ToolRecovery, ToolResult, ToolSpec, WaitOn,
+    JsonValue, ModelToolSpec, RunError, RunEvent, RunOptions, Tool, ToolCall, ToolContext,
+    ToolError, ToolOutput, ToolRecovery, ToolResult, ToolSpec,
 };
 
 /// A named group of tools the host can expose on demand or from the first model turn.
@@ -238,23 +238,6 @@ impl<'a> SkillCall<'a> {
     }
 }
 
-pub(crate) enum ToolExecution {
-    /// Start a child and return its ID.
-    SpawnAgent(String),
-    /// Check for a matching message without waiting.
-    CheckMailbox {
-        from_agent_id: Option<AgentId>,
-        completion_only: bool,
-    },
-    Completed(Vec<RunEvent>),
-    PublishArtifact(crate::ArtifactPublication),
-    Waiting(WaitOn),
-    SendMessage {
-        to_agent_id: AgentId,
-        payload: JsonValue,
-    },
-}
-
 struct AvailableSkill<'a> {
     tools: Vec<(ToolSpec, &'a dyn Tool)>,
     instructions: Option<&'a str>,
@@ -437,76 +420,46 @@ impl<'a> RunSkills<'a> {
         Ok(definitions)
     }
 
-    pub(crate) fn recovery(&self, call: SkillCall<'_>) -> Result<ToolRecovery, ToolError> {
-        let ToolTarget::Qualified { name, .. } = call.target else {
-            return Ok(LOADER_RECOVERY);
-        };
+    pub(crate) fn load_events(
+        &self,
+        call: &ToolCall,
+        options: &RunOptions,
+    ) -> Result<Vec<RunEvent>, ToolError> {
+        let name = load_name(&call.arguments)?;
+        let definitions = self.definitions(name, options)?;
+        let mut events = Vec::new();
+        if !self.is_loaded(name) {
+            events.push(RunEvent::SkillLoaded(name.to_owned()));
+        }
+        events.push(RunEvent::ToolCallCompleted(ToolResult::new(
+            call.id.clone(),
+            definitions,
+        )));
+        Ok(events)
+    }
+
+    fn handler(&self, name: &str) -> Result<(ToolRecovery, &'a dyn Tool), ToolError> {
         self.handlers
             .get(name)
-            .map(|(recovery, _)| *recovery)
+            .copied()
             .ok_or_else(|| ToolError::new(format!("tool {name} is unavailable to this agent")))
+    }
+
+    pub(crate) fn recovery(&self, call: SkillCall<'_>) -> Result<ToolRecovery, ToolError> {
+        match call.target {
+            ToolTarget::Loader => Ok(LOADER_RECOVERY),
+            ToolTarget::Qualified { name, .. } => Ok(self.handler(name)?.0),
+        }
     }
 
     pub(crate) async fn call(
         &self,
-        call: SkillCall<'_>,
+        name: &str,
+        arguments: &JsonValue,
         context: ToolContext,
-        options: &RunOptions,
-    ) -> Result<ToolExecution, ToolError> {
-        let mut events = Vec::new();
-        let value = match call.target {
-            ToolTarget::Loader => {
-                let name = load_name(&call.raw.arguments).map_err(ToolError::before_execution)?;
-                let definitions = self
-                    .definitions(name, options)
-                    .map_err(ToolError::before_execution)?;
-                if !self.is_loaded(name) {
-                    events.push(RunEvent::SkillLoaded(name.to_owned()));
-                }
-                definitions
-            }
-            ToolTarget::Qualified { name, arguments } => {
-                let (_, handler) = self.handlers.get(name).ok_or_else(|| {
-                    ToolError::new(format!("tool {name} is unavailable to this agent"))
-                })?;
-                match handler.call_with_output(context, arguments).await? {
-                    ToolOutput::Value(value) => value,
-                    ToolOutput::SpawnAgent(task) => return Ok(ToolExecution::SpawnAgent(task)),
-                    ToolOutput::CheckMailbox {
-                        from_agent_id,
-                        completion_only,
-                    } => {
-                        return Ok(ToolExecution::CheckMailbox {
-                            from_agent_id,
-                            completion_only,
-                        });
-                    }
-                    ToolOutput::PublishArtifact(publication) => {
-                        return Ok(ToolExecution::PublishArtifact(publication));
-                    }
-                    ToolOutput::Wait(WaitOn::ToolApproval { .. }) => {
-                        return Err(ToolError::new(
-                            "tool approval must be requested by a grant before dispatch",
-                        ));
-                    }
-                    ToolOutput::Wait(on) => return Ok(ToolExecution::Waiting(on)),
-                    ToolOutput::SendMessage {
-                        to_agent_id,
-                        payload,
-                    } => {
-                        return Ok(ToolExecution::SendMessage {
-                            to_agent_id,
-                            payload,
-                        });
-                    }
-                }
-            }
-        };
-        events.push(RunEvent::ToolCallCompleted(ToolResult::new(
-            call.raw.id.clone(),
-            value,
-        )));
-        Ok(ToolExecution::Completed(events))
+    ) -> Result<ToolOutput, ToolError> {
+        let (_, handler) = self.handler(name)?;
+        handler.call_with_output(context, arguments).await
     }
 
     pub(crate) fn is_loaded(&self, name: &str) -> bool {

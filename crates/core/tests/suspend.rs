@@ -174,6 +174,33 @@ impl Tool for ExternalWait {
 }
 
 #[test]
+fn a_handler_cannot_request_tool_approval_after_dispatch() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = WorkspaceStore::open(root.path()).unwrap();
+    let tool = ExternalWait(WaitOn::ToolApproval {
+        tool_name: "test.wait".into(),
+        arguments: json!({}),
+    });
+    let provider = Workflow {
+        tool: "test.wait",
+        result: None,
+    };
+    assert!(matches!(
+        run(&mut store, &provider, &tool),
+        Err(RunError::Tool { name, .. }) if name == "test.wait"
+    ));
+    let events = store
+        .open_journal(CHAT, "run")
+        .unwrap()
+        .load_after(0)
+        .unwrap();
+    assert!(matches!(
+        events.last().unwrap().event,
+        RunEvent::ToolCallPrepared { .. }
+    ));
+}
+
+#[test]
 fn external_events_only_resolve_matching_waits_once() {
     for (on, event, payload) in [
         (

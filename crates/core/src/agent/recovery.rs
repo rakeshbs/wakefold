@@ -200,13 +200,6 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
         })
     }
 
-    pub fn tool_call_key(&self) -> Option<&str> {
-        match &self.phase {
-            RunPhase::ToolPrepared { tool_call_key, .. } => Some(tool_call_key),
-            _ => None,
-        }
-    }
-
     pub async fn compact(
         &mut self,
         compaction: Compaction,
