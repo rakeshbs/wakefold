@@ -20,6 +20,13 @@ pub(super) struct Draft {
 }
 
 impl Draft {
+    fn is_idle_and_empty(&self, cx: &App) -> bool {
+        !self.sending
+            && self.changing_pause.is_none()
+            && self.error.is_none()
+            && self.input.read(cx).text().is_empty()
+    }
+
     pub(super) fn send_failed(&self) -> bool {
         self.error.is_some()
     }
@@ -295,6 +302,34 @@ impl Servers {
     pub(super) fn current_draft(&self) -> Option<&Draft> {
         self.conversation.drafts.get(&self.draft_key()?)
     }
+
+    pub(super) fn reset_chat_view(&mut self, next: Option<Uuid>, cx: &App) {
+        // The outgoing draft still belongs to the previous server and chat here.
+        if let Some(key) = self.draft_key()
+            && self
+                .conversation
+                .drafts
+                .get(&key)
+                .is_some_and(|draft| draft.is_idle_and_empty(cx))
+            && self.pending_request(&key.0, key.1).is_none()
+            && !self.busy()
+        {
+            self.conversation.drafts.remove(&key);
+        }
+        self.chat = next;
+        self.run = None;
+        self.runs.clear();
+        self.events.clear();
+        self.welcomed = None;
+        self.busy_seen = None;
+        self.conversation.reset_view();
+        self.dock.clear();
+        self.dashboard.reset();
+        self.artifacts = Default::default();
+        self.google_docs = Default::default();
+        self.review = None;
+    }
+
     pub(super) fn ensure_draft(&mut self, cx: &mut Context<Self>) {
         if let Some(key) = self.draft_key() {
             self.conversation
@@ -2233,6 +2268,66 @@ mod tests {
             );
             assert!(long.right() < conversation.right(), "fit at width {width}");
         }
+    }
+
+    #[gpui::test]
+    fn switching_chats_drops_only_idle_empty_drafts(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut s = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
+            s.load = None;
+            s
+        });
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                for _ in 0..20 {
+                    s.select_chat(Uuid::new_v4(), cx);
+                }
+                assert_eq!(s.conversation.drafts.len(), 1);
+                let written = s.chat.unwrap();
+                s.current_draft().unwrap().input.update(cx, |input, cx| {
+                    *input = TextInput::prefilled("Message", "Keep this".into(), cx);
+                });
+                let pending = Uuid::new_v4();
+                s.select_chat(pending, cx);
+                s.profiles
+                    .pending_requests
+                    .entry(LOCAL.into())
+                    .or_default()
+                    .insert(pending, Uuid::new_v4());
+                let failed = Uuid::new_v4();
+                s.select_chat(failed, cx);
+                s.conversation
+                    .drafts
+                    .get_mut(&(LOCAL.into(), failed))
+                    .unwrap()
+                    .error = Some("failure".into());
+                let pausing = Uuid::new_v4();
+                s.select_chat(pausing, cx);
+                s.conversation
+                    .drafts
+                    .get_mut(&(LOCAL.into(), pausing))
+                    .unwrap()
+                    .changing_pause = Some(true);
+                s.select_chat(written, cx);
+                assert_eq!(
+                    s.current_draft().unwrap().input.read(cx).text(),
+                    "Keep this"
+                );
+                assert_eq!(s.conversation.drafts.len(), 4);
+                s.select_chat(Uuid::new_v4(), cx);
+                s.connect(
+                    Profile::remote("Other", "https://home.example").unwrap(),
+                    cx,
+                );
+                s.load = None;
+                assert_eq!(s.conversation.drafts.len(), 4);
+            })
+        });
     }
 
     #[gpui::test]

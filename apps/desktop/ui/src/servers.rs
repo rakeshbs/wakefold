@@ -257,6 +257,8 @@ impl Servers {
         }
     }
     fn connect(&mut self, profile: Profile, cx: &mut Context<Self>) {
+        let chat = self.profiles.locations.get(&profile.url).map(|l| l.chat_id);
+        self.reset_chat_view(chat, cx);
         self.chat_models.clear();
         self.history = None;
         self.home.leave();
@@ -265,22 +267,10 @@ impl Servers {
         self.save = None;
         self.client = None;
         self.form = None;
-        self.artifacts = Default::default();
         self.mcp = None;
         self.connections = None;
         self.chats.clear();
-        self.runs.clear();
-        self.events.clear();
         self.approvals.clear();
-        self.chat = self.profiles.locations.get(&profile.url).map(|l| l.chat_id);
-        self.welcomed = None;
-        self.run = None;
-        self.busy_seen = None;
-        self.conversation.reset_view();
-        self.dock.clear();
-        self.dashboard.reset();
-        self.google_docs = Default::default();
-        self.review = None;
         self.active = profile.clone();
         self.ensure_draft(cx);
         self.status = Status::Connecting;
@@ -692,18 +682,7 @@ impl Servers {
         self.connections = None;
 
         if self.chat != Some(id) {
-            self.artifacts = Default::default();
-            self.dock.clear();
-            self.dashboard.reset();
-            self.google_docs = Default::default();
-            self.review = None;
-            self.chat = Some(id);
-            self.welcomed = None;
-            self.run = None;
-            self.runs.clear();
-            self.events.clear();
-            self.busy_seen = None;
-            self.conversation.reset_view();
+            self.reset_chat_view(Some(id), cx);
             self.remember_chat(None);
             self.watch(cx);
         }
