@@ -207,3 +207,22 @@ test("Nori waits in place while applying and releases the page until editing res
   await frame.locator("#last").click();
   await page.waitForFunction(() => window.messages.at(-1).selection === 2);
 });
+
+test("the editor leaves a nearby numbered pin readable and clickable", async t => {
+  const {page, frame} = await preview(t);
+  await frame.locator("#first").evaluate(button => {
+    button.style.left = "200px";
+    button.style.top = "300px";
+  });
+  await page.evaluate(id => window.setWakefoldReview(id, {}, false, null, ["#first"]), session);
+  const pin = frame.getByRole("button", {name:"Edit note 1"});
+  await pin.waitFor();
+  await frame.locator("#last").click();
+  await page.waitForFunction(() => window.messages.length);
+  const { bounds } = await last(page);
+  const box = await pin.boundingBox();
+  assert.ok(box.x + box.width <= bounds.left * 770);
+  await pin.click();
+  await page.waitForFunction(() => window.messages.at(-1).selection === 2);
+  assert.equal((await last(page)).target.selector, "#first");
+});

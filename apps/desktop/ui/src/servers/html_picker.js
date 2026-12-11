@@ -205,9 +205,9 @@ function installWakefoldPicker(send) {
     layoutFrame = 0;
     if (!session) return;
     paint();
-    positionPins();
+    const bounds = selected && position(flight?.playState === 'running');
+    positionPins(bounds);
     if (!selected) { rest(); return; }
-    const bounds = position(flight?.playState === 'running');
     if (!bounds) {
       nori.style.visibility = 'hidden';
       flight?.cancel();
@@ -242,8 +242,15 @@ function installWakefoldPicker(send) {
     });
     scheduleLayout();
   }
-  function positionPins() {
-    const placed = [];
+  function positionPins(bounds) {
+    const occupied = [];
+    if (bounds) occupied.push({
+      x: bounds.left * innerWidth, y: bounds.top * innerHeight,
+      w: bounds.width * innerWidth, h: bounds.height * innerHeight
+    });
+    const free = ({x, y}) => !occupied.some(p =>
+      x < p.x + p.w + 2 && x + 26 > p.x && y < p.y + p.h + 2 && y + 26 > p.y);
+
     for (const pin of pins) {
       const {selector, button} = pin;
       if (!pin.target?.isConnected) {
@@ -255,12 +262,18 @@ function installWakefoldPicker(send) {
         button.remove();
         continue;
       }
-      const x = clamp(r.right - 12, 2, innerWidth - 26);
-      let y = clamp(r.top - 12, 2, innerHeight - 26);
-      const step = y < innerHeight / 2 ? 25 : -25;
-      while (placed.some(p => Math.abs(x - p.x) < 25 && Math.abs(y - p.y) < 25) &&
-             y + step >= 2 && y + step <= innerHeight - 26) y += step;
-      placed.push({x, y});
+      // Prefer the upper-right corner. Try the other corners when the card
+      // or another pin would obscure the number.
+      const corners = [[r.right, r.top], [r.left, r.top], [r.right, r.bottom], [r.left, r.bottom]];
+      const point = corners.map(([x,y]) => ({
+        x: clamp(x - 12, 2, innerWidth - 26), y: clamp(y - 12, 2, innerHeight - 26)
+      })).find(free);
+      if (!point) {
+        button.remove();
+        continue;
+      }
+      const {x, y} = point;
+      occupied.push({x, y, w:24, h:24});
       button.style.left = x + 'px';
       button.style.top = y + 'px';
       if (!button.isConnected) document.documentElement.append(button);
@@ -339,9 +352,9 @@ function installWakefoldPicker(send) {
       : {x: .5, y: .5};
     selection++;
     editorHeight = 138;
-    positionPins();
     paint();
     const bounds = position(true);
+    positionPins(bounds);
     lastBounds = JSON.stringify(bounds);
     send({type: 'review-target', session, selection, target, bounds});
   }
