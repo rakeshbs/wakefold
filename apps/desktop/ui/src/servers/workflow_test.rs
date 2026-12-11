@@ -80,9 +80,10 @@ fn reopen_chat_and_restart_daemon() -> Result<()> {
     let address = until_file(&d.join("listen"), &mut first_daemon)?;
     let port = address.parse::<std::net::SocketAddr>()?.port();
     let mut profiles = Profiles::default();
-    profiles.remember(Profile::remote(
+    profiles.remember(Profile::remote_with_ca(
         "Test daemon",
         &format!("https://localhost:{port}"),
+        Some(d.join("ca.pem")),
     )?);
     profiles.save(&d.join("servers.json"))?;
     ensure!(
@@ -189,7 +190,7 @@ fn chat_window(cx: &mut TestAppContext) {
             Servers::with_settings(Runtime::new().unwrap(), Some(d.join("servers.json")), cx);
         // GPUI's test platform has no Keychain. Use the same TLS client with a fixture credential.
         s.load = None;
-        s.client = Some(Daemon::new(&s.active, Some(TOKEN), Some(&d.join("ca.pem"))).unwrap());
+        s.client = Some(Servers::client(&s.active, Some(TOKEN)).unwrap());
         s.watch(cx);
         s
     });

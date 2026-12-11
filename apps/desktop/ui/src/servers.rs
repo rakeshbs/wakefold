@@ -761,8 +761,12 @@ impl Servers {
         if form.saving {
             return;
         }
-        let mut profile = match Profile::remote(form.name.read(cx).text(), form.url.read(cx).text())
-        {
+        let ca_file = form.ca_file.read(cx).text().trim();
+        let profile = match Profile::remote_with_ca(
+            form.name.read(cx).text(),
+            form.url.read(cx).text(),
+            (!ca_file.is_empty()).then(|| PathBuf::from(ca_file)),
+        ) {
             Ok(p) => p,
             Err(e) => {
                 form.error = Some(e.to_string());
@@ -775,16 +779,6 @@ impl Servers {
             cx.notify();
             return;
         };
-        let ca_file = form.ca_file.read(cx).text().trim();
-        if !ca_file.is_empty() {
-            let ca_file = PathBuf::from(ca_file);
-            if !ca_file.is_absolute() {
-                form.error = Some("Enter an absolute path to the CA certificate.".into());
-                cx.notify();
-                return;
-            }
-            profile.ca_file = Some(ca_file);
-        }
         form.saving = true;
         form.error = None;
         cx.notify();

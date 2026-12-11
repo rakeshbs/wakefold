@@ -32,6 +32,14 @@ impl Profile {
         }
     }
     pub fn remote(name: &str, address: &str) -> Result<Self> {
+        Self::remote_with_ca(name, address, None)
+    }
+
+    pub(crate) fn remote_with_ca(
+        name: &str,
+        address: &str,
+        ca_file: Option<PathBuf>,
+    ) -> Result<Self> {
         let name = name.trim();
         ensure!(!name.is_empty(), "Enter a server name.");
         let url = Url::parse(address.trim()).context("Enter an HTTPS server address.")?;
@@ -45,10 +53,14 @@ impl Profile {
                 && url.fragment().is_none(),
             "Use an HTTPS address with a host and optional port."
         );
+        ensure!(
+            ca_file.as_deref().is_none_or(Path::is_absolute),
+            "Enter an absolute path to the CA certificate."
+        );
         Ok(Self {
             name: name.into(),
             url: url.to_string(),
-            ca_file: None,
+            ca_file,
         })
     }
     pub fn credential_key(&self) -> String {
@@ -167,7 +179,7 @@ impl Profiles {
         let mut saved: Self =
             serde_json::from_slice(&bytes).context("Could not read saved server settings.")?;
         for p in &mut saved.servers {
-            *p = Profile::remote(&p.name, &p.url)?;
+            *p = Profile::remote_with_ca(&p.name, &p.url, p.ca_file.take())?;
         }
         Ok(saved)
     }
@@ -193,10 +205,29 @@ impl Profiles {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn server_certificate_survives_profile_reload() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("servers.json");
+        let mut profiles = Profiles::default();
+        let mut server = Profile::remote("Home", "https://home.example")?;
+        let ca = directory.path().join("private.pem");
+        server.ca_file = Some(ca.clone());
+        profiles.remember(server);
+        profiles.save(&path)?;
+        assert_eq!(Profiles::load(&path)?.servers[0].ca_file, Some(ca));
+
+        profiles.servers[0].ca_file = Some("relative.pem".into());
+        profiles.save(&path)?;
+        assert!(Profiles::load(&path).is_err());
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn reply_choices_survive_reload_and_reset_only_the_intended_card() -> Result<()> {
         let directory = tempfile::tempdir()?;
