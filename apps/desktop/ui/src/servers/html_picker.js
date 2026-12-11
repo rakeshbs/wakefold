@@ -93,6 +93,7 @@ function installWakefoldPicker(send) {
     layoutFrame = 0;
     if (!session) return;
     paint();
+    positionPins();
     if (!selected) { dockNori(false); return; }
     const bounds = position(flight?.playState === 'running');
     if (!bounds) {
@@ -109,10 +110,52 @@ function installWakefoldPicker(send) {
   function scheduleLayout() {
     if (session && !layoutFrame) layoutFrame = requestAnimationFrame(layout);
   }
+  // Only selectors cross into the artifact. The trusted editor owns the notes.
+  let pins = [];
+  function setPins(selectors) {
+    for (const {button} of pins) button.remove();
+    pins = selectors.map((selector, index) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = String(index + 1);
+      button.setAttribute('aria-label', 'Edit note ' + (index + 1));
+      button.style.cssText = 'all:initial;position:fixed;z-index:2147483647;display:grid;place-items:center;' +
+        'width:20px;height:20px;border:2px solid white;border-radius:50%;cursor:pointer;' +
+        'background:#235e50;color:white;font:600 12px system-ui;box-shadow:0 1px 5px #0003';
+      button.onfocus = () => button.style.outline = '2px solid #235e50';
+      button.onblur = () => button.style.outline = '';
+      return {selector, button};
+    });
+    scheduleLayout();
+  }
+  function positionPins() {
+    const placed = [];
+    for (const pin of pins) {
+      const {selector, button} = pin;
+      if (!pin.target?.isConnected) {
+        try { pin.target = document.querySelector(selector); } catch { button.remove(); continue; }
+      }
+      const r = pin.target?.getBoundingClientRect();
+      if (!r?.width || !r.height || r.bottom <= 0 || r.top >= innerHeight ||
+          r.right <= 0 || r.left >= innerWidth || pin.target === selected) {
+        button.remove();
+        continue;
+      }
+      const x = clamp(r.right - 12, 2, innerWidth - 26);
+      let y = clamp(r.top - 12, 2, innerHeight - 26);
+      const step = y < innerHeight / 2 ? 25 : -25;
+      while (placed.some(p => Math.abs(x - p.x) < 25 && Math.abs(y - p.y) < 25) &&
+             y + step >= 2 && y + step <= innerHeight - 26) y += step;
+      placed.push({x, y});
+      button.style.left = x + 'px';
+      button.style.top = y + 'px';
+      if (!button.isConnected) document.documentElement.append(button);
+    }
+  }
   const controls = 'a,button,input,select,textarea,label,summary,[role="button"],[role="link"]';
   const selectable = element => {
     if (!(element instanceof Element) || element === document.body || element === document.documentElement) return;
-    return element.closest(controls) || element;
+    return pins.find(pin => pin.button === element)?.target || element.closest(controls) || element;
   };
   const clean = text => (text || '').replace(/\s+/g, ' ').trim();
   const unique = (selector, element) => {
@@ -173,6 +216,7 @@ function installWakefoldPicker(send) {
       : {x: .5, y: .5};
     selection++;
     editorHeight = 138;
+    positionPins();
     paint();
     const bounds = position(true);
     lastBounds = JSON.stringify(bounds);
@@ -197,8 +241,10 @@ function installWakefoldPicker(send) {
       if (!session) return;
       consume(event);
       const element = selectable(event.target);
-      if (event.isTrusted && (name === 'click' ||
-          (name === 'pointerdown' && event.button === 0 && element?.matches(':disabled')))) {
+      // WebKit can suppress click after a cancelled pointerdown on a focused pin.
+      const press = name === 'pointerdown' && event.button === 0 &&
+        (element?.matches(':disabled') || pins.some(pin => pin.button === event.target));
+      if (event.isTrusted && (name === 'click' || press)) {
         select(element, event);
       }
     }, true);
@@ -217,11 +263,12 @@ function installWakefoldPicker(send) {
     paint();
   }, true);
   for (const name of ['resize', 'scroll']) addEventListener(name, scheduleLayout, true);
-  return (next, nextPortraits, reduce, command) => {
+  return (next, nextPortraits, reduce, command, selectors = []) => {
     portraits = nextPortraits;
     if (reduce && !reduced) flight?.cancel();
     reduced = reduce;
     if (session === next) {
+      if (!command && session) setPins(selectors);
       if (selected && command?.selection === selection && command.type === 'resize') {
         editorHeight = clamp(command.height, 130, 260);
         scheduleLayout();
@@ -229,6 +276,7 @@ function installWakefoldPicker(send) {
         resizeObserver.unobserve(selected);
         hovered = selected = undefined;
         paint();
+        positionPins();
         dockNori(true);
       } else {
         faceNori(facing);
@@ -244,6 +292,7 @@ function installWakefoldPicker(send) {
     nori?.remove();
     flight = nori = destination = hovered = selected = undefined;
     paint();
+    setPins(session ? selectors : []);
     if (!session) return;
     nori = document.createElement('img');
     nori.setAttribute('aria-hidden', 'true');

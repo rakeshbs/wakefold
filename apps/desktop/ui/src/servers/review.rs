@@ -39,18 +39,57 @@ pub(super) struct Review {
 }
 
 impl Review {
+    fn note_index(&self, selector: &str) -> Option<usize> {
+        self.notes
+            .iter()
+            .position(|n| n.target.selector == selector)
+    }
+
+    pub(super) fn selectors(&self) -> impl Iterator<Item = &str> + Clone {
+        self.notes.iter().map(|n| n.target.selector.as_str())
+    }
+
     fn save_note(&mut self) {
-        let change = self.input.trim();
-        if change.is_empty() || self.notes.len() == MAX_NOTES {
+        let Some(target) = self.target.take() else {
+            return;
+        };
+        let input = std::mem::take(&mut self.input);
+        let change = input.trim();
+        if change.is_empty() {
             return;
         }
-        if let Some(target) = self.target.take() {
-            self.notes.push(Note {
-                target,
-                change: change.to_owned(),
-            });
-            self.input.clear();
+        let note = Note {
+            target,
+            change: change.to_owned(),
+        };
+        if let Some(i) = self.note_index(&note.target.selector) {
+            self.notes[i] = note;
+        } else if self.notes.len() < MAX_NOTES {
+            self.notes.push(note);
         }
+    }
+
+    fn remove_note(
+        &mut self,
+        index: usize,
+        html: &mut html::HtmlSurface,
+        cx: &mut Context<Servers>,
+    ) {
+        if self.request.is_some() || index >= self.notes.len() {
+            return;
+        }
+        let removed = self.notes.remove(index);
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|t| t.selector == removed.target.selector)
+        {
+            self.target = None;
+            self.input.clear();
+            #[cfg(target_os = "macos")]
+            html.cancel_dialog(cx);
+        }
+        cx.notify();
     }
 }
 
@@ -74,8 +113,6 @@ impl Servers {
                 review.session = Uuid::new_v4();
             } else {
                 review.save_note();
-                review.target = None;
-                review.input.clear();
             }
         } else {
             if self.review.as_ref().is_some_and(|r| r.request.is_some()) {
@@ -112,22 +149,25 @@ impl Servers {
             return;
         };
         review.save_note();
-        if review.notes.len() == MAX_NOTES {
-            self.html.clear_dialog(selection, cx);
+        let existing = review
+            .note_index(&target.selector)
+            .map(|i| review.notes[i].change.as_str());
+        if existing.is_none() && review.notes.len() == MAX_NOTES {
+            self.html.clear_dialog(selection, false, cx);
             cx.notify();
             return;
         }
-        review.input.clear();
-        review.target = None;
         match self
             .html
-            .open_dialog(selection, &target.label, bounds, window, cx)
+            .open_dialog(selection, &target.label, existing, bounds, window, cx)
         {
             Ok(()) => {
+                review.input = existing.unwrap_or_default().to_owned();
                 review.target = Some(target);
                 review.status = None;
             }
             Err(error) => {
+                self.html.clear_dialog(selection, false, cx);
                 eprintln!("Open artifact review dialogue: {error}");
                 review.status = Some("Couldn’t open the note. Select the element again.");
             }
@@ -154,12 +194,21 @@ impl Servers {
             html::DialogAction::Save { text } => {
                 review.input = text;
                 review.save_note();
-                self.html.clear_dialog(selection, cx);
+                self.html.clear_dialog(selection, true, cx);
+            }
+            html::DialogAction::Remove => {
+                if let Some(i) = review
+                    .target
+                    .as_ref()
+                    .and_then(|t| review.note_index(&t.selector))
+                {
+                    review.remove_note(i, &mut self.html, cx);
+                }
             }
             html::DialogAction::Cancel => {
                 review.target = None;
                 review.input.clear();
-                self.html.clear_dialog(selection, cx);
+                self.html.clear_dialog(selection, false, cx);
             }
         }
         cx.notify();
@@ -351,12 +400,8 @@ impl Servers {
                                 )
                                 .on_click(cx.listener(
                                     move |s, _, _, cx| {
-                                        if let Some(review) = &mut s.review
-                                            && review.request.is_none()
-                                            && i < review.notes.len()
-                                        {
-                                            review.notes.remove(i);
-                                            cx.notify();
+                                        if let Some(review) = &mut s.review {
+                                            review.remove_note(i, &mut s.html, cx);
                                         }
                                     },
                                 )),
@@ -384,4 +429,42 @@ fn review_prompt(file: &crate::connection::ArtifactRevision, notes: &[Note]) -> 
         serde_json::json!(file.filename),
         notes
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_note_keeps_its_number_even_when_full() {
+        let mut review = Review {
+            panel: Panel::File(42, 1),
+            session: Uuid::new_v4(),
+            open: true,
+            input: String::new(),
+            target: None,
+            notes: Vec::new(),
+            request: None,
+            status: None,
+        };
+        let mut save = |i: usize, change: &str| {
+            review.target = Some(ElementTarget {
+                selector: format!("#item{i}"),
+                label: format!("Item {i}"),
+                tag: "button".into(),
+            });
+            review.input = change.into();
+            review.save_note();
+        };
+        for i in 0..=MAX_NOTES {
+            save(i, "Enlarge");
+        }
+        save(1, "  Move up ");
+        save(2, " ");
+        assert_eq!(review.notes.len(), MAX_NOTES);
+        assert_eq!(review.note_index("#item1"), Some(1));
+        assert_eq!(review.notes[1].change, "Move up");
+        assert_eq!(review.notes[2].change, "Enlarge");
+        assert!(review.target.is_none() && review.input.is_empty());
+    }
 }

@@ -23,6 +23,7 @@
     border:0; border-radius:7px; color:inherit; background:transparent; cursor:pointer }
   button:hover:not(:disabled) { filter:brightness(.94); background-color:var(--border) }
   button[type=submit], button[type=submit]:hover:not(:disabled) { background:var(--accent); color:var(--on-accent); border-color:transparent }
+  #remove { margin-right:auto; color:var(--muted) }
   button:disabled { opacity:.5; cursor:default }
   @media (prefers-reduced-motion:no-preference) {
     form.motion { animation:arrive 155ms cubic-bezier(.2,.75,.3,1) both }
@@ -33,15 +34,22 @@
 <form role="dialog" aria-label="Edit selected element" aria-describedby="target">
   <div id="target"></div>
   <textarea aria-label="Describe your change" placeholder="Describe your change…"></textarea>
-  <footer><button type="button">Cancel</button><button type="submit" disabled>Save note</button></footer>
+  <footer><button type="button" id="remove" hidden>Remove</button><button type="button" id="cancel">Cancel</button><button type="submit" disabled>Save note</button></footer>
 </form>
 <script>
-  const {label, colors, reduced} = __DIALOG__;
+  const {label, note, colors, reduced} = __DIALOG__;
   for (const [name, value] of Object.entries(colors)) document.documentElement.style.setProperty('--' + name, value);
   const field = document.querySelector('textarea');
   const form = document.querySelector('form');
   form.classList.toggle('motion', !reduced);
   const save = document.querySelector('button[type=submit]');
+  const remove = document.getElementById('remove');
+  if (note) {
+    field.value = note;
+    save.disabled = false;
+    save.textContent = 'Update note';
+    remove.hidden = false;
+  }
   document.getElementById('target').textContent = label;
   const post = type => window.ipc.postMessage(JSON.stringify({type, text:field.value}));
   let lastHeight = 0;
@@ -61,7 +69,8 @@
   });
   new ResizeObserver(fit).observe(document.body);
   document.querySelector('form').onsubmit = event => { event.preventDefault(); if (field.value.trim()) post('save'); };
-  document.querySelector('button[type=button]').onclick = () => post('cancel');
+  remove.onclick = () => post('remove');
+  document.getElementById('cancel').onclick = () => post('cancel');
   field.onkeydown = event => {
     if (event.isComposing) return;
     if (event.key === 'Escape') { event.preventDefault(); post('cancel'); }

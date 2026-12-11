@@ -85,3 +85,42 @@ test("the private form grows, shrinks and handles keyboard save and cancel", asy
   await field.press("Escape");
   assert.equal((await last(page)).type, "cancel");
 });
+
+test("numbered pins follow the page, reopen the target and leave with edit mode", async t => {
+  const {page, frame} = await preview(t);
+  await page.evaluate(id => window.setWakefoldReview(id, {}, false, null, ["#first", "#last"]), session);
+  const first = frame.getByRole("button", {name:"Edit note 1"});
+  const second = frame.getByRole("button", {name:"Edit note 2"});
+  await first.waitFor();
+  const before = (await second.boundingBox()).y;
+  await frame.locator("body").evaluate(() => scrollTo(0, 100));
+  await first.waitFor({ state:"detached" });
+  assert.equal((await second.boundingBox()).y, before - 100);
+  await second.press("Enter");
+  await page.waitForFunction(() => window.messages.length);
+  const {selection, target} = await last(page);
+  assert.equal(target.selector, "#last");
+  await second.waitFor({state:"detached"});
+  await page.evaluate(([id, selection]) => window.setWakefoldReview(id, {}, false,
+    {type:"clear", selection}), [session, selection]);
+  await second.click();
+  await page.waitForFunction(() => window.messages.at(-1).selection === 2);
+  assert.equal((await last(page)).target.selector, "#last");
+  await page.evaluate(id => window.setWakefoldReview(id, {}, false, null, ["#last"]), session);
+  await page.evaluate(id => window.setWakefoldReview(id, {}, false, {type:"clear", selection:2}), session);
+  await first.waitFor();
+  await page.evaluate(() => window.setWakefoldReview(null));
+  await first.waitFor({state:"detached"});
+});
+
+test("saved notes can be updated or removed inside the private editor", async t => {
+  const page = await open(t, 292, 138);
+  const note = "Use <em> for emphasis";
+  const config = { label:"Headline", colors, note };
+  await page.setContent(read("review_dialog.html").replace("__DIALOG__", JSON.stringify(config)));
+  assert.equal(await page.locator("textarea").inputValue(), note);
+  await page.getByText("Update note").click();
+  assert.deepEqual(await last(page), {type:"save", text:note});
+  await page.getByText("Remove").click();
+  assert.equal((await last(page)).type, "remove");
+});

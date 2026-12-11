@@ -27,6 +27,7 @@ pub(in crate::servers) enum DialogAction {
     Input { text: String },
     Save { text: String },
     Cancel,
+    Remove,
     Resize { height: u16 },
 }
 
@@ -41,6 +42,7 @@ impl HtmlSurface {
         &mut self,
         selection: u64,
         label: &str,
+        note: Option<&str>,
         bounds: Option<DialogBounds>,
         window: &mut Window,
         cx: &mut Context<Servers>,
@@ -49,7 +51,7 @@ impl HtmlSurface {
         let session = self.picker_session.context("Missing edit session")?;
         let colors = crate::theme::palette(cx);
         let hex = |color: u32| format!("#{color:06x}");
-        let config = serde_json::json!({"label":label,"reduced":cx.reduce_motion(),"colors":{
+        let config = serde_json::json!({"label":label,"note":note,"reduced":cx.reduce_motion(),"colors":{
             "text":hex(colors.text), "muted":hex(colors.muted), "border":hex(colors.border),
             "accent":hex(colors.accent), "on-accent":hex(colors.on_accent), "surface":hex(colors.surface)
         }}).to_string().replace('<', "\\u003c");
@@ -134,9 +136,20 @@ impl HtmlSurface {
         self.update_picker(Some(PickerCommand::Resize { selection, height }), cx);
     }
 
-    pub(in crate::servers) fn clear_dialog(&mut self, selection: u64, cx: &mut Context<Servers>) {
+    pub(in crate::servers) fn cancel_dialog(&mut self, cx: &mut Context<Servers>) {
+        if let Some(dialog) = &self.dialog {
+            self.clear_dialog(dialog.selection, false, cx);
+        }
+    }
+
+    pub(in crate::servers) fn clear_dialog(
+        &mut self,
+        selection: u64,
+        saved: bool,
+        cx: &mut Context<Servers>,
+    ) {
         self.dismiss_dialog(cx);
-        self.update_picker(Some(PickerCommand::Clear { selection }), cx);
+        self.update_picker(Some(PickerCommand::Clear { selection, saved }), cx);
     }
 }
 

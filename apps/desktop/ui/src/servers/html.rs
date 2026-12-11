@@ -22,7 +22,7 @@ pub(super) use dialog::{DialogAction, DialogBounds};
 #[derive(serde::Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum PickerCommand {
-    Clear { selection: u64 },
+    Clear { selection: u64, saved: bool },
     Resize { selection: u64, height: u16 },
 }
 
@@ -96,6 +96,8 @@ pub(super) struct HtmlSurface {
     view_id: Option<Uuid>,
     #[cfg(target_os = "macos")]
     picker_session: Option<Uuid>,
+    #[cfg(target_os = "macos")]
+    pins: Vec<String>,
     #[cfg(target_os = "macos")]
     dialog: Option<dialog::ReviewDialog>,
     #[cfg(target_os = "macos")]
@@ -264,7 +266,12 @@ impl HtmlSurface {
         false
     }
 
-    pub(super) fn set_picker_session(&mut self, session: Option<Uuid>, cx: &mut Context<Servers>) {
+    pub(super) fn set_picker_session(
+        &mut self,
+        session: Option<Uuid>,
+        review: Option<&super::review::Review>,
+        cx: &mut Context<Servers>,
+    ) {
         #[cfg(target_os = "macos")]
         {
             use base64::Engine as _;
@@ -289,7 +296,17 @@ impl HtmlSurface {
                     },
                 ));
             }
-            if self.picker_session != session || refresh || self.reduced != cx.reduce_motion() {
+            let selectors = session
+                .and(review)
+                .into_iter()
+                .flat_map(super::review::Review::selectors);
+            let changed = !self.pins.iter().map(String::as_str).eq(selectors.clone());
+            if self.picker_session != session
+                || refresh
+                || changed
+                || self.reduced != cx.reduce_motion()
+            {
+                self.pins = selectors.map(str::to_owned).collect();
                 if self.picker_session != session {
                     self.dismiss_dialog(cx);
                 }
@@ -299,7 +316,7 @@ impl HtmlSurface {
             }
         }
         #[cfg(not(target_os = "macos"))]
-        let _ = (session, cx);
+        let _ = (session, review, cx);
     }
 
     #[cfg(target_os = "macos")]
@@ -309,7 +326,13 @@ impl HtmlSurface {
                 .picker_session
                 .and(self.portraits.as_ref())
                 .map(|(_, portraits)| portraits);
-            let args = serde_json::json!([self.picker_session, portraits, self.reduced, command]);
+            let args = serde_json::json!([
+                self.picker_session,
+                portraits,
+                self.reduced,
+                command,
+                self.pins
+            ]);
             let script = format!("window.setWakefoldReview?.(...{args})");
             let _ = view.update(cx, |view, _| view.raw().evaluate_script(&script));
         }

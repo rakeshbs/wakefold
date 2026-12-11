@@ -1553,7 +1553,8 @@ impl Render for Servers {
             window,
             cx,
         );
-        self.html.set_picker_session(review_session, cx);
+        self.html
+            .set_picker_session(review_session, self.review.as_ref(), cx);
         let title = if self.connections.is_some() {
             "Connections".into()
         } else if self.home.visible {
