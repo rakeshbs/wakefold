@@ -70,6 +70,60 @@ pub(crate) fn row() -> Div {
     div().flex().items_center()
 }
 
+/// The inspector shares the live row's portrait, name and status alignment.
+pub(crate) fn agent_header(
+    colors: Palette,
+    portrait: impl IntoElement,
+    name: impl Into<SharedString>,
+    status: Div,
+) -> Div {
+    row()
+        .w_full()
+        .min_w_0()
+        .gap_3()
+        .pb_4()
+        .border_b_1()
+        .border_color(rgb(colors.border))
+        .child(portrait)
+        .child(
+            heading(colors, name, text::TITLE)
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+        )
+        .child(status)
+}
+
+/// A finished assignment takes one line in the activity log.
+pub(crate) fn agent_link(
+    id: String,
+    colors: Palette,
+    name: &str,
+    task: &str,
+    outcome: &str,
+    icon: Icon,
+    ink: u32,
+) -> Stateful<Div> {
+    hit(id)
+        .role(gpui::Role::Button)
+        .aria_label(format!("Open {name}, {task}, {outcome}"))
+        .w_full()
+        .min_w_0()
+        .h(px(height::ROW))
+        .px_2()
+        .gap_2()
+        .hover(move |s| s.bg(rgb(colors.tint)))
+        .child(icon.draw(14., ink))
+        .child(heading(colors, name.to_owned(), text::SMALL).flex_none())
+        .child(
+            label(task.to_owned(), text::SMALL, colors.muted)
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+        )
+        .child(Icon::Right.draw(12., colors.secondary))
+}
+
 /// Anchors the message and its avatar to the right edge of the conversation.
 pub(crate) fn user_message(content: impl IntoElement, colors: Palette) -> Div {
     row()

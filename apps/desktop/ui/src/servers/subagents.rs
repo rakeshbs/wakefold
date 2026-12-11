@@ -218,27 +218,15 @@ impl Servers {
             "stopped" => (Icon::Stop, colors.secondary),
             _ => (Icon::Check, colors.accent),
         };
-        hit(format!("child-result-{id}"))
-            .role(gpui::Role::Button)
-            .aria_label(format!(
-                "Open {name}, {task}, {}",
-                self.phase(child).label()
-            ))
-            .w_full()
-            .min_w_0()
-            .h(px(height::ROW))
-            .px_2()
-            .gap_2()
-            .hover(move |s| s.bg(rgb(colors.tint)))
-            .child(icon.draw(14., ink))
-            .child(heading(colors, name, text::SMALL).flex_none())
-            .child(
-                label(task.to_owned(), text::SMALL, colors.muted)
-                    .flex_1()
-                    .min_w_0()
-                    .truncate(),
-            )
-            .child(Icon::Right.draw(12., colors.secondary))
-            .on_click(cx.listener(move |s, _, _, cx| s.open_panel(Panel::Child(id), cx)))
+        agent_link(
+            format!("child-result-{id}"),
+            colors,
+            &name,
+            task,
+            &self.phase(child).label(),
+            icon,
+            ink,
+        )
+        .on_click(cx.listener(move |s, _, _, cx| s.open_panel(Panel::Child(id), cx)))
     }
 }

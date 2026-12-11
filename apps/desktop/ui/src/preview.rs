@@ -306,33 +306,26 @@ impl Desktop {
                 })),
         );
         if turn.expanded {
-            let mut cards = row()
-                .flex_wrap()
-                .gap_2()
+            let mut results = column()
+                .min_w_0()
                 .pl_3()
                 .border_l_1()
                 .border_color(rgb(colors.border));
             for (i, worker) in turn.workers.iter().enumerate() {
-                cards = cards.child(
-                    hit(format!("worker-{t}-{i}"))
-                        .gap_2()
-                        .px_2()
-                        .py_1p5()
-                        .bg(rgb(colors.surface))
-                        .border_1()
-                        .border_color(rgb(colors.border))
-                        .hover(move |s| s.bg(rgb(colors.tint)))
-                        .child(finished_worker(i, 34., 30.))
-                        .child(
-                            column()
-                                .child(heading(colors, worker.name, text::SMALL))
-                                .child(label("Finished", text::CAPTION, colors.muted)),
-                        )
-                        .child(Icon::Right.draw(12., colors.secondary))
-                        .on_click(cx.listener(move |s, _, _, cx| s.open(Tab::Worker(t, i), cx))),
+                results = results.child(
+                    agent_link(
+                        format!("worker-{t}-{i}"),
+                        colors,
+                        worker.name,
+                        worker.task,
+                        "Complete",
+                        Icon::Check,
+                        colors.accent,
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| s.open(Tab::Worker(t, i), cx))),
                 );
             }
-            box_ = box_.child(cards);
+            box_ = box_.child(results);
         }
         box_
     }
@@ -678,53 +671,31 @@ impl Desktop {
             Tab::Worker(t, w) => {
                 let worker = &chat.turns[t].workers[w];
                 content = content
-                    .child(
-                        row().gap_2().child(finished_worker(w, 52., 48.)).child(
-                            column()
-                                .child(heading(colors, worker.name, text::TITLE))
-                                .child(label(
-                                    "Child agent  ·  Finished",
-                                    text::CAPTION,
-                                    colors.muted,
-                                )),
-                        ),
-                    )
+                    .p(px(space::XL))
+                    .child(agent_header(
+                        colors,
+                        finished_worker(w, 46., 42.),
+                        worker.name,
+                        row()
+                            .gap_1()
+                            .child(Icon::Check.draw(13., colors.accent))
+                            .child(label("Complete", text::SMALL, colors.accent)),
+                    ))
                     .child(
                         column()
                             .gap_2()
-                            .mt_2()
+                            .child(heading(colors, "Assignment", text::UI))
                             .child(
-                                label("From root agent", text::CAPTION, colors.muted)
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(
-                                label(worker.task, text::BODY, colors.text)
-                                    .line_height(px(21.))
-                                    .p_3()
-                                    .bg(rgb(colors.tint))
-                                    .rounded_lg(),
+                                label(worker.task, text::BODY, colors.text).line_height(px(22.)),
                             ),
                     )
                     .child(
                         column()
                             .gap_2()
-                            .child(heading(colors, "Final result", text::UI))
+                            .child(heading(colors, "Final result", text::BODY))
                             .child(
                                 label(worker.finding, text::BODY, colors.text).line_height(px(22.)),
                             ),
-                    )
-                    .child(
-                        row()
-                            .gap_2()
-                            .py_3()
-                            .border_t_1()
-                            .border_color(rgb(colors.border))
-                            .child(Icon::Check.draw(14., colors.accent))
-                            .child(label(
-                                "Delivered to root agent",
-                                text::CAPTION,
-                                colors.muted,
-                            )),
                     );
             }
             Tab::Artifact(t) => {

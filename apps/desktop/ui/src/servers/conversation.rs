@@ -1554,38 +1554,38 @@ impl Servers {
         let colors = crate::theme::palette(cx);
         let mut panel = column()
             .debug_selector(|| "child-panel".into())
-            .p_4()
+            .p(px(space::XL))
             .gap_4()
             .min_w_0()
-            .child(
-                row()
-                    .gap_3()
-                    .child(self.child_avatar(child, 52., 48.))
-                    .child(
-                        column()
-                            .child(heading(colors, self.child_name(child), 16.))
-                            .child(self.phase(child).agent_status(colors)),
-                    ),
-            )
+            .child(agent_header(
+                colors,
+                self.child_avatar(child, 46., 42.),
+                self.child_name(child),
+                self.phase(child).agent_status(colors),
+            ))
             .child(
                 column()
-                    .p_3()
                     .gap_2()
-                    .rounded_lg()
-                    .bg(rgb(colors.sidebar))
-                    .child(heading(colors, "Assignment", text::SMALL))
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(
+                                heading(colors, "Assignment", text::UI)
+                                    .debug_selector(|| "child-assignment".into()),
+                            )
+                            .when(!child.prompt_deleted, |line| {
+                                line.child(copy_message(
+                                    format!("copy-prompt-{}", child.run_id),
+                                    "Copy assignment",
+                                    &child.task,
+                                ))
+                            }),
+                    )
                     .child(crate::markdown::markdown(
                         colors,
                         format!("assignment-{}", child.run_id),
                         &child.task,
-                    ))
-                    .when(!child.prompt_deleted, |col| {
-                        col.child(row().child(copy_message(
-                            format!("copy-prompt-{}", child.run_id),
-                            "Copy assignment",
-                            &child.task,
-                        )))
-                    }),
+                    )),
             );
         let id = child.run_id;
         if let Some(events) = self.dock.child_events(id) {
@@ -3188,6 +3188,10 @@ mod tests {
         cx.simulate_click(card.center(), Default::default());
         cx.run_until_parked();
         assert!(cx.debug_bounds("child-panel").is_some());
+        let assignment = cx.debug_bounds("child-assignment").unwrap();
+        let copy = cx.debug_bounds("copy-prompt-2").unwrap();
+        assert!(copy.left() > assignment.right());
+        assert!((copy.center().y - assignment.center().y).abs() <= px(1.));
         cx.update(|_, app| {
             let server = view.read(app);
             assert_eq!(server.dock.active, Some(Panel::Child(2)));
