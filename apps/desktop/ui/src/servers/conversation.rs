@@ -224,6 +224,14 @@ impl Conversation {
             self.set_live_reply(id, None);
             return;
         }
+        // A snapshot can pass the model completion while its WebSocket event is
+        // still queued. Keep card previews until their individual calls resolve.
+        if run.latest_sequence > draft.request_sequence {
+            draft.commentary.clear();
+            if run.latest_event != "model_call_completed" {
+                draft.text.clear();
+            }
+        }
         draft.openui.retain(|preview| {
             !self.accepted_previews.contains(&preview.call_id)
                 || !run.ui_blocks.iter().any(|block| {
@@ -237,12 +245,12 @@ impl Conversation {
         let Some((id, draft)) = &mut self.live_reply else {
             return;
         };
-        if *id != event.run_id {
+        if *id != event.run_id || event.sequence <= draft.request_sequence {
             return;
         }
         let data = &event.event.data;
         match event.event.kind.as_str() {
-            "model_call_requested" if event.sequence != draft.request_sequence => {
+            "model_call_requested" => {
                 self.set_live_reply(event.run_id, None);
             }
             "model_call_completed" => {
@@ -1952,64 +1960,131 @@ mod tests {
     }
 
     #[test]
-    fn keeps_an_openui_preview_until_its_saved_card_arrives() {
-        use wakefold_chat_ui::{Block, OpenUi, OpenUiDraft, ReplyDraft};
-        let mut conversation = Conversation::default();
+    fn snapshots_and_tool_events_retire_streamed_text_in_either_order() {
         let mut turn = run(1);
         turn.status = "runnable".into();
         turn.outcome = None;
-        turn.latest_event = "model_call_requested".into();
-        turn.latest_sequence = 2;
-        let preview = OpenUiDraft {
-            call_id: "call".into(),
-            id: "forecast".into(),
-            program: "root = Card([".into(),
+        let draft = |sequence| wakefold_chat_ui::ReplyDraft {
+            request_sequence: sequence,
+            text: "Partial".into(),
+            commentary: "Looking".into(),
+            ..Default::default()
         };
-        conversation.set_live_reply(
-            1,
-            Some(ReplyDraft {
-                request_sequence: 2,
-                openui: vec![preview.clone()],
-                ..Default::default()
-            }),
-        );
-        let event = |sequence, kind, data| {
+        let event = |sequence, kind| {
             serde_json::from_value(serde_json::json!({
-                "run_id":1, "sequence":sequence, "event":{"kind":kind,"data":data}
+                "run_id":1, "sequence":sequence, "event":{"kind":kind, "data":{}}
             }))
             .unwrap()
         };
-        conversation.reply_event(&event(
-            3,
-            "model_call_completed",
-            serde_json::json!({
-                "response":{"ToolCalls":{"calls":[{"id":"call"}]}}
-            }),
-        ));
-        assert_eq!(
-            conversation.live_reply(&turn).unwrap().openui,
-            vec![preview]
-        );
-        conversation.reply_event(&event(
-            4,
+        for kind in [
+            "tool_call_started",
             "tool_call_completed",
-            serde_json::json!({
-                "call_id":"call","value":{"kind":"ui_openui","id":"forecast"}
-            }),
-        ));
-        turn.latest_event = "tool_call_completed".into();
-        turn.latest_sequence = 4;
-        conversation.prune_live_reply(std::slice::from_ref(&turn));
-        assert_eq!(conversation.live_reply(&turn).unwrap().openui.len(), 1);
-        turn.ui_blocks.push(Block::OpenUi {
+            "tool_call_rejected",
+            "artifact_published",
+        ] {
+            turn.latest_sequence = 4;
+            turn.latest_event = kind.into();
+            for snapshot_first in [true, false] {
+                let mut conversation = Conversation::default();
+                conversation.set_live_reply(1, Some(draft(2)));
+                if !snapshot_first {
+                    conversation.reply_event(&event(3, "model_call_completed"));
+                }
+                conversation.prune_live_reply(std::slice::from_ref(&turn));
+                assert!(
+                    conversation
+                        .live_reply(&turn)
+                        .is_none_or(|live| live.text.is_empty() && live.commentary.is_empty()),
+                    "{kind}"
+                );
+                conversation.set_live_reply(1, Some(draft(8)));
+                conversation.reply_event(&event(3, "model_call_completed"));
+                conversation.reply_event(&event(2, "model_call_requested"));
+                assert_eq!(conversation.live_reply(&turn), Some(&draft(8)));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn keeps_an_openui_preview_until_its_saved_card_arrives(cx: &mut TestAppContext) {
+        use wakefold_chat_ui::{Block, OpenUi, OpenUiDraft, ReplyDraft};
+        let event = |sequence, kind, data| {
+            Update::Event(
+                serde_json::from_value(serde_json::json!({
+                    "run_id":1, "sequence":sequence, "event":{"kind":kind,"data":data}
+                }))
+                .unwrap(),
+            )
+        };
+        let card = Block::OpenUi {
             reply: OpenUi {
                 id: "forecast".into(),
                 program: "root = Card([])".into(),
                 fallback: "Forecast.".into(),
             },
-        });
-        conversation.prune_live_reply(std::slice::from_ref(&turn));
-        assert!(conversation.live_reply(&turn).unwrap().openui.is_empty());
+        };
+        for snapshot_first in [false, true] {
+            cx.new(|cx| {
+                let mut s = Servers::with_settings(Runtime::new().unwrap(), None, cx);
+                s.load = None;
+                s.chat = Some(Uuid::new_v4());
+                let mut turn = run(1);
+                turn.status = "runnable".into();
+                turn.outcome = None;
+                turn.latest_event = "model_call_requested".into();
+                turn.latest_sequence = 2;
+                s.apply(snapshot(vec![turn.clone()]), cx);
+                s.conversation.set_live_reply(
+                    1,
+                    Some(ReplyDraft {
+                        request_sequence: 2,
+                        openui: vec![OpenUiDraft {
+                            call_id: "call".into(),
+                            id: "forecast".into(),
+                            program: "root = Card([".into(),
+                        }],
+                        ..Default::default()
+                    }),
+                );
+                turn.latest_event = "tool_call_completed".into();
+                turn.latest_sequence = 4;
+                turn.ui_blocks.push(card.clone());
+                if snapshot_first {
+                    s.apply(snapshot(vec![turn.clone()]), cx);
+                }
+                s.apply(
+                    event(
+                        3,
+                        "model_call_completed",
+                        serde_json::json!({
+                            "response":{"ToolCalls":{"calls":[{"id":"call"}]}}
+                        }),
+                    ),
+                    cx,
+                );
+                assert_eq!(s.conversation.live_reply(&turn).unwrap().openui.len(), 1);
+                assert_eq!(
+                    s.runs[0].latest_sequence,
+                    if snapshot_first { 4 } else { 3 }
+                );
+                s.apply(
+                    event(
+                        4,
+                        "tool_call_completed",
+                        serde_json::json!({
+                            "call_id":"call","value":{"kind":"ui_openui","id":"forecast"}
+                        }),
+                    ),
+                    cx,
+                );
+                if !snapshot_first {
+                    assert_eq!(s.conversation.live_reply(&turn).unwrap().openui.len(), 1);
+                    s.apply(snapshot(vec![turn.clone()]), cx);
+                }
+                assert!(s.conversation.live_reply(&turn).unwrap().openui.is_empty());
+                s
+            });
+        }
     }
 
     #[gpui::test]
