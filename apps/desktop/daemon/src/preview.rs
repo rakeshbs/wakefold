@@ -56,6 +56,24 @@ impl Checkpoint {
             dir, CURRENT, 16384,
         )?)?)
     }
+
+    fn contents(&self, dir: &Dir) -> Result<Value, DaemonError> {
+        if self.definition.directory.is_some() {
+            return Ok(json!({"web_app":true, "title":self.definition.title}));
+        }
+        let read = |hash: &str| -> Result<String, DaemonError> {
+            if !valid_revision(hash) {
+                return Err("Invalid preview revision".into());
+            }
+            Ok(String::from_utf8(files::read_limited(dir, hash, LIMIT)?)?)
+        };
+        Ok(json!({
+            "source": read(&self.view_revision)?,
+            "input_text": self.input_revision.as_deref().map(read).transpose()?,
+            "title": self.definition.title,
+        }))
+    }
+
     fn summary(self, agent_id: AgentId, dashboard_id: String) -> DraftSummary {
         DraftSummary {
             agent_id,
@@ -203,18 +221,31 @@ fn snapshot(agent: &Dir, dir: &Dir, definition: Definition) -> Result<bool, Daem
         view_revision: blob(dir, &view)?,
         warning: None,
     };
-    let previous = Checkpoint::read(dir).ok();
     let changed = save_checkpoint(dir, &next)?;
-    if changed
-        && next.definition.directory.is_some()
-        && let Some(old) = previous
-        && old.view_revision != next.view_revision
-        && valid_revision(&old.view_revision)
-    {
-        // A reader with an already opened file can finish even after the previous draft expires.
-        let _ = dir.remove_file(old.view_revision);
+    // Writers hold the workspace lock. Prune only after both new blobs are committed.
+    if let Err(error) = prune_blobs(dir, &next) {
+        tracing::warn!(%error, "could not clean up obsolete preview files");
     }
     Ok(changed)
+}
+
+fn prune_blobs(dir: &Dir, current: &Checkpoint) -> std::io::Result<()> {
+    // Include orphans left by interrupted writes and older versions of the daemon.
+    for entry in dir.entries()? {
+        let Ok(hash) = entry?.file_name().into_string() else {
+            continue;
+        };
+        if !valid_revision(&hash)
+            || hash == current.view_revision
+            || Some(&hash) == current.input_revision.as_ref()
+        {
+            continue;
+        }
+        if let Err(error) = dir.remove_file(hash) {
+            tracing::warn!(%error, "could not remove obsolete preview file");
+        }
+    }
+    Ok(())
 }
 
 fn save_checkpoint(dir: &Dir, current: &Checkpoint) -> Result<bool, DaemonError> {
@@ -366,20 +397,26 @@ pub(crate) fn load(agent: &Dir, id: &str) -> Result<Option<Value>, DaemonError> 
     let Some((dir, current)) = checkpoint(agent, id)? else {
         return Ok(None);
     };
-    if current.definition.directory.is_some() {
-        return Ok(Some(
-            json!({"web_app":true, "title":current.definition.title}),
-        ));
-    }
-    let read = |hash: &str| -> Result<String, DaemonError> {
-        if !valid_revision(hash) {
-            return Err("Invalid preview revision".into());
+    load_snapshot(&dir, current).map(Some)
+}
+
+fn load_snapshot(dir: &Dir, mut current: Checkpoint) -> Result<Value, DaemonError> {
+    loop {
+        match current.contents(dir) {
+            Err(error) if is_not_found(&error) => {
+                // Cleanup may have raced opening either blob. Retry the whole pair only
+                // when a newer checkpoint superseded it. A missing live blob is an error.
+                let latest = Checkpoint::read(dir)?;
+                if latest.view_revision == current.view_revision
+                    && latest.input_revision == current.input_revision
+                {
+                    return Err(error);
+                }
+                current = latest;
+            }
+            result => return result,
         }
-        Ok(String::from_utf8(files::read_limited(&dir, hash, LIMIT)?)?)
-    };
-    Ok(Some(
-        json!({"source":read(&current.view_revision)?, "input_text":current.input_revision.as_deref().map(read).transpose()?, "title":current.definition.title}),
-    ))
+    }
 }
 
 fn valid_revision(revision: &str) -> bool {
@@ -499,7 +536,59 @@ fn draft_agent(root: &Path, chat: ChatId, agent: AgentId) -> Result<Option<Dir>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
     use wakefold::WorkspaceStore;
+
+    #[test]
+    fn dashboard_keeps_only_the_current_pair_after_refresh() -> Result<(), DaemonError> {
+        let temp = tempfile::tempdir()?;
+        let mut store = WorkspaceStore::open(temp.path())?;
+        let workspace = store.open_run_workspace(ChatId::new_v4(), "dashboard")?;
+        let agent = files::open_agent(&workspace)?;
+        let private = crate::private_workspace::open(&workspace)?;
+        agent.write("index.html", "<p>0</p>")?;
+        agent.write("data.json", "0")?;
+        let definition = serde_json::from_value(json!({
+            "title":"Count", "path":"index.html", "input_path":"data.json"
+        }))?;
+        let result = register(&agent, &private, definition)?;
+        let id = result["preview_id"].as_str().unwrap();
+        let (dir, first) = checkpoint(&private, id)?.unwrap();
+        let mut opened = files::regular_file(&dir, &first.view_revision)?;
+        blob(&dir, b"orphan")?;
+        for count in 1..=10 {
+            agent.write("index.html", format!("<p>{count}</p>"))?;
+            agent.write("data.json", count.to_string())?;
+            refresh(&agent, &private, "data.json", &mut json!({}))?;
+        }
+        assert_eq!(dir.entries()?.count(), 3); // current.json and two blobs
+        let latest = load(&private, id)?.unwrap();
+        assert_eq!(latest["source"], "<p>10</p>");
+        assert_eq!(latest["input_text"], "10");
+        assert_eq!(load_snapshot(&dir, first)?, latest);
+        let mut original = String::new();
+        opened.read_to_string(&mut original)?;
+        assert_eq!(original, "<p>0</p>");
+
+        agent.write("data.json", "{")?;
+        refresh(&agent, &private, "data.json", &mut json!({}))?;
+        assert_eq!(load(&private, id)?.unwrap(), latest);
+
+        // The HTML and input may refer to the same immutable bytes.
+        agent.write("index.html", "10")?;
+        agent.write("data.json", "10")?;
+        refresh(&agent, &private, "index.html", &mut json!({}))?;
+        assert_eq!(dir.entries()?.count(), 2);
+        let shared = Checkpoint::read(&dir)?;
+        agent.write("data.json", "11")?;
+        refresh(&agent, &private, "data.json", &mut json!({}))?;
+        assert_eq!(load(&private, id)?.unwrap()["source"], "10");
+        assert_eq!(load_snapshot(&dir, shared)?["input_text"], "10");
+
+        dir.remove_file(files::version(b"11"))?;
+        assert!(load(&private, id).is_err());
+        Ok(())
+    }
 
     #[test]
     fn failed_first_preview_does_not_prevent_publication() -> Result<(), DaemonError> {
