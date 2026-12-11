@@ -109,7 +109,7 @@ impl WorkspaceStore {
             _ => None,
         };
         let (source, payload) = event.into_result();
-        let tx = JournalTransaction::begin(&mut self.connection)?;
+        let tx = JournalTransaction::begin(&mut self.connection, &self.state)?;
         let pending: Option<(RunId, AgentId, u64)> = tx
             .sql()
             .query_row(
@@ -181,7 +181,7 @@ impl WorkspaceStore {
         now: SystemTime,
         limit: NonZeroUsize,
     ) -> Result<usize, JournalError> {
-        let tx = JournalTransaction::begin(&mut self.connection)?;
+        let tx = JournalTransaction::begin(&mut self.connection, &self.state)?;
         let due = {
             let mut query = tx.sql().prepare_cached(
                 "SELECT run_id, wait_event_sequence, wait_id, wake_at_ms FROM agent_runs

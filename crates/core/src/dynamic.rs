@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use thiserror::Error;
 
-use crate::journal::JournalTransaction;
+use crate::journal::{JournalTransaction, files};
 use crate::{
     AgentId, ChatId, JournalError, JsonValue, RunEvent, RunId, Tool, ToolContext, ToolError,
     ToolGrant, ToolOutput, ToolRecovery, ToolSpec, WorkspaceStore,
@@ -134,14 +134,14 @@ impl WorkspaceStore {
         options: ChatTurnOptions<'_>,
     ) -> Result<(AgentId, RunId), QueueRunError> {
         let model = options.model;
-        let tx = JournalTransaction::begin(&mut self.connection)?;
+        let tx = JournalTransaction::begin(&mut self.connection, &self.state)?;
         if crate::workspace::chat_deleted(tx.sql(), chat_id)? {
             return Err(QueueRunError::Deleted);
         }
         let existing = crate::workspace::find_run(tx.sql(), chat_id, run_key)?;
         let root = crate::workspace::ensure_root(tx.sql(), chat_id)?;
         if let Some((run, agent)) = existing {
-            let saved = crate::journal::run_prompt(tx.sql(), run)?;
+            let saved = crate::journal::run_prompt(tx.sql(), &self.state, run)?;
             // Migrated requests may belong to a previously independent root.
             let (was_root, saved_model): (bool, Option<String>) = tx.sql().query_row(
                 "SELECT s.parent_agent_id IS NULL AND s.settings_json IS NOT NULL, r.model_override
@@ -197,7 +197,7 @@ impl WorkspaceStore {
         run: RunId,
         paused: bool,
     ) -> Result<bool, JournalError> {
-        let tx = JournalTransaction::begin(&mut self.connection)?;
+        let tx = JournalTransaction::begin(&mut self.connection, &self.state)?;
         let changed = tx.sql().execute(
             "UPDATE agent_runs SET paused=?3 WHERE chat_id=?1 AND run_id=?2
              AND status IN ('runnable','waiting')
@@ -241,14 +241,16 @@ impl WorkspaceStore {
                          WHEN json_extract(last.event_json,'$.kind')='run_stopped' THEN 'stopped'
                          ELSE r.status END,
                     CASE WHEN r.prompt_deleted=0 THEN
-                        (SELECT json_extract(event_json, '$.data') FROM run_events
-                         WHERE run_id=r.run_id ORDER BY sequence LIMIT 1) ELSE '' END,
+                        (SELECT event_json FROM run_events
+                         WHERE run_id=r.run_id ORDER BY sequence LIMIT 1) END,
                     json_extract(last.event_json, '$.kind'), r.run_id, s.spawned_by_run_id,
                     CASE WHEN r.reply_deleted=0 AND r.status IN ('completed','failed')
-                         THEN json_extract(last.event_json, '$.data') END,
+                         THEN last.event_json END,
                     r.prompt_deleted, r.reply_deleted,
                     (SELECT json_group_array(json_object(
                         'sequence', sequence,
+                        'progress_file', CASE WHEN json_extract(event_json, '$.has_progress')
+                                              THEN json_extract(event_json, '$.file') END,
                         'text', COALESCE(json_extract(event_json, '$.data.progress'),
                                           json_extract(event_json, '$.data.response.Progress'),
                                           json_extract(event_json, '$.data.response.ToolCalls.text')),
@@ -264,6 +266,7 @@ impl WorkspaceStore {
                         json_extract(event_json, '$.kind')='tool_call_started'
                         OR (json_extract(event_json, '$.kind')='tool_call_completed'
                             AND json_type(event_json, '$.data.value.run_id')='integer')
+                        OR json_extract(event_json, '$.has_progress')=1
                         OR (json_extract(event_json, '$.kind')='model_call_completed' AND
                             COALESCE(json_extract(event_json, '$.data.progress'),
                                      json_extract(event_json, '$.data.response.Progress'),
@@ -277,7 +280,28 @@ impl WorkspaceStore {
         let mut rows = query.query([chat])?;
         let mut runs = Vec::new();
         while let Some(row) = rows.next()? {
-            let activity: JsonValue = serde_json::from_str(&row.get::<_, String>(11)?)?;
+            let mut activity: Vec<serde_json::Map<String, JsonValue>> =
+                serde_json::from_str(&row.get::<_, String>(11)?)?;
+            for item in &mut activity {
+                if let Some(JsonValue::String(key)) = item.remove("progress_file") {
+                    let RunEvent::ModelCallCompleted(turn) = files::load(&self.state, &key)? else {
+                        return Err(JournalError::InvalidPayload);
+                    };
+                    item.insert("text".into(), json!(files::progress(&turn)));
+                }
+            }
+            let message = |index: usize| -> Result<Option<String>, JournalError> {
+                let Some(raw) = row.get::<_, Option<String>>(index)? else {
+                    return Ok(None);
+                };
+                match files::decode(&self.state, &raw)? {
+                    RunEvent::RunStarted(text)
+                    | RunEvent::RunFinished(text)
+                    | RunEvent::RunFailed(text) => Ok(Some(text)),
+                    RunEvent::RunStopped => Ok(None),
+                    _ => Err(JournalError::InvalidPayload),
+                }
+            };
             let parent: Option<AgentId> = row.get(1)?;
             let status: String = row.get(3)?;
             runs.push(json!({
@@ -288,9 +312,9 @@ impl WorkspaceStore {
                 "run_key": row.get::<_, String>(2)?,
                 "status": status,
                 "can_pause": parent.is_none() && matches!(status.as_str(), "runnable" | "waiting" | "paused"),
-                "task": row.get::<_, String>(4)?,
+                "task": message(4)?.unwrap_or_default(),
                 "latest_event": row.get::<_, String>(5)?,
-                "outcome": row.get::<_, Option<String>>(8)?,
+                "outcome": message(8)?,
                 "prompt_deleted": row.get::<_, bool>(9)?,
                 "reply_deleted": row.get::<_, bool>(10)?,
                 "activity": activity,
@@ -521,7 +545,7 @@ mod tests {
         assert!(!store.set_chat_turn_paused(other, root, true).unwrap());
         assert!(store.set_chat_turn_paused(chat, root, true).unwrap());
         // A spawn already in flight inherits a pause committed before its result.
-        let tx = JournalTransaction::begin(&mut store.connection).unwrap();
+        let tx = JournalTransaction::begin(&mut store.connection, &store.state).unwrap();
         spawn(&tx, parent, "child", "task").unwrap();
         tx.commit().unwrap();
         let statuses = |store: &WorkspaceStore, chat| {
@@ -581,7 +605,7 @@ mod tests {
             panic!("expected spawn result")
         };
         let child: AgentId = serde_json::from_value(result.value["agent_id"].clone()).unwrap();
-        let tx = JournalTransaction::begin(&mut store.connection).unwrap();
+        let tx = JournalTransaction::begin(&mut store.connection, &store.state).unwrap();
         let child_model: String = tx
             .sql()
             .query_row(

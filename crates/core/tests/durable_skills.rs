@@ -238,6 +238,16 @@ fn process_restart_restores_loaded_tools_after_compaction() {
 
     // Check the bytes written by the run before compatibility decoding can change their shape.
     let db = rusqlite::Connection::open(dir.path().join("wakefold.sqlite3")).unwrap();
+    let checkpoint: String = db.query_row(
+        "SELECT json_extract(event_json, '$.file') FROM run_events WHERE json_extract(event_json, '$.kind')='compacted'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert!(
+        dir.path()
+            .join("conversation-files")
+            .join(format!("{checkpoint}.json"))
+            .is_file()
+    );
     let saved_response: String = db
         .query_row(
             "SELECT json_extract(event_json, '$.data.response') FROM run_events

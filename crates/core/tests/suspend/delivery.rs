@@ -7,6 +7,14 @@ use super::*;
 const COUNT: u128 = 16;
 const CHILD_STATE: &str = "WAKEFOLD_DELIVERY_TEST_STATE";
 
+fn delivery(chat: u128) -> JsonValue {
+    if chat.is_multiple_of(2) {
+        json!({"chat":chat as u64, "body":"result".repeat(4096)})
+    } else {
+        json!(chat as u64)
+    }
+}
+
 fn drive(store: &mut WorkspaceStore, chat: u128, provider: &dyn Provider) -> RunOutcome {
     let tool = ExternalWait(WaitOn::Webhook);
     let mut journal = store
@@ -29,7 +37,7 @@ fn acknowledged_results_survive_process_exit_and_redelivery() {
             let wait = suspended(drive(&mut store, chat, &NoModel));
             assert!(
                 store
-                    .resolve_wait(&wait.id, WakeEvent::Webhook(json!(chat as u64)))
+                    .resolve_wait(&wait.id, WakeEvent::Webhook(delivery(chat)))
                     .unwrap()
             );
         }
@@ -72,7 +80,7 @@ fn acknowledged_results_survive_process_exit_and_redelivery() {
     let providers: Vec<_> = (1..=COUNT)
         .map(|chat| Workflow {
             tool: "test.wait",
-            result: Some(json!(chat as u64)),
+            result: Some(delivery(chat)),
         })
         .collect();
     let tool = ExternalWait(WaitOn::Webhook);

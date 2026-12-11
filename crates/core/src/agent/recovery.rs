@@ -271,7 +271,7 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
         let copy = await_cancellable(
             publication.save_copy(
                 &journal.target.workspace,
-                &journal.target.artifact_directory,
+                &crate::artifact::directory(&journal.target.state),
                 tool_call_key,
             ),
             cancellation,

@@ -2,6 +2,7 @@
 //! The caller owns the transaction so a transition and its history commit together.
 
 use std::num::NonZeroUsize;
+use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -10,11 +11,12 @@ use crate::{AgentId, RunId};
 
 pub(super) struct ConversationStore<'a> {
     connection: &'a Connection,
+    state: &'a Path,
 }
 
 impl<'a> ConversationStore<'a> {
-    pub(super) fn new(connection: &'a Connection) -> Self {
-        Self { connection }
+    pub(super) fn new(connection: &'a Connection, state: &'a Path) -> Self {
+        Self { connection, state }
     }
 
     pub(super) fn insert(
@@ -26,7 +28,7 @@ impl<'a> ConversationStore<'a> {
     ) -> Result<(), JournalError> {
         self.connection.prepare_cached(
             "INSERT INTO run_events(agent_id, sequence, run_id, event_json) VALUES (?1, ?2, ?3, ?4)",
-        )?.execute(params![agent, sequence, run, serde_json::to_string(event)?])?;
+        )?.execute(params![agent, sequence, run, super::files::encode(self.state, event)?])?;
         Ok(())
     }
 
@@ -45,7 +47,7 @@ impl<'a> ConversationStore<'a> {
             "SELECT sequence, event_json, run_id FROM run_events
              WHERE agent_id=?1 AND run_id<=?2 AND sequence>=?3 ORDER BY sequence",
         )?;
-        let entries = decode_entries(query.query(params![agent, run, start])?)?;
+        let entries = decode_entries(self.state, query.query(params![agent, run, start])?)?;
         Ok(entries)
     }
 
@@ -83,7 +85,7 @@ impl<'a> ConversationStore<'a> {
             "SELECT sequence, event_json, run_id FROM run_events
              WHERE run_id = ?1 AND sequence > ?2 ORDER BY sequence LIMIT ?3",
         )?;
-        decode_entries(stmt.query(params![run_id, sequence, limit])?)
+        decode_entries(self.state, stmt.query(params![run_id, sequence, limit])?)
     }
 
     pub(super) fn agent_entries(
@@ -100,7 +102,7 @@ impl<'a> ConversationStore<'a> {
             "SELECT sequence, event_json, run_id FROM run_events
          WHERE agent_id=?1 AND sequence>?2 ORDER BY sequence LIMIT ?3",
         )?;
-        decode_entries(query.query(params![agent, after, limit])?)
+        decode_entries(self.state, query.query(params![agent, after, limit])?)
     }
 }
 
@@ -134,6 +136,7 @@ pub(super) fn run_tail(
 
 pub(crate) fn run_prompt(
     connection: &Connection,
+    state: &Path,
     run: RunId,
 ) -> Result<Option<String>, JournalError> {
     let raw: Option<String> = connection
@@ -143,19 +146,29 @@ pub(crate) fn run_prompt(
             |row| row.get(0),
         )
         .optional()?;
-    match raw.as_deref().map(serde_json::from_str).transpose()? {
+    match raw
+        .as_deref()
+        .map(|raw| super::files::decode(state, raw))
+        .transpose()?
+    {
         Some(RunEvent::RunStarted(prompt)) => Ok(Some(prompt)),
         _ => Ok(None),
     }
 }
 
-fn decode_entries(mut rows: rusqlite::Rows<'_>) -> Result<Vec<JournalEntry>, JournalError> {
+fn decode_entries(
+    state: &Path,
+    mut rows: rusqlite::Rows<'_>,
+) -> Result<Vec<JournalEntry>, JournalError> {
     let mut entries = Vec::new();
     while let Some(row) = rows.next()? {
         entries.push(JournalEntry {
             sequence: row.get(0)?,
             run_id: row.get(2)?,
-            event: serde_json::from_str(row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?)?,
+            event: super::files::decode(
+                state,
+                row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?,
+            )?,
         });
     }
     Ok(entries)

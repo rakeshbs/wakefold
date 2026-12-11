@@ -1,6 +1,7 @@
 //! Journal writes and their post-commit diagnostics.
 
 use std::cell::RefCell;
+use std::path::Path;
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
@@ -11,13 +12,18 @@ use crate::{AgentId, RunId, TokenUsage, ToolCallId};
 
 pub(crate) struct JournalTransaction<'a> {
     transaction: Transaction<'a>,
+    state: &'a Path,
     traces: RefCell<Vec<EventTrace>>,
 }
 
 impl<'a> JournalTransaction<'a> {
-    pub(crate) fn begin(connection: &'a mut Connection) -> Result<Self, JournalError> {
+    pub(crate) fn begin(
+        connection: &'a mut Connection,
+        state: &'a Path,
+    ) -> Result<Self, JournalError> {
         Ok(Self {
             transaction: connection.transaction_with_behavior(TransactionBehavior::Immediate)?,
+            state,
             traces: RefCell::new(Vec::new()),
         })
     }
@@ -34,7 +40,7 @@ impl<'a> JournalTransaction<'a> {
     ) -> Result<u64, JournalError> {
         let runtime = RuntimeStore::new(&self.transaction);
         let agent_id = runtime.validate_append(run_id, events)?;
-        let conversation = ConversationStore::new(&self.transaction);
+        let conversation = ConversationStore::new(&self.transaction, self.state);
         let mut sequence: u64 = self.transaction.query_row(
             "SELECT COALESCE(MAX(sequence), 0) FROM run_events WHERE agent_id = ?1",
             [agent_id],
