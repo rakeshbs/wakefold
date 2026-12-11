@@ -412,7 +412,7 @@ impl Motion {
             (10., 0.15)
         } else if intent.attentive {
             (16., 0.3)
-        } else if intent.tool || matches!(self.work_gesture(), Some((Action::Scan, _))) {
+        } else if self.reading_tool() && self.focus_age() >= 0.22 {
             (19., 0.32)
         } else if intent.activity == Activity::Working && self.focus_age() >= 0.22 {
             (17., 0.28)
@@ -587,12 +587,8 @@ impl Motion {
         self.time - self.focus_at
     }
 
-    /// The working beat in progress.
-    fn work_gesture(&self) -> Option<(Action, f32)> {
-        self.cue
-            .as_ref()
-            .filter(|c| c.action.is_work())
-            .map(|c| (c.action, self.progress(c)))
+    fn reading_tool(&self) -> bool {
+        self.intent.tool || self.cue.as_ref().is_some_and(|c| c.action == Action::Scan)
     }
 
     /// Where attention is: a recent poke, or wherever the app points Nori.
@@ -602,6 +598,12 @@ impl Motion {
                 x: ((self.contact_point.0 - 70.) / 38.).clamp(-1., 1.),
                 y: ((self.contact_point.1 - 75.) / 50.).clamp(-1., 1.),
             }
+        } else if let Some((x, y)) = self
+            .cue
+            .as_ref()
+            .and_then(|c| c.action.fixation(self.time - c.started))
+        {
+            Gaze { x, y }
         } else {
             self.intent.looking_at
         }
@@ -645,7 +647,7 @@ impl Motion {
     fn targets(&self) -> Pose {
         let intent = &self.intent;
         let working = intent.activity == Activity::Working;
-        let thinking = working && !intent.tool && self.focus_age() >= 0.10;
+        let thinking = working && !self.reading_tool() && self.focus_age() >= 0.10;
         let shift = if self.adjust_corner {
             0.
         } else {
@@ -739,22 +741,16 @@ impl Motion {
         let attention = self.attention();
         let direction = self.attention_direction();
         let reading = self.reading();
-        let gesture = self.work_gesture();
-        let look = gesture.map_or(Pose::NEUTRAL, |(action, progress)| {
-            let strength = self.cue.as_ref().map_or(1., |c| c.strength);
-            // Lead with the eyes by the same interval for every gesture.
-            action.sample((progress + 0.1 / action.duration()).min(1.), strength)
-        });
-        let scan = if matches!(gesture, Some((Action::Scan, _))) {
-            look.rotation / 6. * 4.
-        } else {
-            0.
-        };
-        let nod = if matches!(gesture, Some((Action::Nod, _))) {
-            look.y.max(0.) / 6.5
-        } else {
-            0.
-        };
+        let scanning = self.reading_tool();
+        let nod = self
+            .cue
+            .as_ref()
+            .filter(|c| c.action == Action::Nod)
+            .map_or(0., |c| {
+                // Let the eyes lead the nod by a tenth of a second.
+                let ahead = (self.progress(c) + 0.1 / c.action.duration()).min(1.);
+                c.action.sample(ahead, c.strength).y.max(0.) / 6.5
+            });
         let early = self
             .cue
             .as_ref()
@@ -770,8 +766,7 @@ impl Motion {
         let joy = pose.joy.max(retained);
         let cheerful = !concerned && !sleeping;
         let surprised = matches!(cue, Some(Action::Flinch | Action::Peek));
-        let considering =
-            intent.activity == Activity::Working && !intent.tool && cue != Some(Action::Scan);
+        let considering = intent.activity == Activity::Working && !scanning;
         let (ax, ay) = (attention.x.clamp(-1., 1.), attention.y.clamp(-1., 1.));
         FaceTargets([
             // x: where the face sits on the sheet
@@ -796,7 +791,7 @@ impl Motion {
                     0.
                 },
             // gaze x: the eyes within the face
-            ax * (1.5 + 1.5 * reading) + scan * (1. - reading),
+            ax * if scanning { 3. } else { 1.5 + 1.5 * reading },
             // gaze y
             ay * (1.6 + 0.8 * reading) + nod * 0.9 * (1. - reading),
             // eye width
@@ -830,7 +825,7 @@ impl Motion {
             } else {
                 (if happy {
                     1.1
-                } else if curious || considering {
+                } else if curious || considering || scanning {
                     0.45
                 } else {
                     0.8
@@ -856,7 +851,7 @@ impl Motion {
             } else {
                 0.
             }) * direction,
-            if intent.tool { 1. } else { 0. },
+            if scanning { 1. } else { 0. },
             if sleeping { 1. } else { 0. },
             // Cheek opacity follows the expression, independently of blinks.
             if cheerful {
@@ -1213,6 +1208,35 @@ mod tests {
             }
         }
         assert_eq!(beats, [Action::Nod]);
+    }
+
+    #[test]
+    fn reading_holds_between_fixations_and_blinks_on_the_line_break() {
+        let mut m = Motion::new(
+            Intent {
+                activity: Activity::Working,
+                tool: true,
+                ..Intent::default()
+            },
+            0,
+        );
+        m.react("read", Action::Scan, 1.);
+        run(&mut m, 0.20);
+        let left = m.face.gaze_x.position;
+        assert!(left < -2.5);
+        run(&mut m, 0.05);
+        assert!((m.face.gaze_x.position - left).abs() < 0.15);
+        run(&mut m, 0.20);
+        assert!((-1.2..-0.7).contains(&m.face.gaze_x.position));
+        run(&mut m, 0.45);
+        assert!(m.face.gaze_x.position > 2. && m.blink.position > 0.95);
+        run(&mut m, 0.12);
+        assert!(m.blink.position < 0.4 && m.attention().x < 0.);
+        run(&mut m, 0.2);
+        assert!(m.face.gaze_x.position < -2. && m.face.gaze_y.position > 0.9);
+        assert!(m.blink.position > 0.95);
+        run(&mut m, 0.6);
+        assert!(m.face.gaze_x.position > 1.5);
     }
 
     #[test]

@@ -401,7 +401,6 @@ impl Rig {
         let (eye_w, eye_h) = eye_radii(scale);
         let toward_right = s.curiosity.max(0.);
         let toward_left = (-s.curiosity).max(0.);
-        let gaze = (s.tool * 2. + s.gaze_x, -s.tool + s.gaze_y);
         for (i, side) in [-1f32, 1.].into_iter().enumerate() {
             let (lift, stretch) = if i == 0 {
                 (
@@ -414,8 +413,8 @@ impl Rig {
                     1. + toward_right * 0.06 - toward_left * 0.14,
                 )
             };
-            let ex = fx + side * EYE_GAP / 2. * s.eye_width + gaze.0;
-            let ey = fy + lift + gaze.1;
+            let ex = fx + side * EYE_GAP / 2. * s.eye_width + s.gaze_x;
+            let ey = fy + lift + s.gaze_y;
             let rx = eye_w * s.eye_width;
             let ry = (eye_h * s.eye_height * stretch * (1. - s.tool * 0.08)).max(0.3)
                 * (1. - closed * 0.86);

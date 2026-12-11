@@ -53,6 +53,9 @@ type Frame = [f32; 7];
 const N: Frame = [0., 0., 0., 0., 1., 1., 0.];
 const END: Frame = [1., 0., 0., 0., 1., 1., 0.];
 
+/// Seconds into the scan when the gaze returns to the start of the next line.
+const LINE_BREAK: f32 = 1.;
+
 impl Action {
     /// How long the move lasts, in seconds, and its keyframes.
     fn timeline(self) -> (f32, &'static [Frame]) {
@@ -69,14 +72,14 @@ impl Action {
                 ],
             ),
             Scan => (
-                1.8,
+                1.9,
                 &[
                     N,
-                    [0.18, 0., 0., 0., 1., 1., 0.],
-                    [0.35, -1.5, -1., -6., 1., 1., 0.],
-                    [0.48, -1.5, -1., -6., 1., 1., 0.],
-                    [0.72, 1.5, -1., 6., 1., 1., 0.15],
-                    [0.84, 1.5, -1., 6., 1., 1., 0.15],
+                    [0.08, 0., 0., 0., 1., 1., 0.],
+                    [0.19, -0.5, 1., -2.8, 1., 1., 0.],
+                    [0.50, 0.5, 1., 2.4, 1., 1., 0.],
+                    [0.64, -0.5, 2., -2.6, 1., 1., 0.],
+                    [0.89, 0.5, 1.5, 1.8, 1., 1., 0.],
                     END,
                 ],
             ),
@@ -219,9 +222,21 @@ impl Action {
         self.timeline().0
     }
 
-    /// The move's working beats, which also steer the eyes.
-    pub(crate) fn is_work(self) -> bool {
-        matches!(self, Action::Nod | Action::Scan)
+    /// Fixations in reading order. The eyes' springs ease each short jump
+    /// while the slower body follows the overall direction of each line.
+    pub(crate) fn fixation(self, elapsed: f32) -> Option<(f32, f32)> {
+        if self != Self::Scan {
+            return None;
+        }
+        Some(match elapsed {
+            t if t < 0.27 => (-0.92, 0.04),
+            t if t < 0.52 => (-0.3, 0.04),
+            t if t < 0.76 => (0.35, 0.04),
+            t if t < LINE_BREAK => (0.9, 0.04),
+            t if t < 1.31 => (-0.84, 0.68),
+            t if t < 1.60 => (-0.12, 0.68),
+            _ => (0.6, 0.68),
+        })
     }
 
     /// When this move closes the eyes for a short blink, in seconds.
@@ -229,6 +244,7 @@ impl Action {
         match self {
             Action::Greet => Some(0.08),
             Action::Nod => Some(0.12),
+            Action::Scan => Some(LINE_BREAK - 0.07),
             Action::Settle => Some(0.16),
             _ => None,
         }
