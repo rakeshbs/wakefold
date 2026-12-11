@@ -202,6 +202,9 @@ impl WorkspaceStore {
             record_wake(&tx, run_id, sequence, wait_id, payload)?;
         }
         tx.commit()?;
+        if count > 0 {
+            self.scheduler_wake.notify_waiters();
+        }
         Ok(count)
     }
 }

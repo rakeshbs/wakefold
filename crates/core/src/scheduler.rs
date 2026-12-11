@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use futures_channel::oneshot;
 use futures_timer::Delay;
-use futures_util::future::{Either, select};
+use futures_util::future::{Either, FutureExt, select};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
@@ -127,6 +127,7 @@ struct ReadyRun {
 struct Schedule {
     ready: Vec<ReadyRun>,
     delay: Duration,
+    timers_due: bool,
 }
 
 impl WorkspaceStore {
@@ -275,7 +276,7 @@ impl WorkspaceStore {
         let scheduler_wake = self.scheduler_wake.clone();
         let writer = WorkspaceWriter::open(&state)?;
         let record_failures = on_failure.is_none();
-        let mut store = self;
+        let store = self;
         let (requests, commands) =
             mpsc::channel::<oneshot::Sender<Result<Schedule, JournalError>>>();
         thread::Builder::new()
@@ -288,6 +289,7 @@ impl WorkspaceStore {
             .map_err(SchedulerError::StartWorker)?;
 
         let mut running = FuturesUnordered::new();
+        let mut timer_pending = false;
         let mut active = HashSet::new();
         let mut delay = MIN_IDLE_DELAY;
         while !cancellation.is_cancelled() {
@@ -306,6 +308,15 @@ impl WorkspaceStore {
                 };
                 let schedule = response.map_err(|_| SchedulerError::WorkerStopped)??;
                 delay = schedule.delay;
+                // A due timer competes for the same writer as runs, but consumes
+                // no agent slot. Keep polling drivers while its commit is pending.
+                if schedule.timers_due && !timer_pending {
+                    timer_pending = true;
+                    let wake = writer.submit(move |store| {
+                        store.wake_due_timers(SystemTime::now(), max_concurrent)
+                    });
+                    running.push(Either::Left(wake.map(|count| count.map(|_| None))));
+                }
                 for ready in schedule.ready {
                     if active.contains(&ready.run.agent_id) {
                         continue;
@@ -319,7 +330,8 @@ impl WorkspaceStore {
                     }
                     active.insert(ready.run.agent_id);
                     crate::trace_resume(ready.run.run_id, "driver_queued");
-                    running.push(drive_run(&state, &writer, ready, config, record_failures));
+                    let driver = drive_run(&state, &writer, ready, config, record_failures);
+                    running.push(Either::Right(driver.map(|result| Ok(Some(result)))));
                     if active.len() == max_concurrent.get() {
                         break;
                     }
@@ -345,7 +357,11 @@ impl WorkspaceStore {
             else {
                 break;
             };
-            if let Some((run, result)) = completed {
+            if let Some(completed) = completed {
+                let Some((run, result)) = completed? else {
+                    timer_pending = false;
+                    continue;
+                };
                 active.remove(&run.agent_id);
                 match (result, &mut on_failure) {
                     (Ok(Some(outcome)), _) => on_outcome(&run, &outcome),
@@ -364,7 +380,7 @@ impl WorkspaceStore {
     }
 
     fn read_schedule(
-        &mut self,
+        &self,
         limit: NonZeroUsize,
         admitted_only: bool,
     ) -> Result<Schedule, JournalError> {
@@ -376,13 +392,16 @@ impl WorkspaceStore {
             [],
             |row| row.get(0),
         )?;
-        let delay = next_timer.map_or(MAX_IDLE_DELAY, |deadline| {
-            let millis = deadline.saturating_sub(now_millis).max(0) as u64;
-            Duration::from_millis(millis).clamp(MIN_IDLE_DELAY, MAX_IDLE_DELAY)
-        });
-        if next_timer.is_some_and(|deadline| deadline <= now_millis) {
-            self.wake_due_timers(now, limit)?;
-        }
+        let timers_due = next_timer.is_some_and(|deadline| deadline <= now_millis);
+        // Pending timer work triggers its own rescan. Avoid a tight polling
+        // loop while an overdue timer is waiting for the writer.
+        let delay = match next_timer {
+            Some(deadline) if deadline > now_millis => {
+                Duration::from_millis((deadline - now_millis) as u64)
+                    .clamp(MIN_IDLE_DELAY, MAX_IDLE_DELAY)
+            }
+            _ => MAX_IDLE_DELAY,
+        };
         let mut query = self.connection.prepare_cached(
             "SELECT r.agent_id, r.chat_id, r.run_key,
                     (SELECT event_json FROM run_events WHERE run_id=r.run_id ORDER BY sequence LIMIT 1),
@@ -419,7 +438,11 @@ impl WorkspaceStore {
             });
             crate::trace_resume(run_id, "runnable_seen");
         }
-        Ok(Schedule { ready, delay })
+        Ok(Schedule {
+            ready,
+            delay,
+            timers_due,
+        })
     }
 }
 
@@ -555,7 +578,6 @@ mod tests {
         ModelRequest, ModelResponse, PendingWait, ProviderError, RunEvent, WaitOn, WakeEvent,
     };
     use async_trait::async_trait;
-    use futures_util::FutureExt;
     use serde_json::json;
     use tokio::sync::Notify;
 
@@ -648,10 +670,85 @@ mod tests {
         assert_eq!(finished, 2);
     }
 
+    #[tokio::test]
+    async fn an_overdue_timer_uses_the_writer_without_blocking_model_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut seed = WorkspaceStore::open(dir.path()).unwrap();
+        let mut timer = seed.open_journal(ChatId::from_u128(1), "timer").unwrap();
+        timer
+            .append(
+                0,
+                &[
+                    RunEvent::RunStarted("timer".into()),
+                    RunEvent::WaitStarted(PendingWait {
+                        id: "overdue".into(),
+                        on: WaitOn::Timer {
+                            wake_at: SystemTime::UNIX_EPOCH,
+                        },
+                    }),
+                ],
+            )
+            .unwrap();
+        let timer_id = timer.run_id;
+        seed.open_journal(ChatId::from_u128(2), "model")
+            .unwrap()
+            .append(
+                0,
+                &[
+                    RunEvent::RunStarted("ready".into()),
+                    RunEvent::ModelCallRequested,
+                ],
+            )
+            .unwrap();
+        drop(seed);
+
+        let writer = WorkspaceWriter::open(dir.path()).unwrap();
+        let reader = WorkspaceStore::open_read_only(dir.path()).unwrap();
+        let scheduler = WorkspaceStore::open_read_only(dir.path()).unwrap();
+        let model = GatedModel::default();
+        let stop = CancellationToken::new();
+        let (release, gate) = mpsc::channel();
+        let blocked = writer.submit(move |_| {
+            gate.recv().unwrap();
+            Ok::<_, JournalError>(())
+        });
+        let scheduler = scheduler.run_scheduler(
+            NonZeroUsize::new(2).unwrap(),
+            &stop,
+            |_| ScheduledRunConfig::new(&model, &[], RunOptions::new(1)),
+            |_, _| panic!("the scheduler should be cancelled before a run finishes"),
+        );
+        let events = || {
+            reader
+                .run_event_page(timer_id, 2, NonZeroUsize::MIN)
+                .unwrap()
+                .unwrap()
+                .entries
+        };
+        let exercise = async {
+            model.started.notified().await;
+            model.release.notify_one();
+            model.returned.notified().await;
+            assert!(events().is_empty());
+            stop.cancel();
+            release.send(()).unwrap();
+        };
+        let (gate, result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(biased; blocked, scheduler, exercise)
+        })
+        .await
+        .unwrap();
+        gate.unwrap();
+        result.unwrap();
+        assert!(
+            matches!(&events()[0].event, RunEvent::Woken { wait_id, .. } if wait_id == "overdue")
+        );
+    }
+
     #[test]
     fn committed_result_wakes_sleepers_and_survives_the_read_to_sleep_race() {
         let dir = tempfile::tempdir().unwrap();
-        let mut scheduler = WorkspaceStore::open(dir.path()).unwrap();
+        let scheduler = WorkspaceStore::open(dir.path()).unwrap();
         let mut writer = WorkspaceStore::open(dir.path().join(".")).unwrap();
         let other = WorkspaceStore::open(dir.path().join("other")).unwrap();
         let mut journal = writer.open_journal(ChatId::from_u128(1), "run").unwrap();
