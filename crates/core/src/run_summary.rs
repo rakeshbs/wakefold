@@ -1,0 +1,135 @@
+//! Read the visible state and activity of a chat's runs.
+
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
+use serde::{Deserialize, Serialize};
+
+use crate::{AgentId, ChatId, JournalError, JsonValue, RunId, WorkspaceStore};
+
+/// The status shown for a run in chat history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RunStatus {
+    /// Ready for a driver, or currently executing.
+    Runnable,
+    /// Suspended until a durable wait resolves.
+    Waiting,
+    /// Paused by the host.
+    Paused,
+    /// Finished with an answer.
+    Completed,
+    /// Ended with an error.
+    Failed,
+    /// Retired when the user replaced a paused turn.
+    Stopped,
+}
+
+impl FromSql for RunStatus {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let status =
+            serde::de::value::StrDeserializer::<serde::de::value::Error>::new(value.as_str()?);
+        Self::deserialize(status).map_err(|e| FromSqlError::Other(Box::new(e)))
+    }
+}
+
+/// A visible model update, prepared tool, or child-run result in journal order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunActivity {
+    /// Agent-wide journal sequence of this entry.
+    pub sequence: u64,
+    /// Public text from the model.
+    pub text: Option<String>,
+    /// Qualified tool name, or the loader name for a skill load.
+    pub tool: Option<String>,
+    /// Run ID reported by a tool result.
+    pub child_run: Option<RunId>,
+}
+
+/// The visible messages, status, and activity of one run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunSummary {
+    /// Stable identity of the executing agent.
+    pub agent_id: AgentId,
+    /// Identity of this turn.
+    pub run_id: RunId,
+    /// Agent that spawned this agent, for a child run.
+    pub parent_agent_id: Option<AgentId>,
+    /// Parent turn that spawned this agent.
+    pub spawned_by_run_id: Option<RunId>,
+    /// Key supplied at admission.
+    pub run_key: String,
+    /// Current status, including pause and replacement.
+    pub status: RunStatus,
+    /// Whether the host can change the pause state of this root turn.
+    pub can_pause: bool,
+    /// Initial prompt, empty after deletion.
+    pub task: String,
+    /// Stored kind of the latest journal event.
+    pub latest_event: String,
+    /// Visible terminal answer or error.
+    pub outcome: Option<String>,
+    /// Whether the user deleted the prompt.
+    pub prompt_deleted: bool,
+    /// Whether the user deleted the reply.
+    pub reply_deleted: bool,
+    /// Public activity in ascending sequence order.
+    pub activity: Vec<RunActivity>,
+    /// Agent-wide sequence of the latest event in this run.
+    pub latest_sequence: u64,
+    /// Effective model from the turn override or saved agent settings.
+    pub model: Option<String>,
+}
+
+impl WorkspaceStore {
+    /// Read each visible run in a chat, ordered by run ID.
+    ///
+    /// # Errors
+    /// Returns a journal error if SQLite cannot read the runs or decode their activity.
+    pub fn chat_run_summaries(&self, chat: ChatId) -> Result<Vec<RunSummary>, JournalError> {
+        let mut query = self
+            .connection
+            .prepare_cached(include_str!("workspace/run_summaries.sql"))?;
+        let mut rows = query.query([chat])?;
+        let mut summaries = Vec::new();
+        while let Some(row) = rows.next()? {
+            let parent_agent_id: Option<AgentId> = row.get("parent_agent_id")?;
+            let status = row.get("status")?;
+            let activity: String = row.get("activity")?;
+            summaries.push(RunSummary {
+                agent_id: row.get("agent_id")?,
+                run_id: row.get("run_id")?,
+                parent_agent_id,
+                spawned_by_run_id: row.get("spawned_by_run_id")?,
+                run_key: row.get("run_key")?,
+                status,
+                can_pause: parent_agent_id.is_none()
+                    && matches!(
+                        status,
+                        RunStatus::Runnable | RunStatus::Waiting | RunStatus::Paused
+                    ),
+                task: row.get("task")?,
+                latest_event: row.get("latest_event")?,
+                outcome: row.get("outcome")?,
+                prompt_deleted: row.get("prompt_deleted")?,
+                reply_deleted: row.get("reply_deleted")?,
+                activity: serde_json::from_str(&activity)?,
+                latest_sequence: row.get("latest_sequence")?,
+                model: row.get("model")?,
+            });
+        }
+        Ok(summaries)
+    }
+
+    /// Return the typed summaries in the original JSON format.
+    ///
+    /// # Errors
+    /// Returns a journal error if reading or serializing the summaries fails.
+    pub fn chat_runs(&self, chat: ChatId) -> Result<Vec<JsonValue>, JournalError> {
+        self.chat_run_summaries(chat)?
+            .into_iter()
+            .map(|summary| Ok(serde_json::to_value(summary)?))
+            .collect()
+    }
+}

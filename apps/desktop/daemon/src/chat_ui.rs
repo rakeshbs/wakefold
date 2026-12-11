@@ -6,8 +6,8 @@ use schemars::schema_for;
 use serde_json::{Value, json};
 use std::{collections::HashMap, num::NonZeroUsize};
 use wakefold::{
-    ChatId, JournalError, RunEvent, RunId, Tool, ToolCallId, ToolContext, ToolError, ToolOutput,
-    ToolRecovery, ToolSpec, WaitOn, WorkspaceStore,
+    ChatId, JournalError, RunEvent, RunId, RunSummary, Tool, ToolCallId, ToolContext, ToolError,
+    ToolOutput, ToolRecovery, ToolSpec, WaitOn, WorkspaceStore,
 };
 use wakefold_chat_ui::{Block, Choice, Comparison, OpenUi};
 
@@ -233,25 +233,22 @@ impl Cache {
         &mut self,
         store: &WorkspaceStore,
         chat: ChatId,
-        run: &Value,
+        run: &RunSummary,
     ) -> Result<Option<&RunUi>, JournalError> {
         if self.chat != Some(chat) {
             self.runs.clear();
             self.chat = Some(chat);
         }
-        let Some(id) = run["run_id"].as_i64().map(RunId::from) else {
-            return Ok(None);
-        };
-        if run["reply_deleted"] == true {
+        let id = run.run_id;
+        if run.reply_deleted {
             return Ok(None);
         }
-        let Some(first_sequence) = run["activity"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let Some(first_sequence) = run
+            .activity
+            .iter()
             .find(|a| {
                 matches!(
-                    a["tool"].as_str(),
+                    a.tool.as_deref(),
                     Some(
                         "ui.present"
                             | "ui.ask"
@@ -261,7 +258,7 @@ impl Cache {
                     )
                 )
             })
-            .and_then(|a| a["sequence"].as_u64())
+            .map(|a| a.sequence)
         else {
             return Ok(None);
         };
@@ -270,7 +267,7 @@ impl Cache {
             through: first_sequence.saturating_sub(1),
             ..Default::default()
         });
-        let last = run["latest_sequence"].as_u64().unwrap_or(0);
+        let last = run.latest_sequence;
         while state.through < last {
             let Some(page) =
                 store.run_event_page(id, state.through, NonZeroUsize::new(32).unwrap())?

@@ -613,10 +613,12 @@ async fn chat_runs(
             if s.chat_is_deleted(chat).map_err(ApiError::internal)? {
                 return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
             }
-            let mut runs = s.chat_runs(chat).map_err(ApiError::internal)?;
+            let runs = s.chat_run_summaries(chat).map_err(ApiError::internal)?;
+            let mut response = Vec::with_capacity(runs.len());
             let mut ui = ui.lock().map_err(ApiError::internal)?;
-            for run in &mut runs {
-                if let Some(view) = ui.project(s, chat, run).map_err(ApiError::internal)? {
+            for run in runs {
+                let mut entry = serde_json::to_value(&run).map_err(ApiError::internal)?;
+                if let Some(view) = ui.project(s, chat, &run).map_err(ApiError::internal)? {
                     let blocks: Vec<_> = view
                         .blocks
                         .iter()
@@ -625,14 +627,15 @@ async fn chat_runs(
                         })
                         .collect();
                     if !blocks.is_empty() {
-                        run["ui_blocks"] = json!(blocks);
+                        entry["ui_blocks"] = json!(blocks);
                     }
                     if !view.google_docs.is_empty() {
-                        run["google_docs"] = json!(view.google_docs);
+                        entry["google_docs"] = json!(view.google_docs);
                     }
                 }
+                response.push(entry);
             }
-            Ok(Json(runs))
+            Ok(Json(response))
         })
         .await
 }
@@ -683,10 +686,10 @@ async fn choice_payload(
                 return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
             }
             let run = store
-                .chat_runs(chat)
+                .chat_run_summaries(chat)
                 .map_err(ApiError::internal)?
                 .into_iter()
-                .find(|r| r["run_id"] == run_id.get())
+                .find(|r| r.run_id == run_id)
                 .ok_or(ApiError(StatusCode::NOT_FOUND, "unknown run in this chat"))?;
             let mut ui = ui.lock().map_err(ApiError::internal)?;
             let blocks = ui
