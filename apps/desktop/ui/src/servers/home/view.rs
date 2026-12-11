@@ -48,7 +48,10 @@ impl Servers {
                 .bg(rgb(colors.surface))
                 .border_1()
                 .border_color(rgb(colors.border));
-            for chat in self.chats.iter().take(2) {
+            // Snapshot order is recency order. Keep it within each priority group.
+            let mut chats: Vec<_> = self.chats.iter().collect();
+            chats.sort_by_key(|c| c.group());
+            for chat in chats.into_iter().take(4) {
                 list = list.child(
                     row()
                         .min_w_0()

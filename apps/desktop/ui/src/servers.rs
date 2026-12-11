@@ -904,7 +904,18 @@ impl Servers {
                     hit("show-history")
                         .size(px(height::ROW))
                         .justify_center()
-                        .child(sidebar_icon(Icon::History, colors.warning))
+                        .child(sidebar_icon(
+                            Icon::History,
+                            if self
+                                .chats
+                                .iter()
+                                .any(|c| c.group() == history::Group::Attention)
+                            {
+                                colors.warning
+                            } else {
+                                colors.muted
+                            },
+                        ))
                         .on_click(cx.listener(|s, _, _, cx| s.show_chat_history(cx))),
                     "rail-show-history",
                     2.,
@@ -1081,12 +1092,10 @@ impl Servers {
                 nav_glow(colors, selected),
             ));
         }
-        side = side.child(
-            label("Recent chats", text::CAPTION, colors.muted)
-                .px(px(ROW_INSET))
-                .mt_6()
-                .mb_2(),
-        );
+        let mut saved = self.chats_with_deletions(cx);
+        saved.sort_by_key(|c| c.group());
+        let mut group = None;
+        let mut recent = 0;
         let mut chats = column()
             .id("saved-chats")
             .gap_1()
@@ -1094,8 +1103,28 @@ impl Servers {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.sidebar_chats_scroll);
-        for c in self.chats_with_deletions(cx).into_iter().take(5) {
+        for c in saved {
             let id = c.chat_id;
+            let section = c.group();
+            if section == history::Group::Recent {
+                recent += 1;
+                if recent > 5 && self.chat != Some(id) && !self.chat_deleting(id) {
+                    continue;
+                }
+            }
+            if group != Some(section) {
+                group = Some(section);
+                chats = chats.child(
+                    label(section.heading(), text::CAPTION, colors.muted)
+                        .px(px(ROW_INSET))
+                        .mt_3()
+                        .mb_1()
+                        .flex_none(),
+                );
+            }
+            let status = c.state_label();
+            let (icon, ink) = c.state_style(colors);
+            let row_height = if status.is_some() { 44. } else { height::ROW };
             let title = c.title.as_deref().unwrap_or("Empty chat");
             let deletion = self.chat_deletion_frame(id, window, cx);
             let selected = (self.chat_visible() && self.chat == Some(id))
@@ -1107,29 +1136,29 @@ impl Servers {
                 hit(format!("chat-{id}"))
                     .flex_1()
                     .min_w_0()
-                    .h(px(height::ROW))
+                    .h(px(row_height))
                     .gap(px(space::ICON_GAP))
                     .px(px(ROW_INSET))
-                    .child(Icon::Chat.draw(
-                        14.,
-                        if selected {
-                            colors.accent
-                        } else {
-                            colors.secondary
-                        },
-                    ))
+                    .child(icon.draw(15., ink))
                     .child(
-                        label(
-                            title.to_owned(),
-                            text::UI,
-                            if selected {
-                                colors.accent
-                            } else {
-                                colors.muted
-                            },
-                        )
-                        .min_w_0()
-                        .truncate(),
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                label(
+                                    title.to_owned(),
+                                    text::UI,
+                                    if selected { colors.accent } else { colors.text },
+                                )
+                                .min_w_0()
+                                .truncate(),
+                            )
+                            .when_some(status, |body, status| {
+                                body.child(
+                                    label(status, text::CAPTION, ink)
+                                        .debug_selector(move || format!("chat-state-{id}")),
+                                )
+                            }),
                     )
                     .when_else(
                         deletion.is_none(),
@@ -1144,7 +1173,7 @@ impl Servers {
             let row_id = format!("chat-row-{id}");
             let entry = hit(row_id.clone())
                 .w_full()
-                .h(px(height::ROW * remaining))
+                .h(px(row_height * remaining))
                 .opacity(remaining)
                 .overflow_hidden()
                 .flex_none()
@@ -1695,6 +1724,65 @@ impl Drop for Servers {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, size};
+
+    #[gpui::test]
+    fn urgent_and_unfinished_chats_survive_the_recent_limit(cx: &mut TestAppContext) {
+        cx.update(|app| app.set_reduce_motion(true));
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut s = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(dir.path().join("settings.json")),
+                cx,
+            );
+            s.load = None;
+            s.chats = [
+                "completed",
+                "completed",
+                "completed",
+                "completed",
+                "completed",
+                "completed",
+                "paused",
+                "runnable",
+                "tool_approval",
+                "failed",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, status)| SavedChat {
+                chat_id: Uuid::from_u128(i as u128),
+                root_agent_id: i as i64,
+                title: Some(format!("Chat {i}")),
+                latest_run_id: None,
+                latest_status: Some(status.into()),
+            })
+            .collect();
+            s
+        });
+        cx.simulate_resize(size(px(1180.), px(980.)));
+        cx.run_until_parked();
+        for prefix in ["chat-state", "resume"] {
+            if prefix == "resume" {
+                cx.update(|_, app| view.update(app, |s, cx| s.show_home(cx)));
+                cx.run_until_parked();
+            }
+            let mut top = |i| {
+                cx.debug_bounds(format!("{prefix}-{}", Uuid::from_u128(i)).leak())
+                    .unwrap()
+                    .top()
+            };
+            assert!(top(8) < top(9) && top(9) < top(6) && top(6) < top(7));
+            if prefix == "chat-state" {
+                assert!(top(7) < top(0));
+            } else {
+                assert!(
+                    cx.debug_bounds("resume-00000000-0000-0000-0000-000000000000")
+                        .is_none()
+                );
+            }
+        }
+    }
 
     #[gpui::test]
     fn search_filters_the_history_page_and_history_resets_the_query(cx: &mut TestAppContext) {

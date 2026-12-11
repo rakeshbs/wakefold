@@ -21,23 +21,57 @@ enum Filter {
     Completed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Group {
+    Attention,
+    Ongoing,
+    Recent,
+}
+
+impl Group {
+    pub(super) fn heading(self) -> &'static str {
+        match self {
+            Self::Attention => "Needs you",
+            Self::Ongoing => "In progress",
+            Self::Recent => "Recent chats",
+        }
+    }
+}
+
 impl SavedChat {
-    fn needs_attention(&self) -> bool {
-        matches!(
-            self.latest_status.as_deref(),
-            Some("approval" | "tool_approval" | "failed")
-        )
+    pub(super) fn group(&self) -> Group {
+        match self.latest_status.as_deref() {
+            Some("approval" | "tool_approval" | "failed") => Group::Attention,
+            Some(
+                "paused" | "runnable" | "reserved" | "timer" | "message" | "mailbox_message"
+                | "webhook" | "waiting",
+            ) => Group::Ongoing,
+            _ => Group::Recent,
+        }
     }
 
-    fn state_label(&self) -> Option<&'static str> {
+    pub(super) fn state_style(&self, colors: Palette) -> (Icon, u32) {
+        match self.latest_status.as_deref() {
+            Some("approval" | "tool_approval") => (Icon::Gate, colors.warning),
+            Some("failed") => (Icon::Alert, colors.icon_coral),
+            Some("runnable") => (Icon::Refresh, colors.accent),
+            Some("paused") => (Icon::Pause, colors.secondary),
+            Some("stopped") => (Icon::Stop, colors.secondary),
+            Some("completed") => (Icon::Check, colors.secondary),
+            _ => (Icon::Chat, colors.secondary),
+        }
+    }
+
+    pub(super) fn state_label(&self) -> Option<&'static str> {
         match self.latest_status.as_deref()? {
             "approval" | "tool_approval" => Some("Needs approval"),
             "failed" => Some("Failed"),
             "completed" => Some("Completed"),
+            "stopped" => Some("Stopped"),
             "paused" => Some("Paused"),
             "runnable" => Some("Working"),
             "reserved" => Some("Queued"),
-            "timer" | "message" | "mailbox_message" | "webhook" => Some("Waiting"),
+            "timer" | "message" | "mailbox_message" | "webhook" | "waiting" => Some("Waiting"),
             _ => None,
         }
     }
@@ -128,7 +162,7 @@ impl Servers {
             (query.is_empty() || title.to_lowercase().contains(&query))
                 && match history.filter {
                     Filter::All => true,
-                    Filter::Attention => chat.needs_attention(),
+                    Filter::Attention => chat.group() == Group::Attention,
                     Filter::Completed => chat.latest_status.as_deref() == Some("completed"),
                 }
         });
@@ -253,6 +287,7 @@ impl Servers {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let id = chat.chat_id;
+        let (icon, ink) = chat.state_style(colors);
         hit(format!("{location}-{id}"))
             .flex_1()
             .min_w_0()
@@ -260,7 +295,7 @@ impl Servers {
             .px_3()
             .h(px(CHAT_ROW_HEIGHT))
             .hover(move |row| row.bg(rgb(colors.tint)))
-            .child(Icon::Chat.draw(17., colors.muted))
+            .child(icon.draw(17., ink))
             .child(
                 heading(
                     colors,
@@ -272,18 +307,7 @@ impl Servers {
                 .truncate(),
             )
             .when_some(chat.state_label(), |row, status| {
-                row.child(
-                    label(
-                        status,
-                        text::SMALL,
-                        if chat.needs_attention() {
-                            colors.warning
-                        } else {
-                            colors.muted
-                        },
-                    )
-                    .flex_none(),
-                )
+                row.child(label(status, text::SMALL, ink).flex_none())
             })
             .child(Icon::Right.draw(14., colors.secondary))
             .when(!self.chat_deleting(id), |row| {
