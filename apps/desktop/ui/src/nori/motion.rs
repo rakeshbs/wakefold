@@ -363,8 +363,7 @@ impl Motion {
         let working = self.intent.activity == Activity::Working;
         let flat = self.whim.is_empty();
         self.whim = if flat {
-            let rng = &mut self.rng;
-            paper::whim(&mut || rng.next(), working)
+            vec![Fold::corner(Place::TopRight, 17., 17., 0.36, 1.)]
         } else {
             Vec::new()
         };
@@ -377,95 +376,56 @@ impl Motion {
         self.whim_until = self.time + (stay + self.rng.next() * stay * 0.6) / WANDER;
     }
 
-    /// The folds the sheet should take now: its whim, bent by mood and moment.
+    /// Keep the same small dog-ear as Nori perks up or relaxes. The welcome
+    /// fold and nightcap take over the whole top edge.
     fn fold_plan(&self, pose: &Pose) -> Vec<Fold> {
         let intent = &self.intent;
-        let want = if let Some(e) = self.entrance() {
-            if e.unfolded < 0.97 {
-                vec![half_fold(e.unfolded)]
-            } else {
-                Vec::new()
-            }
-        } else if self.sleeping() {
-            // A little nightcap folded over the brow.
-            vec![Fold::strip(Place::Top, 15., 2.5, 0.08, 1.)]
-        } else if intent.activity == Activity::Paused {
-            vec![Fold::strip(Place::Bottom, 14., 0., 0.12, 1.)]
-        } else if intent.activity == Activity::Stopped && intent.expression != Expression::Concerned
+        if let Some(e) = self.entrance()
+            && e.unfolded < 0.97
         {
-            Vec::new()
-        } else if intent.expression == Expression::Concerned {
-            vec![
+            return vec![half_fold(e.unfolded)];
+        }
+        if self.sleeping() {
+            return vec![Fold::strip(Place::Top, 15., 2.5, 0.08, 1.)];
+        }
+        if intent.expression == Expression::Concerned {
+            return vec![
                 Fold::corner(Place::TopLeft, 18., 18., 0.45, 1.),
                 Fold::corner(Place::TopRight, 18., 18., 0.45, 1.),
-            ]
-        } else if intent.expression == Expression::Curious || intent.attentive {
-            let low =
-                !matches!(intent.expression, Expression::Curious) && intent.looking_at.y > 0.3;
-            let place = match (self.attention_direction() > 0., low) {
-                (true, true) => Place::BottomRight,
-                (true, false) => Place::TopRight,
-                (false, true) => Place::BottomLeft,
-                (false, false) => Place::TopLeft,
-            };
-            vec![Fold::corner(
-                place,
-                22.,
-                22.,
-                if intent.expression == Expression::Curious {
-                    0.24
-                } else {
-                    0.5
-                },
-                1.,
-            )]
-        } else if intent.tool
-            || self
-                .work_gesture()
-                .is_some_and(|(action, _)| action == Action::Scan)
-        {
-            vec![Fold::corner(Place::TopLeft, 23., 19., 0.34, 1.)]
-        } else if let Some((action, progress)) = self.work_gesture() {
-            let place = if action == Action::Tilt {
-                Place::TopRight
-            } else {
-                Place::BottomRight
-            };
-            vec![Fold::corner(
-                place,
-                19.,
-                19.,
-                1. - 0.72 * (progress * std::f32::consts::PI).sin(),
-                1.,
-            )]
+            ];
+        }
+
+        let (span, open) = if intent.expression == Expression::Curious {
+            (22., 0.32)
+        } else if intent.expression == Expression::Happy || self.lingering_happy() {
+            (10., 0.15)
+        } else if intent.attentive {
+            (16., 0.3)
+        } else if intent.tool || matches!(self.work_gesture(), Some((Action::Scan, _))) {
+            (19., 0.32)
+        } else if intent.activity == Activity::Working {
+            (16., 0.25)
         } else {
-            self.whim.clone()
+            (12., 0.21)
         };
-        let acknowledge = self
-            .cue
-            .as_ref()
-            .filter(|c| c.action == Action::Acknowledge)
-            .map_or(0., |c| (self.progress(c) * std::f32::consts::PI).sin());
-        let joy = pose
-            .joy
-            .max(0.)
-            .max(if self.lingering_happy() { 0.6 } else { 0. });
-        let entering = self.entered_at.is_some();
-        want.into_iter()
-            .map(|mut f| {
-                if f.open < 1. {
-                    f.open -= 0.1 * acknowledge;
-                }
-                // Joy springs every fold open.
-                f.open += (1. - f.open) * joy;
-                // Paper remembers being flat: a fold relaxes open a few degrees and breathes.
-                if f.side > 0. && f.open < 0.1 && !entering {
-                    f.open = 0.08 + 0.015 * (self.time * 1.3 + self.phase).sin();
-                }
-                f.open = f.open.clamp(0., 1.);
-                f
-            })
-            .collect()
+        let mut folds = if intent.activity == Activity::Paused {
+            vec![Fold::strip(Place::Bottom, 14., 0., 0.12, 1.)]
+        } else if intent.activity == Activity::Idle && !intent.attentive {
+            self.whim.clone()
+        } else {
+            Vec::new()
+        };
+        if !folds.iter().any(|f| f.place == Place::TopRight) {
+            let joy = pose.joy.clamp(0., 1.);
+            folds.push(Fold::corner(
+                Place::TopRight,
+                span,
+                span,
+                open + joy * 0.22,
+                1.,
+            ));
+        }
+        folds
     }
 
     /// The entrance pose, while the entrance plays.
@@ -1096,7 +1056,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let start = corner(&m);
-        assert_eq!(start, vec![Place::BottomLeft]);
+        assert_eq!(start, vec![Place::TopRight]);
         // Type two lines: the caret walks right a character at a time, then wraps.
         let mut last = m.look();
         for frame in 0..(2 * 40 * 15) {
@@ -1226,7 +1186,11 @@ mod tests {
             run(&mut m, 0.05);
             assert_eq!(m.playing(), Some(Action::Scan));
         }
-        assert!(m.folds().iter().any(|f| f.place == Place::TopLeft));
+        assert!(
+            m.folds()
+                .iter()
+                .any(|f| f.place == Place::TopRight && f.first > 18.)
+        );
         run(&mut m, 1.3);
         assert_eq!(m.playing(), Some(Action::Nod));
     }
@@ -1240,14 +1204,15 @@ mod tests {
         });
         run(&mut m, 3.);
         assert!(!m.active());
-        assert_eq!(m.folds()[0].place, Place::Bottom);
+        assert!(m.folds().iter().any(|f| f.place == Place::Bottom));
         m.set_intent(Intent {
             activity: Activity::Stopped,
             frozen: true,
             ..Intent::default()
         });
         run(&mut m, 3.);
-        assert!(m.folds().is_empty() && !m.active());
+        assert!(!m.active());
+        assert_eq!(m.folds(), Motion::new(Intent::default(), 0).folds());
         assert_eq!(m.face.smile.position, 0.);
     }
 
@@ -1279,6 +1244,27 @@ mod tests {
         assert!(motion.entrance().is_some_and(|e| e.eyes == 1.));
         run(&mut motion, 0.12);
         assert!(motion.entrance().is_none());
+    }
+
+    #[test]
+    fn the_dog_ear_perks_up_and_relaxes_without_going_flat() {
+        let mut m = Motion::new(Intent::default(), 0);
+        let rest = m.folds()[0];
+        assert_eq!(rest.place, Place::TopRight);
+        for (expression, span) in [(Expression::Curious, 22.), (Expression::Happy, 10.)] {
+            m.set_intent(Intent {
+                expression,
+                ..Intent::default()
+            });
+            for _ in 0..60 {
+                m.advance(1. / 60.);
+                let folds = m.folds();
+                assert_eq!(folds.len(), 1);
+                assert_eq!(folds[0].place, rest.place);
+                assert!(folds[0].open < 0.5);
+            }
+            assert!((m.folds()[0].first - span).abs() < 0.1);
+        }
     }
 
     #[test]

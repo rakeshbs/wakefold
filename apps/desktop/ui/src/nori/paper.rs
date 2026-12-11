@@ -66,7 +66,6 @@ pub(crate) enum Place {
     BottomRight,
     BottomLeft,
     Top,
-    Right,
     Bottom,
     Left,
 }
@@ -78,7 +77,6 @@ impl Place {
         Place::BottomRight,
         Place::BottomLeft,
     ];
-    pub(crate) const EDGES: [Place; 4] = [Place::Top, Place::Right, Place::Bottom, Place::Left];
     fn is_corner(self) -> bool {
         Place::CORNERS.contains(&self)
     }
@@ -118,15 +116,17 @@ impl Fold {
             side,
         }
     }
-    /// Whether two folds have the same line and side, so one can move into
-    /// the other without first opening flat.
-    fn same_crease(&self, other: &Fold) -> bool {
-        self.place == other.place
-            && self.side == other.side
-            && (self.first - other.first).abs() < 0.5
-            && (self.place.is_corner() && (self.second - other.second).abs() < 0.5
-                || !self.place.is_corner())
+    /// A square corner can roll along its diagonal without opening flat.
+    fn rolls(&self) -> bool {
+        self.place.is_corner() && self.first == self.second
     }
+
+    fn can_blend(&self, other: &Fold) -> bool {
+        self.side == other.side
+            && ((self.rolls() && other.rolls())
+                || (self.first == other.first && self.second == other.second))
+    }
+
     /// Where the fold line meets the sheet's edge, as distances along the
     /// clockwise perimeter from the top-left; the part between is what turns.
     fn chord(&self) -> (f32, f32) {
@@ -137,7 +137,6 @@ impl Fold {
             Place::BottomRight => (W + H - b, W + H + a),
             Place::BottomLeft => (2. * W + H - a, 2. * W + H + b),
             Place::Top => (PERIMETER - (a - b), W + a + b),
-            Place::Right => (W - (a - b), W + H + a + b),
             Place::Bottom => (W + H - (a - b), 2. * W + H + a + b),
             Place::Left => (2. * W + H - (a - b), a + b),
         };
@@ -429,8 +428,7 @@ pub(crate) fn pieces(folds: &[Fold], map: &dyn Fn((f32, f32)) -> V3, detail: usi
     out
 }
 
-/// The sheet's folds as they move: each opens flat before it goes, before it
-/// changes line, or before it switches sides, as real paper must.
+/// Moving folds open flat before they switch sides.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Paper {
     folds: Vec<Live>,
@@ -439,6 +437,7 @@ pub(crate) struct Paper {
 #[derive(Clone, Debug)]
 struct Live {
     fold: Fold,
+    span: Spring,
     open: Spring,
     target: f32,
 }
@@ -449,6 +448,12 @@ impl Paper {
         self.folds
             .iter()
             .map(|l| Fold {
+                first: l.span.position,
+                second: if l.fold.rolls() {
+                    l.span.position
+                } else {
+                    l.fold.second
+                },
                 open: l.open.position,
                 ..l.fold
             })
@@ -459,18 +464,20 @@ impl Paper {
     pub(crate) fn step(&mut self, want: &[Fold], dt: f32) {
         for w in want {
             match self.folds.iter_mut().find(|l| l.fold.place == w.place) {
-                Some(l) if l.fold.same_crease(w) => {
+                Some(l) if l.fold.can_blend(w) => {
                     l.target = w.open;
-                    l.fold.second = w.second;
+                    l.fold = *w;
                 }
                 Some(l) => {
                     if l.open.position >= 0.97 {
                         l.fold = *w;
+                        l.span.settle(w.first);
                     }
                     l.target = 1.;
                 }
                 None => self.folds.push(Live {
                     fold: *w,
+                    span: Spring::at(w.first),
                     open: Spring::at(1.),
                     target: w.open,
                 }),
@@ -483,6 +490,7 @@ impl Paper {
             // Folding to the back is slower, so it's seen turning away.
             let stiffness = FOLD_STIFFNESS * if l.fold.side < 0. { 0.45 } else { 1. };
             let damping = 2. * (stiffness * FOLD_MASS).sqrt();
+            l.span.step(l.fold.first, dt, super::spring::PAPER);
             l.open.step(
                 l.target,
                 dt,
@@ -506,6 +514,7 @@ impl Paper {
             .iter()
             .map(|w| Live {
                 fold: *w,
+                span: Spring::at(w.first),
                 open: Spring::at(w.open),
                 target: w.open,
             })
@@ -518,11 +527,13 @@ impl Paper {
         match self.folds.first_mut() {
             Some(l) => {
                 l.fold = fold;
+                l.span.settle(fold.first);
                 l.open.settle(fold.open);
                 l.target = fold.open;
             }
             None => self.folds.push(Live {
                 fold,
+                span: Spring::at(fold.first),
                 open: Spring::at(fold.open),
                 target: fold.open,
             }),
@@ -531,50 +542,10 @@ impl Paper {
 
     /// Whether any fold is still moving.
     pub(crate) fn moving(&self) -> bool {
-        self.folds.iter().any(|l| !l.open.near(l.target, 0.004))
+        self.folds
+            .iter()
+            .any(|l| !l.open.near(l.target, 0.004) || !l.span.near(l.fold.first, 0.01))
     }
-}
-
-/// A fresh fold somewhere on the sheet, from `random` draws in 0..1: across a
-/// corner at any angle, a matched pair of corners, or a strip along an edge.
-pub(crate) fn whim(random: &mut dyn FnMut() -> f32, working: bool) -> Vec<Fold> {
-    let r = random();
-    let side = if random() < 0.65 { 1. } else { -1. };
-    let rest = if side > 0. {
-        if random() < 0.35 { 0.45 } else { 0.08 }
-    } else {
-        0.
-    };
-    if r < 0.45 {
-        let place = Place::CORNERS[(random() * 4.) as usize % 4];
-        return vec![Fold::corner(
-            place,
-            12. + random() * 22.,
-            12. + random() * 22.,
-            rest,
-            side,
-        )];
-    }
-    if r < 0.7 {
-        let a = 14. + random() * 12.;
-        return if random() < 0.55 {
-            // Soft ears on top.
-            let open = if side > 0. { 0.42 } else { 0. };
-            vec![
-                Fold::corner(Place::TopLeft, a, a, open, side),
-                Fold::corner(Place::TopRight, a, a, open, side),
-            ]
-        } else {
-            // Feet tucked behind.
-            vec![
-                Fold::corner(Place::BottomLeft, a, a * 0.9, 0., -1.),
-                Fold::corner(Place::BottomRight, a, a * 0.9, 0., -1.),
-            ]
-        };
-    }
-    let place = Place::EDGES[(random() * 4.) as usize % 4];
-    let depth = 8. + random() * if working { 8. } else { 12. };
-    vec![Fold::strip(place, depth, (random() - 0.5) * 8., rest, side)]
 }
 
 #[cfg(test)]
@@ -702,19 +673,5 @@ mod tests {
             lowest = lowest.min(paper.folds()[0].open);
         }
         assert!(lowest >= 0.079, "no overshoot: {lowest}");
-    }
-
-    #[test]
-    fn whims_fold_somewhere_new() {
-        let mut seed = 3u32;
-        let mut random = || {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            seed as f32 / 4294967296.
-        };
-        let places: std::collections::BTreeSet<_> = (0..40)
-            .flat_map(|_| whim(&mut random, false))
-            .map(|f| f.place)
-            .collect();
-        assert!(places.len() >= 6, "{places:?}");
     }
 }
