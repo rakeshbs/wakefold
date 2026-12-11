@@ -1,18 +1,11 @@
 //! Daemon lifecycle and scheduler integration.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
 use tokio::net::TcpListener;
-use wakefold::{CancellationToken, ScheduledTaskConfig, SharedSkill};
+use wakefold::{CancellationToken, ScheduledTaskConfig};
 
 use crate::config::Runtime;
 use crate::reply_stream::ReplyStreams;
 use crate::{DaemonError, api};
-
-struct ProfileSkills {
-    root: Arc<[SharedSkill]>,
-    child: Arc<[SharedSkill]>,
-}
 
 pub(crate) async fn serve(
     listener: TcpListener,
@@ -98,61 +91,6 @@ async fn drive(
     stop: &CancellationToken,
     replies: &ReplyStreams,
 ) -> Result<(), DaemonError> {
-    let openui = crate::chat_ui::OPENUI_SKILL;
-    let workspace = crate::download::SKILL;
-    let shared_skills: BTreeMap<_, _> = runtime
-        .profiles
-        .keys()
-        .map(|settings| {
-            let mut root: Vec<_> = settings
-                .catalog
-                .iter()
-                .filter(|(name, _)| {
-                    !(runtime.built_in_openui && name.as_str() == openui
-                        || runtime.built_in_workspace && name.as_str() == workspace)
-                })
-                .filter_map(|(name, description)| {
-                    if let Some(instructions) = runtime.guides.get(name.as_str()) {
-                        return Some(
-                            SharedSkill::new(name, description, Vec::new())
-                                .with_instructions(instructions),
-                        );
-                    }
-                    runtime
-                        .skills
-                        .get(name)
-                        .map(|skill| skill.clone().with_description(description))
-                })
-                .collect();
-            let service = crate::api::connections::tools::SKILL;
-            if runtime.managed_openconnector && !settings.catalog.contains_key(service) {
-                root.push(runtime.skills[service].clone());
-            }
-            if runtime.built_in_workspace {
-                root.push(runtime.skills[workspace].clone());
-            }
-            if runtime.built_in_openui {
-                root.push(
-                    runtime.skills[openui]
-                        .clone()
-                        .with_instructions(crate::chat_ui::OPENUI_INSTRUCTIONS)
-                        .built_in(),
-                );
-            }
-            let child: Vec<_> = root
-                .iter()
-                .filter(|s| s.name() != "agents")
-                .cloned()
-                .collect();
-            (
-                settings,
-                ProfileSkills {
-                    root: root.into(),
-                    child: child.into(),
-                },
-            )
-        })
-        .collect();
     runtime
         .execution
         .open_scheduler_store()?
@@ -169,11 +107,10 @@ async fn drive(
                     Some(model) => runtime.chat_models.get(model)?.clone(),
                     None => profile.provider.clone(),
                 };
-                let skills = shared_skills.get(settings)?;
                 let skills = if run.parent_agent_id.is_some() {
-                    &skills.child
+                    &profile.child_skills
                 } else {
-                    &skills.root
+                    &profile.root_skills
                 };
                 Some(
                     ScheduledTaskConfig::new(provider, skills.clone(), profile.options.clone())
