@@ -285,7 +285,7 @@ impl WorkspaceStore {
             let pause_requested = signals.pause.notified();
             if active.len() < max_concurrent.get() {
                 let response =
-                    reader.submit(move |store| store.read_schedule(max_concurrent, admitted_only));
+                    reader.control(move |store| store.read_schedule(max_concurrent, admitted_only));
                 let Either::Left((schedule, _)) =
                     select(pin!(response), pin!(cancellation.cancelled())).await
                 else {
@@ -353,7 +353,7 @@ impl WorkspaceStore {
                     // One workspace query replaces a poll per in-flight model. This also
                     // observes updates from other processes when all slots are occupied.
                     if !active.is_empty() {
-                        let paused = reader.submit(|store| store.paused_runs()).await?;
+                        let paused = reader.control(|store| store.paused_runs()).await?;
                         for (agent, run) in paused {
                             if let Some((current, token)) = active.get(&agent)
                                 && *current == run

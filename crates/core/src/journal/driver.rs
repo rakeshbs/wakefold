@@ -1,12 +1,12 @@
 //! One driver owns the agent lock. Only a database job borrows a connection.
 
 use std::fs::File;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 
 use futures_channel::oneshot;
 use rusqlite::Connection;
-use tokio::sync::mpsc;
+use tokio::sync::Semaphore;
 
 use super::{JournalError, JournalTarget, RunJournal, WorkspaceWriter};
 use crate::{CancellationToken, SchedulerError, WorkspaceStore};
@@ -17,6 +17,7 @@ type ReadJob = Box<dyn FnOnce(&mut WorkspaceStore) + Send>;
 /// back to the executor instead of accumulating unbounded replay requests.
 pub(crate) struct WorkspaceReader {
     jobs: mpsc::Sender<ReadJob>,
+    slots: Arc<Semaphore>,
 }
 
 impl WorkspaceReader {
@@ -25,19 +26,47 @@ impl WorkspaceReader {
             .connection
             .pragma_update(None, "query_only", true)
             .map_err(JournalError::from)?;
-        let (jobs, mut queue) = mpsc::channel::<ReadJob>(super::worker::QUEUE_CAPACITY);
+        let (jobs, queue) = mpsc::channel::<ReadJob>();
         thread::Builder::new()
             .name("wakefold-scheduler-db".into())
             .spawn(move || {
-                while let Some(job) = queue.blocking_recv() {
+                for job in queue {
                     job(&mut store);
                 }
             })
             .map_err(SchedulerError::StartWorker)?;
-        Ok(Self { jobs })
+        Ok(Self {
+            jobs,
+            slots: Arc::new(Semaphore::new(super::worker::QUEUE_CAPACITY)),
+        })
     }
 
     pub(crate) async fn submit<T, E>(
+        &self,
+        operation: impl FnOnce(&mut WorkspaceStore) -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<JournalError> + Send + 'static,
+    {
+        // Limit outstanding driver reads, including jobs whose callers were dropped.
+        let slot = self
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| JournalError::ReaderStopped)?;
+        self.control(move |store| {
+            let _slot = slot;
+            operation(store)
+        })
+        .await
+    }
+
+    // The scheduler awaits one scan at a time and cannot poll drivers while
+    // doing so. Waiting behind their unpolled capacity reservations deadlocks
+    // the scheduler. Scans use the same FIFO, bypassing driver admission only.
+    pub(crate) async fn control<T, E>(
         &self,
         operation: impl FnOnce(&mut WorkspaceStore) -> Result<T, E> + Send + 'static,
     ) -> Result<T, E>
@@ -52,7 +81,6 @@ impl WorkspaceReader {
                     let _ = send.send(operation(store));
                 }
             }))
-            .await
             .map_err(|_| JournalError::ReaderStopped)?;
         receive.await.map_err(|_| JournalError::ReaderStopped)?
     }
@@ -163,5 +191,45 @@ impl<'a> DriverJournal<'a> {
             futures_timer::Delay::new(super::PAUSE_INTERVAL).await;
             self.check_pause().await?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::poll;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn scheduler_can_read_when_drivers_wait_for_queue_capacity() {
+        let dir = tempfile::tempdir().unwrap();
+        let reader = WorkspaceReader::start(WorkspaceStore::open(dir.path()).unwrap()).unwrap();
+        let (release, gate) = mpsc::channel();
+        let (entered, started) = oneshot::channel();
+        let mut blocked = Box::pin(reader.submit(move |_| {
+            entered.send(()).unwrap();
+            gate.recv().unwrap();
+            Ok::<_, JournalError>(())
+        }));
+        assert!(poll!(&mut blocked).is_pending());
+        started.await.unwrap();
+        let mut drivers = Vec::new();
+        for _ in 0..super::super::worker::QUEUE_CAPACITY * 3 {
+            let mut read = Box::pin(tokio::task::unconstrained(
+                reader.submit(|_| Ok::<_, JournalError>(())),
+            ));
+            assert!(poll!(&mut read).is_pending());
+            drivers.push(read);
+        }
+        // A full scheduler awaits this query without polling any driver.
+        let mut scan = Box::pin(reader.control(|_| Ok::<_, JournalError>(())));
+        assert!(poll!(&mut scan).is_pending());
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), scan)
+            .await
+            .expect("the scheduler must not wait for an unpolled driver")
+            .unwrap();
+        blocked.await.unwrap();
     }
 }
