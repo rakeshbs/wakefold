@@ -147,6 +147,7 @@ async fn revises_a_live_app_and_preserves_published_builds() -> Result<(), Daemo
         let later: Vec<Value> = client.get(drafts(addr)).send().await?.error_for_status()?.json().await?;
         assert_eq!(later[0]["dashboard_id"], draft["dashboard_id"]);
         assert_ne!(later[0]["view_revision"], draft["view_revision"]);
+        assert_eq!(client.get(bundle_url(addr, &draft)).send().await?.status(), StatusCode::NOT_FOUND);
         let bundle = client.get(bundle_url(addr, &later[0])).send().await?.error_for_status()?.bytes().await?;
         assert_eq!(entry(&bundle, "assets/tasks.js")?, SCRIPT.replace("Open", "Done"));
 

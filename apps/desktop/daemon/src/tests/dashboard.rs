@@ -163,6 +163,8 @@ async fn dashboard_builds_and_revises_input_across_restart() -> Result<(), Daemo
         let detail = |addr| format!("{}/{}/{}", dashboards(addr), draft["agent_id"], draft["dashboard_id"].as_str().unwrap());
         let original = json_at(&client, detail(addr)).await?;
         assert_eq!(original["source"], HTML);
+        let missing = format!("{}/{}/missing", dashboards(addr), draft["agent_id"]);
+        assert_eq!(client.get(missing).send().await?.status(), StatusCode::NOT_FOUND);
 
         drop(daemon);
         let (_daemon, addr) = launch(&config, TEST).await;

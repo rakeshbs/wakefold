@@ -61,6 +61,25 @@ impl AppState {
         .await
         .map_err(ApiError::internal)?
     }
+
+    async fn read_preview<T: Send + 'static>(
+        &self,
+        chat: ChatId,
+        load: impl FnOnce(&std::path::Path, ChatId) -> Result<T, crate::DaemonError> + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let deleted = self
+            .read(move |store| store.chat_is_deleted(chat).map_err(ApiError::internal))
+            .await?;
+        if deleted {
+            return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
+        }
+        // Directory scans and bundle reads must leave the shared SQLite reader available.
+        let root = self.workspace_root.clone();
+        tokio::task::spawn_blocking(move || load(&root, chat))
+            .await
+            .map_err(ApiError::internal)?
+            .map_err(ApiError::internal)
+    }
 }
 
 #[derive(Debug)]
@@ -172,55 +191,38 @@ async fn dashboard_drafts(
     State(state): State<AppState>,
     Path(chat): Path<ChatId>,
 ) -> Result<Json<Vec<crate::preview::DraftSummary>>, ApiError> {
-    let workspace = state.workspace_root.clone();
     state
-        .read(move |store| {
-            if store.chat_is_deleted(chat).map_err(ApiError::internal)? {
-                return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
-            }
-            crate::preview::list_drafts(&workspace, chat)
-                .map(Json)
-                .map_err(ApiError::internal)
-        })
+        .read_preview(chat, crate::preview::list_drafts)
         .await
+        .map(Json)
 }
 
 async fn dashboard_draft(
     State(state): State<AppState>,
     Path((chat, agent, draft)): Path<(ChatId, AgentId, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let workspace = state.workspace_root.clone();
     state
-        .read(move |store| {
-            if store.chat_is_deleted(chat).map_err(ApiError::internal)? {
-                return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
-            }
-            crate::preview::load_draft(&workspace, chat, agent, &draft)
-                .map_err(ApiError::internal)?
-                .map(Json)
-                .ok_or(ApiError(StatusCode::NOT_FOUND, "unknown dashboard draft"))
+        .read_preview(chat, move |root, chat| {
+            crate::preview::load_draft(root, chat, agent, &draft)
         })
-        .await
+        .await?
+        .map(Json)
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "unknown dashboard draft"))
 }
 
 async fn app_draft(
     State(state): State<AppState>,
     Path((chat, agent, draft, revision)): Path<(ChatId, AgentId, String, String)>,
 ) -> Result<Response, ApiError> {
-    let workspace = state.workspace_root.clone();
     let bytes = state
-        .read(move |store| {
-            if store.chat_is_deleted(chat).map_err(ApiError::internal)? {
-                return Err(ApiError(StatusCode::GONE, "conversation was deleted"));
-            }
-            crate::preview::app_bundle(&workspace, chat, agent, &draft, &revision)
-                .map_err(ApiError::internal)?
-                .ok_or(ApiError(
-                    StatusCode::NOT_FOUND,
-                    "unknown app draft revision",
-                ))
+        .read_preview(chat, move |root, chat| {
+            crate::preview::app_bundle(root, chat, agent, &draft, &revision)
         })
-        .await?;
+        .await?
+        .ok_or(ApiError(
+            StatusCode::NOT_FOUND,
+            "unknown app draft revision",
+        ))?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/zip"),

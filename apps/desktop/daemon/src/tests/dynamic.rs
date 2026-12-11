@@ -345,6 +345,9 @@ async fn parent_and_children_resume_after_restart() {
     for (resource, status) in [
         ("runs", StatusCode::GONE),
         ("history", StatusCode::NOT_FOUND),
+        ("dashboards", StatusCode::GONE),
+        ("dashboards/1/draft", StatusCode::GONE),
+        ("dashboards/1/draft/bundle/revision", StatusCode::GONE),
     ] {
         assert_eq!(
             client
