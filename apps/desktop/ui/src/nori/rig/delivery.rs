@@ -13,6 +13,20 @@ fn ease(start: f32, end: f32, progress: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
+/// Keep the sheet in the portrait gutter until it clears the reply header
+/// and commentary, then sweep across the agent row. Reverse for the return.
+fn route(parent: Bounds<Pixels>, card: Bounds<Pixels>, p: f32) -> (f32, f32) {
+    let (scale, x, y) = Rig::fit(parent, Framing::Portrait);
+    let (_, tx, ty) = Rig::fit(card, Framing::Portrait);
+    let (x, y) = (x + 39. * scale, y - 31. * scale);
+    let bend = (32. * scale).min((ty - y).abs());
+    let across = p * ease(0.48, 0.98, p);
+    (
+        x + (tx - x) * across - bend * (std::f32::consts::PI * p).sin(),
+        y + (ty - y) * p * (2. - p),
+    )
+}
+
 impl Delivery {
     pub(crate) fn seconds(self) -> f32 {
         match self {
@@ -55,21 +69,12 @@ impl Delivery {
         dark: bool,
         pen: &mut dyn Pen,
     ) {
-        let (parent_scale, x, y) = Rig::fit(nori, Framing::Portrait);
-        let (scale, tx, ty) = Rig::fit(card, Framing::Portrait);
-        // Peel away from Nori's top right corner. The packet traces a short
-        // arc even for a nearby card, without climbing out of a long turn.
-        let (x, y) = (x + 39. * parent_scale, y - 31. * parent_scale);
-        let position = |p: f32| {
-            let lift = 4. * p * (1. - p);
-            let arc = ((tx - x).hypot(ty - y) * 0.29).min(48.);
-            (x + (tx - x) * p, y + (ty - y) * p - arc * lift)
-        };
+        let (scale, _, _) = Rig::fit(card, Framing::Portrait);
         let mut sheet = Snapshot::of(&Motion::new(Intent::default(), 0));
         match self {
             Self::Delegate => {
                 let p = ease(0.02, 0.91, t);
-                let (x, y) = position(p);
+                let (x, y) = route(nori, card, p);
                 let open = ease(0.38, 0.82, t);
                 let size = scale * ease(0., 0.24, t) * (0.67 + 0.33 * open);
                 if size < 0.001 {
@@ -99,7 +104,7 @@ impl Delivery {
             }
             Self::Report => {
                 let p = ease(0.38, 1., t);
-                let (x, y) = position(1. - p);
+                let (x, y) = route(nori, card, 1. - p);
                 let size = scale * (1. - ease(0.79, 1., t));
                 if size < 0.001 {
                     return;
@@ -150,6 +155,22 @@ impl Delivery {
 mod tests {
     use super::*;
     use crate::nori::rig::svg::SvgPen;
+
+    #[test]
+    fn flights_clear_the_header_before_crossing_to_either_card() {
+        let nori = Bounds::new(point(px(0.), px(0.)), size(px(58.), px(50.)));
+        for left in [80., 280.] {
+            let card = Bounds::new(point(px(left), px(112.)), size(px(34.), px(30.)));
+            for i in 0..=100 {
+                let (x, y) = route(nori, card, i as f32 / 100.);
+                if y < 104. {
+                    assert!(x + 17. < 70.);
+                }
+            }
+            let (x, y) = route(nori, card, 1.);
+            assert!((x - left - 17.).abs() < 0.01 && (y - 127.).abs() < 0.01);
+        }
+    }
 
     #[test]
     fn contact_sheet_of_deliveries() {
