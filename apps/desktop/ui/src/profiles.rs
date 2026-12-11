@@ -159,6 +159,17 @@ impl Profiles {
         }
     }
 
+    pub(crate) fn remove_pending_request(&mut self, server: &str, chat: Uuid) -> bool {
+        let Some(requests) = self.pending_requests.get_mut(server) else {
+            return false;
+        };
+        let removed = requests.remove(&chat).is_some();
+        if requests.is_empty() {
+            self.pending_requests.remove(server);
+        }
+        removed
+    }
+
     pub(crate) fn remove_chat_reply_choices(&mut self, server: &str, chat: Uuid) -> bool {
         let Some(chats) = self.reply_choices.get_mut(server) else {
             return false;

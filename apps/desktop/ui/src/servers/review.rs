@@ -27,6 +27,13 @@ struct Note {
     change: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewState {
+    Editing,
+    Submitting,
+    Revising(i64),
+}
+
 pub(super) struct Review {
     panel: Panel,
     session: Uuid,
@@ -35,7 +42,7 @@ pub(super) struct Review {
     target: Option<ElementTarget>,
     notes: Vec<Note>,
     expanded: bool,
-    request: Option<Uuid>,
+    state: ReviewState,
     status: Option<&'static str>,
 }
 
@@ -49,13 +56,19 @@ impl Review {
             target: None,
             notes: Vec::new(),
             expanded: false,
-            request: None,
+            state: ReviewState::Editing,
             status: None,
         }
     }
 
     pub(super) fn applying(&self) -> bool {
-        self.request.is_some()
+        self.state != ReviewState::Editing
+    }
+
+    pub(super) fn resolve_submission(&mut self, accepted_run: Option<i64>) {
+        if self.state == ReviewState::Submitting {
+            self.state = accepted_run.map_or(ReviewState::Editing, ReviewState::Revising);
+        }
     }
 
     fn note_index(&self, selector: &str) -> Option<usize> {
@@ -94,7 +107,7 @@ impl Review {
         html: &mut html::HtmlSurface,
         cx: &mut Context<Servers>,
     ) {
-        if self.request.is_some() || index >= self.notes.len() {
+        if self.applying() || index >= self.notes.len() {
             return;
         }
         let removed = self.notes.remove(index);
@@ -235,22 +248,36 @@ impl Servers {
         self.review.as_ref().is_some_and(Review::applying)
     }
 
-    fn apply_review(&mut self, cx: &mut Context<Self>) {
+    fn can_submit_review(&self, review: &Review) -> bool {
         if !self.can_send() {
-            return;
+            return false;
         }
         let pending = self
             .chat
             .and_then(|chat| self.pending_request(&self.active.url, chat));
+        match review.state {
+            ReviewState::Editing => pending.is_none(),
+            ReviewState::Submitting => {
+                pending.is_some() && self.current_draft().is_some_and(|d| d.send_failed())
+            }
+            ReviewState::Revising(_) => false,
+        }
+    }
+
+    fn apply_review(&mut self, cx: &mut Context<Self>) {
+        if !self
+            .review
+            .as_ref()
+            .is_some_and(|review| self.can_submit_review(review))
+        {
+            return;
+        }
         let Some(review) = &mut self.review else {
             return;
         };
         let Panel::File(id, revision) = review.panel else {
             return;
         };
-        if pending != review.request {
-            return;
-        }
         review.save_note();
         if review.notes.is_empty() {
             return;
@@ -264,10 +291,10 @@ impl Servers {
             return;
         };
         let prompt = review_prompt(file, &review.notes);
-        if let Some(request) = self.submit_prompt(prompt, cx)
+        if self.submit_prompt(prompt, cx).is_some()
             && let Some(review) = &mut self.review
         {
-            review.request = Some(request);
+            review.state = ReviewState::Submitting;
             review.expanded = false;
             review.status = None;
         }
@@ -277,11 +304,12 @@ impl Servers {
         let Some(review) = &mut self.review else {
             return;
         };
-        let (Some(request), Panel::File(id, revision)) = (review.request, review.panel) else {
+        let (ReviewState::Revising(run_id), Panel::File(id, revision)) =
+            (review.state, review.panel)
+        else {
             return;
         };
-        let request = request.to_string();
-        let Some(run) = self.runs.iter().find(|run| run.run_key == request) else {
+        let Some(run) = self.runs.iter().find(|run| run.run_id == run_id) else {
             return;
         };
         let revised = self
@@ -307,7 +335,7 @@ impl Servers {
                 self.open_panel(Panel::File(id, revised), cx);
             }
         } else if run.finished() {
-            review.request = None;
+            review.state = ReviewState::Editing;
             review.status =
                 Some("The run ended without publishing a new revision. Your notes are saved here.");
         }
@@ -335,21 +363,12 @@ impl Servers {
     ) -> Option<impl IntoElement + use<>> {
         let review = self.visible_review(panel)?;
         let colors = crate::theme::palette(cx);
-        let queued = review.request.is_some();
-        let retry = queued
-            && self
-                .current_draft()
-                .is_some_and(|draft| draft.send_failed())
-            && self.can_send();
+        let queued = review.applying();
+        let can_submit = self.can_submit_review(review);
+        let retry = queued && can_submit;
         let writing = !queued && review.target.is_some();
         let ready = writing && !review.input.trim().is_empty();
-        let can_apply = retry
-            || (!queued
-                && self.can_send()
-                && self
-                    .chat
-                    .is_some_and(|chat| self.pending_request(&self.active.url, chat).is_none())
-                && (ready || !review.notes.is_empty()));
+        let can_apply = can_submit && (ready || !review.notes.is_empty());
         let count = review.notes.len();
         let mut bar = row()
             .min_h(px(crate::style::height::BUTTON))
@@ -528,6 +547,114 @@ fn review_prompt(file: &crate::connection::ArtifactRevision, notes: &[Note]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn review_rejection_unlocks_editing_and_unconfirmed_retries_keep_the_key(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use axum::{Router, http::StatusCode, routing::post};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        use std::time::Duration;
+
+        let runtime = Runtime::new().unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let client =
+            crate::connection::tests::http_fixture(listener.local_addr().unwrap()).unwrap();
+        let first = Arc::new(AtomicBool::new(true));
+        let router = Router::new().route(
+            "/runs",
+            post(move || async move {
+                if first.swap(false, Ordering::Relaxed) {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }),
+        );
+        runtime.spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let chat = Uuid::new_v4();
+        let file = crate::connection::ArtifactRevision {
+            artifact_id: 42,
+            revision: 1,
+            run_id: 1,
+            title: "Report".into(),
+            filename: "report.html".into(),
+            media_type: "text/html".into(),
+            size_bytes: 10,
+        };
+        let snapshot = |runs| Update::Snapshot {
+            chats: vec![],
+            runs,
+            approvals: vec![],
+            artifacts: vec![file.clone()],
+        };
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut s = Servers::with_settings(runtime, Some(dir.path().join("settings.json")), cx);
+            s.load = None;
+            s.select_chat(chat, cx);
+            s.apply(snapshot(vec![]), cx);
+            s.client = Some(client);
+            let mut review = Review::new(Panel::File(42, 1));
+            review.target = Some(ElementTarget {
+                selector: "#btn".into(),
+                label: "Join".into(),
+                tag: "button".into(),
+            });
+            review.input = "Make this blue".into();
+            s.review = Some(review);
+            s
+        });
+        let submit = |cx: &mut gpui::VisualTestContext| {
+            let key = cx.update(|_, app| {
+                view.update(app, |s, cx| {
+                    s.apply_review(cx);
+                    assert!(!s.current_draft().unwrap().send_failed());
+                    s.pending_request(LOCAL, chat).unwrap()
+                })
+            });
+            for _ in 0..200 {
+                cx.run_until_parked();
+                if cx.update(|_, app| view.read(app).current_draft().unwrap().send_failed()) {
+                    return key;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no response to review submission")
+        };
+        let rejected = submit(cx);
+        cx.update(|_, app| {
+            let s = view.read(app);
+            assert!(s.pending_request(LOCAL, chat).is_none());
+            assert!(s.can_send() && !s.reviewing_submission());
+            assert_eq!(s.review.as_ref().unwrap().notes.len(), 1);
+        });
+        let pending = submit(cx);
+        assert_ne!(pending, rejected);
+        assert_eq!(submit(cx), pending);
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                s.client = None;
+                let mut run: Run = serde_json::from_value(serde_json::json!({
+                    "run_key":pending, "run_id":2, "agent_id":1, "task":"review",
+                    "latest_event":"model_call_requested", "status":"runnable"
+                }))
+                .unwrap();
+                s.apply(snapshot(vec![run.clone()]), cx);
+                assert!(s.pending_request(LOCAL, chat).is_none());
+                assert!(s.reviewing_submission());
+                run.status = "completed".into();
+                s.apply(snapshot(vec![run]), cx);
+                assert!(!s.reviewing_submission());
+                assert_eq!(s.review.as_ref().unwrap().notes.len(), 1);
+            })
+        });
+    }
 
     #[gpui::test]
     fn review_bar_expands_and_removes_notes_in_a_narrow_preview(cx: &mut gpui::TestAppContext) {
