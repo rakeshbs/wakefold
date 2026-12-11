@@ -135,14 +135,15 @@ pub(crate) struct Face {
     pub tool: Spring,
     pub sleep: Spring,
     pub cheeks: Spring,
+    pub smiling_eyes: Spring,
     pub smirk: Spring,
 }
 
 #[derive(Clone, Copy)]
-struct FaceTargets([f32; 13]);
+struct FaceTargets([f32; 14]);
 
 impl Face {
-    fn springs(&mut self) -> [&mut Spring; 13] {
+    fn springs(&mut self) -> [&mut Spring; 14] {
         [
             &mut self.x,
             &mut self.y,
@@ -156,6 +157,7 @@ impl Face {
             &mut self.tool,
             &mut self.sleep,
             &mut self.cheeks,
+            &mut self.smiling_eyes,
             &mut self.smirk,
         ]
     }
@@ -444,6 +446,13 @@ impl Motion {
             (18., 0.26)
         } else if intent.expression == Expression::Curious {
             (22., 0.32)
+        } else if self
+            .cue
+            .as_ref()
+            .is_some_and(|c| c.action == Action::Celebrate && self.progress(c) < 0.74)
+        {
+            // Let the dog-ear settle after the landing.
+            (15., 0.23)
         } else if intent.expression == Expression::Happy || self.lingering_happy() {
             (10., 0.15)
         } else if self.following_caret(0.22) {
@@ -541,7 +550,7 @@ impl Motion {
                     && !self.reduced =>
             {
                 self.happy_strength = 0.6 * p.strength.clamp(0., 1.5);
-                self.happy_until = self.time + 0.4;
+                self.happy_until = self.time + 1.25;
             }
             _ => self.happy_until = 0.,
         }
@@ -823,7 +832,8 @@ impl Motion {
             .as_ref()
             .map_or(0., |c| (self.progress(c) / 0.35).clamp(0., 1.));
         let retained = if self.lingering_happy() {
-            self.happy_strength
+            let fade = ((self.happy_until - self.time) / 0.85).min(1.);
+            self.happy_strength * fade * fade * (3. - 2. * fade)
         } else if cue == Some(Action::Celebrate) {
             let strength = self.cue.as_ref().map_or(1., |c| c.strength.clamp(0., 1.5));
             0.6 * strength * early * early * (3. - 2. * early)
@@ -831,6 +841,9 @@ impl Motion {
             0.
         };
         let joy = pose.joy.max(retained);
+        let smiling_eyes = self.cue.as_ref().is_some_and(|c| {
+            c.action == Action::Celebrate && (0.12..0.74).contains(&self.progress(c))
+        });
         let cheerful = !concerned && !sleeping;
         let surprised = matches!(cue, Some(Action::Flinch | Action::Peek));
         let considering =
@@ -878,10 +891,10 @@ impl Motion {
             } else if considering {
                 0.94
             } else if happy {
-                0.78
+                0.89
             } else {
                 1.
-            }) * (1. - joy * 0.65)
+            }) * (1. - joy * 0.32)
                 * if listening { 0.92 } else { 1. },
             // smile
             if sleeping {
@@ -938,6 +951,7 @@ impl Motion {
             } else {
                 0.06
             },
+            if smiling_eyes { 1. } else { 0. },
             // smirk
             if cheerful { joy * 0.55 * direction } else { 0. },
         ])
@@ -1309,6 +1323,37 @@ mod tests {
         let held = motion.body.y.position;
         run(&mut motion, 1.);
         assert_eq!(motion.body.y.position, held);
+    }
+
+    #[test]
+    fn success_hops_once_with_smiling_eyes_then_lingers_and_settles() {
+        let mut m = Motion::new(Intent::default(), 0);
+        m.set_intent(Intent {
+            activity: Activity::Stopped,
+            frozen: true,
+            expression: Expression::Happy,
+            ..Intent::default()
+        });
+        m.react("answer", Action::Celebrate, 1.);
+        let mut airborne = false;
+        let mut hops = 0;
+        for _ in 0..60 {
+            m.advance(1. / 60.);
+            let lifted = m.body.y.position < -3.;
+            if lifted {
+                assert!(m.face.smiling_eyes.position > 0.9);
+                hops += usize::from(!airborne);
+            }
+            airborne = lifted;
+            assert!(m.body.y.position >= -8.);
+        }
+        assert_eq!(hops, 1);
+        assert!(m.face.smiling_eyes.position < 0.05);
+        assert!(m.face.smile.position > 1.3 && m.face.cheeks.position > 0.3);
+        run(&mut m, 2.);
+        assert!(!m.active());
+        assert!(m.face.smile.near(1.1, 0.01));
+        assert_eq!(m.folds()[0].first, 10.);
     }
 
     #[test]

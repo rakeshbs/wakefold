@@ -395,6 +395,7 @@ impl Rig {
         let closed = s
             .closed
             .max(s.sleep)
+            .max(s.smiling_eyes)
             .max(entrance.map_or(0., |e| 1. - e.eyes));
         let (fx, fy) = (s.face_x, FACE_Y + s.face_y);
         let at = |x: f32, y: f32| place(V3::new(x, y, 0.05));
@@ -419,14 +420,20 @@ impl Rig {
             let ry = (eye_h * s.eye_height * stretch * (1. - s.tool * 0.08)).max(0.3)
                 * (1. - closed * 0.86);
             if closed > 0.55 {
-                // A closed eye is a soft curve, smiling when asleep.
-                let dip = EYE_H * 0.35 * if s.sleep > 0.5 { 1. } else { 0.2 };
+                // Smile upward through the hop. Sleeping lids curve downward.
+                let dip = if s.smiling_eyes > 0.55 {
+                    -eye_h * 0.9 * s.smiling_eyes
+                } else if s.sleep > 0.5 {
+                    eye_h * 0.35
+                } else {
+                    eye_h * 0.07
+                };
                 pen.stroke(
                     &[
                         Op::Move(at(ex - rx, ey)),
                         Op::Quad(at(ex, ey + dip), at(ex + rx, ey)),
                     ],
-                    (scale * 1.3).max(1.),
+                    (scale * (1.3 + s.smiling_eyes)).max(1.),
                     ink,
                 );
             } else {
@@ -993,6 +1000,7 @@ pub(crate) struct Snapshot {
     eye_height: f32,
     /// How closed a blink has the eyes.
     closed: f32,
+    smiling_eyes: f32,
     sleep: f32,
     smile: f32,
     mouth_width: f32,
@@ -1027,6 +1035,7 @@ impl Snapshot {
             eye_height: f.height.position,
             closed: ((1. - motion.blink.position) / 0.92).clamp(0., 1.),
             sleep: f.sleep.position.clamp(0., 1.),
+            smiling_eyes: f.smiling_eyes.position.clamp(0., 1.),
             smile: f.smile.position,
             mouth_width: f.mouth_width.position,
             curiosity: f.curiosity.position,

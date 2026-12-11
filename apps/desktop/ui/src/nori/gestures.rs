@@ -180,9 +180,11 @@ impl Action {
                 0.84,
                 &[
                     N,
-                    [0.18, 0., 6., -4., 1.2, 0.77, 0.5],
-                    [0.43, 0., -19., 9., 0.87, 1.2, 1.],
-                    [0.74, 0., 3., -2., 1.06, 0.93, 0.7],
+                    [0.16, 0., 4., -1.5, 1.09, 0.9, 0.2],
+                    [0.32, 0., -8., 2., 0.97, 1.05, 0.85],
+                    [0.43, 0., -11., 4., 0.98, 1.04, 1.],
+                    [0.54, 0., -8., 3., 1., 1., 1.],
+                    [0.72, 0., 2., -0.5, 1.05, 0.95, 0.8],
                     END,
                 ],
             ),
@@ -283,8 +285,8 @@ mod tests {
         assert_eq!(celebrate.sample(0., 1.), Pose::NEUTRAL);
         assert_eq!(celebrate.sample(1., 1.), Pose::NEUTRAL);
         let peak = celebrate.sample(0.43, 1.);
-        assert_eq!((peak.y, peak.joy), (-19., 1.));
+        assert_eq!((peak.y, peak.joy), (-11., 1.));
         // Strength scales the offsets around a neutral scale.
-        assert!((celebrate.sample(0.43, 0.5).sy - 1.1).abs() < 1e-6);
+        assert!((celebrate.sample(0.43, 0.5).sy - 1.02).abs() < 1e-6);
     }
 }
