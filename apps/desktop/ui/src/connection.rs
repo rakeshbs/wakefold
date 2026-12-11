@@ -76,8 +76,19 @@ pub(crate) struct GoogleDocChange {
 pub struct Activity {
     pub sequence: u64,
     pub text: Option<String>,
+    #[serde(default, deserialize_with = "activity_hint")]
     pub tool: Option<String>,
+    #[serde(default, deserialize_with = "activity_hint")]
     pub child_run: Option<i64>,
+}
+
+// These display hints come from untyped tool arguments and results. Ignore an
+// incompatible hint without discarding the rest of the conversation.
+fn activity_hint<'de, D: serde::Deserializer<'de>, T: DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 impl Activity {

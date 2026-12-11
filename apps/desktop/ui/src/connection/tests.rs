@@ -7,6 +7,30 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::watch, task::JoinSet};
 
+#[test]
+fn historical_activity_tolerates_untyped_tool_fields() {
+    // Older dispatch arguments and arbitrary tool results can appear in run summaries.
+    let mut snapshot = json!([{
+        "run_id":1, "agent_id":1, "run_key":"root", "task":"inspect",
+        "latest_event":"tool_call_completed", "status":"runnable",
+        "activity":[
+            {"sequence":3, "tool":123},
+            {"sequence":4, "child_run":1.84467440737096e19},
+            {"sequence":5, "tool":"agents.spawn"},
+            {"sequence":6, "child_run":42}
+        ]
+    }]);
+    let runs = Vec::<Run>::deserialize(&snapshot).unwrap();
+    let activity = &runs[0].activity;
+    assert_eq!(activity[0].tool, None);
+    assert_eq!(activity[1].child_run, None);
+    assert_eq!(activity[2].tool.as_deref(), Some("agents.spawn"));
+    assert_eq!(activity[3].child_run, Some(42));
+
+    snapshot[0]["activity"][0]["sequence"] = json!("invalid");
+    assert!(Vec::<Run>::deserialize(&snapshot).is_err());
+}
+
 pub(crate) fn http_fixture(address: SocketAddr) -> Result<Daemon> {
     Ok(Daemon {
         url: Url::parse(&format!("http://{address}/"))?,
