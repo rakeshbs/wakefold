@@ -12,7 +12,7 @@ use tokio::sync::Notify;
 
 use crate::{AgentId, ChatId, RunId, ScheduledRun};
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 8;
 
 /// A failure to open workspace metadata or materialize a directory.
 #[derive(Debug, Error)]
@@ -26,9 +26,6 @@ pub enum WorkspaceError {
     /// A workspace directory could not be accessed.
     #[error("workspace filesystem: {0}")]
     Filesystem(#[from] std::io::Error),
-    /// The conversation content referenced by a saved chat is unavailable.
-    #[error("workspace conversation: {0}")]
-    Conversation(#[from] crate::JournalError),
     /// The requested chat was deleted and cannot be reopened.
     #[error("conversation was deleted")]
     ChatDeleted,
@@ -79,7 +76,6 @@ pub struct WorkspaceStore {
     pub(crate) connection: Connection,
     pub(crate) state: PathBuf,
     pub(crate) signals: Arc<WorkspaceSignals>,
-    _files: fs::File,
 }
 
 #[derive(Default, Debug)]
@@ -132,7 +128,7 @@ impl WorkspaceStore {
     ) -> Result<Vec<SavedChat>, WorkspaceError> {
         let mut query = self.connection.prepare(
             "SELECT s.chat_id, s.agent_id, COALESCE(s.title,
-                (SELECT substr(COALESCE(json_extract(e.event_json, '$.preview'), json_extract(e.event_json, '$.data')), 1, 96)
+                (SELECT substr(json_extract(e.event_json, '$.data'), 1, 96)
                  FROM run_events e JOIN agent_runs r USING(run_id)
                  WHERE e.agent_id=s.agent_id AND r.prompt_deleted=0
                  AND json_extract(e.event_json, '$.kind')='run_started'
@@ -166,7 +162,7 @@ impl WorkspaceStore {
         let mut query = self.connection.prepare(
             "SELECT chat_id, request FROM (
                 SELECT s.chat_id, s.agent_id,
-                    (SELECT e.event_json
+                    (SELECT json_extract(e.event_json, '$.data')
                      FROM run_events e JOIN agent_runs r USING(run_id)
                      WHERE e.agent_id=s.agent_id AND r.prompt_deleted=0
                      AND json_extract(e.event_json, '$.kind')='run_started'
@@ -174,19 +170,13 @@ impl WorkspaceStore {
                 FROM agent_sessions s WHERE s.is_chat_root=1 AND s.title IS NULL)
              WHERE request IS NOT NULL ORDER BY agent_id DESC LIMIT ?1",
         )?;
-        let mut rows = query.query(params![limit.get()])?;
-        let mut chats = Vec::new();
-        while let Some(row) = rows.next()? {
-            let event = crate::journal::files::decode(&self.state, &row.get::<_, String>(1)?)?;
-            let crate::RunEvent::RunStarted(request) = event else {
-                return Err(crate::JournalError::InvalidPayload.into());
-            };
-            chats.push(UntitledChat {
-                chat_id: row.get(0)?,
-                request,
-            });
-        }
-        Ok(chats)
+        let rows = query.query_map(params![limit.get()], |r| {
+            Ok(UntitledChat {
+                chat_id: r.get(0)?,
+                request: r.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Save the title shown for a chat in the saved chat list.
@@ -199,10 +189,6 @@ impl WorkspaceStore {
     }
 
     /// Open the runtime state directory, initializing its metadata if necessary.
-    ///
-    /// Back up the entire state directory with writers stopped. Conversation
-    /// history can reference immutable JSON bodies under `conversation-files/`.
-    /// The first writable open with no live readers reclaims unreferenced bodies.
     ///
     /// # Errors
     ///
@@ -234,7 +220,6 @@ impl WorkspaceStore {
             initialize_schema(&mut connection, &state)?;
         }
         Ok(Self {
-            _files: crate::journal::files::open(&state, &connection)?,
             connection,
             signals: workspace_signals(&state),
             state,
@@ -258,7 +243,6 @@ impl WorkspaceStore {
             return Err(WorkspaceError::IncompatibleDatabase(state));
         }
         Ok(Self {
-            _files: crate::journal::files::reader(&state)?,
             connection,
             signals: workspace_signals(&state),
             state,
@@ -280,8 +264,6 @@ impl WorkspaceStore {
     /// Delete a conversation and its saved history in one transaction.
     ///
     /// Repeating a successful deletion succeeds. Workspace files are retained.
-    /// Unreferenced history files are reclaimed at an exclusive workspace open
-    /// after all readers of the previous snapshot have closed.
     ///
     /// # Errors
     /// Returns an error for an unknown chat, unfinished runs, or a database failure.
@@ -374,12 +356,13 @@ impl WorkspaceStore {
         let locks = state.join("run-locks");
         fs::create_dir_all(&locks)?;
         let lock_path = locks.join(run.agent_id().get().to_string());
+        let artifact_directory = crate::artifact::directory(state);
         Ok(crate::RunJournal::new(
             connection,
             run_id,
             run,
             lock_path,
-            state.to_owned(),
+            artifact_directory,
         ))
     }
 
@@ -453,7 +436,7 @@ fn initialize_schema(db: &mut Connection, state: &Path) -> Result<(), WorkspaceE
     let version = schema_version(&tx)?;
     match version {
         SCHEMA_VERSION => {}
-        4..=8 => {}
+        4..=7 => {}
         2 | 3 => {
             if version == 2 {
                 tx.execute_batch("ALTER TABLE agent_sessions ADD COLUMN title TEXT")?;
@@ -492,12 +475,6 @@ fn initialize_schema(db: &mut Connection, state: &Path) -> Result<(), WorkspaceE
     if version < 8 {
         tx.execute_batch(
             "CREATE INDEX paused_runs ON agent_runs(agent_id, run_id) WHERE paused=1",
-        )?;
-    }
-    if version < 9 {
-        tx.execute_batch(
-            "CREATE INDEX conversation_files ON run_events(json_extract(event_json,'$.file'))
-            WHERE json_extract(event_json,'$.file') IS NOT NULL",
         )?;
     }
     let invalid: bool = tx.query_row(

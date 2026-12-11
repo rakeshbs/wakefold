@@ -13,30 +13,21 @@ agent releases that lock and its driver.
 
 ## Storage and recovery
 
-`wakefold.sqlite3` holds event order, run status, pauses, waits, timers, mailbox state
-and delivery identities. Wait definitions remain inline. Wakefold also keeps
-ordinary events of up to 16 KiB of serialized JSON inline. Larger events and
-all transcript compaction checkpoints go in
-`conversation-files/<sha256>.json` under the state directory. Identical
-serialized events share a file. The SQLite row keeps the event kind, digest
-and fields needed for chat previews and activity.
+`wakefold.sqlite3` holds the complete conversation journal, including large
+tool results and transcript compaction checkpoints. Each row in `run_events`
+contains the full event as JSON. The same database tracks run status,
+pauses, waits, timers, mailbox state and delivery identities.
 
-The writer syncs the file before committing its reference with the state
-transition. On Unix it also syncs the containing directories. If the process
-exits before that commit, the old state still applies and the file may be
-unreferenced. A writable open can reclaim unused files when no other store or
-replay holds the shared `conversation.lock`. This protects readers of older
-snapshots after chat deletion. Readers verify the digest and report missing
-or damaged content as a storage error.
+The writer uses WAL mode with `synchronous=FULL`. Resolving a wait records
+the result and makes the run runnable in one transaction. After a restart,
+the scheduler can find committed work even if the process exited before
+sending a wake notification. A retry cannot resolve the same wait twice.
 
 ## Upgrade and backup
 
-1. Stop the daemon and any other writers. Copy the entire state directory,
-   including the database, any WAL files, `conversation-files/`, artifacts
-   and agent workspaces. A database-only backup can lose conversation content.
-2. Start the new version against the original directory. Schema 9 reads
-   existing inline events without rewriting them. New events use the rules
-   above.
-3. To roll back, stop all writers and restore the complete pre-upgrade backup
-   with the matching older binary. Keep newer state separately if you need
-   to retain activity since the upgrade.
+Stop the daemon and any other writers before copying the state directory.
+Include the database, any WAL files, published artifacts and agent workspaces.
+
+This build uses schema 8. Opening a schema 7 workspace adds an index for
+paused runs. If you used the experimental schema 9 build, keep its full
+state directory intact and use a pre-experiment backup with this build.

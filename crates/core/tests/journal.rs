@@ -22,7 +22,7 @@ fn stored_text_only_tool_response_decodes_as_a_final_answer() {
 }
 
 #[test]
-fn reopens_run_events_in_order_with_provider_replay_data() {
+fn database_alone_restores_large_events_in_order_with_provider_replay_data() {
     let state = tempfile::tempdir().unwrap();
     let call = ToolCall::new("call-1", "lookup", json!({"id": 3}));
     let mut turn = ModelTurn::new(
@@ -39,7 +39,10 @@ fn reopens_run_events_in_order_with_provider_replay_data() {
             recovery: ToolRecovery::RetryAfterCrash,
             tool_call_key: "saved-key".into(),
         },
-        RunEvent::ToolCallCompleted(ToolResult::new("call-1", json!(42))),
+        RunEvent::ToolCallCompleted(ToolResult::new(
+            "call-1",
+            json!({"report": "x".repeat(32768)}),
+        )),
         RunEvent::ModelCallRequested,
         RunEvent::ModelCallCompleted(ModelTurn::new(ModelResponse::Final("42".into()), None)),
         RunEvent::RunFinished("42".into()),
@@ -58,7 +61,14 @@ fn reopens_run_events_in_order_with_provider_replay_data() {
         assert_eq!(journal.append(0, &events[..4]).unwrap(), 4);
         assert_eq!(journal.append(4, &events[4..]).unwrap(), 8);
     }
-    let mut store = WorkspaceStore::open(state.path()).unwrap();
+    // The last connection has closed. Restore only the database in an empty directory.
+    let restored = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        state.path().join("wakefold.sqlite3"),
+        restored.path().join("wakefold.sqlite3"),
+    )
+    .unwrap();
+    let mut store = WorkspaceStore::open(restored.path()).unwrap();
     let journal = store.open_journal(CHAT, "run").unwrap();
     let entries = journal.load_after(0).unwrap();
     assert_eq!(entries.len(), events.len());
@@ -267,8 +277,7 @@ fn written_chat_titles_replace_the_first_request_and_survive_a_v2_upgrade() {
 
 fn restore_schema_before_conversation_deletion(db: &rusqlite::Connection) {
     db.execute_batch(
-        "DROP INDEX conversation_files;
-         DROP INDEX paused_runs;
+        "DROP INDEX paused_runs;
          ALTER TABLE agent_runs DROP COLUMN paused;
          ALTER TABLE agent_runs DROP COLUMN model_override;
          DROP TRIGGER run_events_no_delete;

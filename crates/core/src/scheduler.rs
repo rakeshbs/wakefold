@@ -433,9 +433,7 @@ impl WorkspaceStore {
         let mut ready = Vec::new();
         while let Some(row) = rows.next()? {
             let first: String = row.get(3)?;
-            let crate::RunEvent::RunStarted(prompt) =
-                crate::journal::files::decode(&self.state, &first)?
-            else {
+            let crate::RunEvent::RunStarted(prompt) = serde_json::from_str(&first)? else {
                 return Err(JournalError::InvalidWait(
                     "scheduled run is missing its original prompt",
                 ));
@@ -500,11 +498,7 @@ async fn record_run_failure(
         SchedulerError::Resume { run, source }
             if !matches!(
                 source.as_ref(),
-                RunError::Journal(
-                    JournalError::Database(_)
-                        | JournalError::PayloadIo(_)
-                        | JournalError::InvalidPayload
-                )
+                RunError::Journal(JournalError::Database(_))
             ) =>
         {
             (run, source.to_string())

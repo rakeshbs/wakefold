@@ -81,7 +81,7 @@ impl WorkspaceStore {
         if message_key.trim().is_empty() {
             return Err(ClientMessageError::EmptyKey);
         }
-        let tx = JournalTransaction::begin(&mut self.connection, &self.state)?;
+        let tx = JournalTransaction::begin(&mut self.connection)?;
         let previous = tx
             .sql()
             .query_row(
