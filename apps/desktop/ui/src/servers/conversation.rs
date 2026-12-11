@@ -658,11 +658,9 @@ impl Servers {
                     return;
                 }
                 let visible = s.draft_key().as_ref() == Some(&key);
-                let draft = s
-                    .conversation
-                    .drafts
-                    .get_mut(&key)
-                    .expect("submitted draft exists");
+                let Some(draft) = s.conversation.drafts.get_mut(&key) else {
+                    return;
+                };
                 match result {
                     Ok(run) if visible && s.run == inspected_at_send => {
                         s.run = Some(run);
@@ -958,7 +956,7 @@ impl Servers {
 
     fn remove_deleted_chat(&mut self, server: &str, chat: Uuid, cx: &mut Context<Self>) {
         self.conversation.drafts.remove(&(server.to_owned(), chat));
-        let mut profiles = self.profiles.clone();
+        let profiles = &mut self.profiles;
         let mut changed = profiles
             .locations
             .get(server)
@@ -979,8 +977,8 @@ impl Servers {
             }
         }
         changed |= profiles.remove_chat_reply_choices(server, chat);
-        if changed && let Err(error) = self.save_profiles(profiles) {
-            self.config_error = Some(error.to_string());
+        if changed {
+            self.persist_current_profiles();
         }
         if self.active.url == server {
             self.chats.retain(|saved| saved.chat_id != chat);
@@ -2388,6 +2386,46 @@ mod tests {
             );
             assert!(long.right() < conversation.right(), "fit at width {width}");
         }
+    }
+
+    #[gpui::test]
+    fn deletion_forgets_an_outstanding_send_even_if_settings_cannot_be_saved(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let chat = Uuid::new_v4();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut server = Servers::with_settings(
+                Runtime::new().unwrap(),
+                Some(directory.path().join("settings.json")),
+                cx,
+            );
+            server.load = None;
+            server.select_chat(chat, cx);
+            server
+                .profiles
+                .pending_requests
+                .entry(LOCAL.into())
+                .or_default()
+                .insert(chat, Uuid::new_v4());
+            // A settings file cannot replace a directory.
+            server.settings = Some(directory.path().to_owned());
+            server.apply(Update::ChatDeleted(chat), cx);
+            server
+        });
+        cx.update(|_, app| {
+            let server = view.read(app);
+            assert!(server.config_error.is_some());
+            assert_ne!(server.chat, Some(chat));
+            assert!(server.pending_request(LOCAL, chat).is_none());
+            assert!(!server.profiles.locations.contains_key(LOCAL));
+            assert!(
+                !server
+                    .conversation
+                    .drafts
+                    .contains_key(&(LOCAL.into(), chat))
+            );
+        });
     }
 
     #[gpui::test]

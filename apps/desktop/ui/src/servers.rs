@@ -225,16 +225,30 @@ impl Servers {
         next.remember(profile);
         self.save_profiles(next)
     }
-    fn save_profiles(&mut self, next: Profiles) -> Result<()> {
-        next.save(self.settings.as_deref().with_context(|| {
+    fn settings_path(&self) -> Result<&Path> {
+        self.settings.as_deref().with_context(|| {
             self.config_error
                 .clone()
                 .unwrap_or_else(|| "Could not locate the settings file.".into())
-        })?)?;
+        })
+    }
+
+    fn save_profiles(&mut self, next: Profiles) -> Result<()> {
+        next.save(self.settings_path()?)?;
         self.profiles = next;
         self.config_error = None;
         Ok(())
     }
+
+    // A confirmed daemon change stays in effect even if writing local settings fails.
+    fn persist_current_profiles(&mut self) {
+        self.config_error = self
+            .settings_path()
+            .and_then(|path| self.profiles.save(path))
+            .err()
+            .map(|error| error.to_string());
+    }
+
     fn stop_reader(&mut self) {
         self.watch_version += 1;
         self.reader = None;
