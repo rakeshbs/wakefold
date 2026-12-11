@@ -11,7 +11,7 @@ use super::{
     Action, RunError, RunOptions, RunUsage, await_cancellable, next_action, record_call_ids,
 };
 use crate::context::{Compaction, Transcript};
-use crate::skill::{LOADER, RunSkills, SkillCall, ToolTarget};
+use crate::skill::{LOADER, RunSkills, SkillCall, ToolTarget, loaded_skill_name};
 use crate::{
     AgentId, ArtifactPublication, CancellationToken, JsonValue, Message, ModelTurn, PendingWait,
     RunEvent, RunId, ToolCall, ToolCallId, ToolRecovery, ToolResult, WaitOn,
@@ -430,11 +430,8 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                 if call.id == result.call_id =>
             {
                 if call.name == LOADER
-                    && !call.arguments["name"].as_str().is_some_and(|name| {
-                        (historical || self.skills.is_loaded(name))
-                            && result.value["loaded"].as_str() == Some(name)
-                            && result.value["tools"].is_array()
-                    })
+                    && !loaded_skill_name(call, &result)
+                        .is_some_and(|name| historical || self.skills.is_loaded(name))
                 {
                     return Err(RunError::InvalidJournal(
                         "loader result does not match the activated skill",

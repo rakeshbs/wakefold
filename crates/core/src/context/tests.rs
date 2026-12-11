@@ -175,6 +175,18 @@ fn repeated_compaction_preserves_loaded_schemas_and_mixed_call_turns() -> Result
         Message::Developer("Start date: 2026-11-27".into()),
     ];
     let mut messages = startup.to_vec();
+    // An invalid first attempt must never displace the successful loader exchange.
+    messages.extend([
+        Message::Assistant(ModelResponse::from(ToolCall::new(
+            "bad-notes",
+            "load_skill",
+            json!({"name": "notes", "extra": true}),
+        ))),
+        Message::Tool(ToolResult::new(
+            "bad-notes",
+            json!({"error": {"code": "invalid_tool_call", "executed": false}}),
+        )),
+    ]);
     messages.extend(loader.clone());
     messages.extend([
         Message::Assistant(ModelResponse::from(ToolCall::new(
@@ -191,6 +203,7 @@ fn repeated_compaction_preserves_loaded_schemas_and_mixed_call_turns() -> Result
     messages.extend(mixed.clone());
     messages.extend(tool_turn("current", "y".repeat(500)));
     let context = vec![
+        Some(json!("rejected")),
         Some(json!("notes")),
         Some(json!("reloaded")),
         Some(json!("old")),

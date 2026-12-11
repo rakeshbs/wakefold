@@ -241,16 +241,15 @@ impl ContextSizes {
                 if assistant_turns == latest {
                     break;
                 }
-                // Keep the first loader exchange for every skill, including all
-                // calls in a mixed turn so the provider's call/result pairs stay intact.
+                // Results follow their calls in order. Keep the whole exchange for
+                // each first successful load, even when a turn loads several skills.
                 keep_exchange = false;
-                for name in response
-                    .tool_calls()
-                    .iter()
-                    .filter(|call| call.name == crate::skill::LOADER)
-                    .filter_map(|call| call.arguments["name"].as_str())
-                {
-                    keep_exchange |= loaded.insert(name);
+                for (call, message) in response.tool_calls().iter().zip(&messages[index + 1..]) {
+                    if let Message::Tool(result) = message
+                        && let Some(name) = crate::skill::loaded_skill_name(call, result)
+                    {
+                        keep_exchange |= loaded.insert(name);
+                    }
                 }
                 if keep_exchange {
                     retained_context.push(assistant_turns);

@@ -532,6 +532,15 @@ impl<'a> RunSkills<'a> {
     }
 }
 
+pub(crate) fn loaded_skill_name<'a>(call: &'a ToolCall, result: &ToolResult) -> Option<&'a str> {
+    if call.name != LOADER || call.id != result.call_id {
+        return None;
+    }
+    let name = call.arguments["name"].as_str()?;
+    (result.value["loaded"].as_str() == Some(name) && result.value["tools"].is_array())
+        .then_some(name)
+}
+
 fn load_name(arguments: &JsonValue) -> Result<&str, ToolError> {
     arguments
         .as_object()
