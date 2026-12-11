@@ -1,6 +1,6 @@
 //! On-disk daemon configuration and the host tool catalog.
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -34,6 +34,24 @@ const PAPERWING_INSTRUCTIONS: &str = "\nBefore using tools, give a short public 
      or multi-step calculations in the workspace.\n\
      If script execution is unavailable, tell the user which calculation or transformation \
      could not be run.";
+
+const GUIDES: &[(&str, &str, &str)] = &[
+    (
+        "webapp",
+        "Create and iterate on browser apps with multi-file source, live previews, and downloadable revisions.",
+        include_str!("../skills/webapp/SKILL.md"),
+    ),
+    (
+        "dashboard",
+        "Build and revise an interactive HTML dashboard with separate JSON data and a live preview.",
+        include_str!("../skills/dashboard/SKILL.md"),
+    ),
+    (
+        "pdf",
+        "Create and revise PDF documents from editable source using Python or another offline compiler.",
+        include_str!("../skills/pdf/SKILL.md"),
+    ),
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,7 +107,7 @@ impl Config {
             if !valid_name(name) {
                 return Err(format!("invalid skill name {name:?}").into());
             }
-            let mut names = std::collections::BTreeSet::new();
+            let mut names = BTreeSet::new();
             for tool in &skill.tools {
                 let local = tool.local_name();
                 if !valid_name(local) {
@@ -270,11 +288,8 @@ impl Runtime {
         connections: Option<Arc<crate::api::connections::Manager>>,
     ) -> Result<Self, DaemonError> {
         use crate::api::connections::tools;
-        let mut reserved_skills: std::collections::BTreeSet<_> = skills.keys().cloned().collect();
-        if connections.is_some() && !config.skills.contains_key(tools::SKILL) {
-            reserved_skills.insert(tools::SKILL.into());
-        }
-        let mut management = management::McpManagement::new(&config, reserved_skills);
+        let mut management = management::McpManagement::new(&config);
+        let configured: BTreeSet<_> = config.skills.keys().cloned().collect();
         let publish = crate::package::Publish {
             #[cfg(feature = "sandbox")]
             read_peers: config
@@ -462,23 +477,7 @@ impl Runtime {
         }
         defaults.tool_grants = grants;
         let mut guides = BTreeMap::new();
-        for (name, description, instructions) in [
-            (
-                "webapp",
-                "Create and iterate on browser apps with multi-file source, live previews, and downloadable revisions.",
-                include_str!("../skills/webapp/SKILL.md"),
-            ),
-            (
-                "dashboard",
-                "Build and revise an interactive HTML dashboard with separate JSON data and a live preview.",
-                include_str!("../skills/dashboard/SKILL.md"),
-            ),
-            (
-                "pdf",
-                "Create and revise PDF documents from editable source using Python or another offline compiler.",
-                include_str!("../skills/pdf/SKILL.md"),
-            ),
-        ] {
+        for &(name, description, instructions) in GUIDES {
             if name == "pdf" && !defaults.tool_grants.contains_key("workspace.run_command") {
                 continue;
             }
@@ -554,7 +553,15 @@ impl Runtime {
                 entry.insert(SharedProfile { provider, options });
             }
         }
-        management.capture_tools(&mcp_servers);
+        // Protect implicit tools and guides, including guides disabled by missing prerequisites.
+        let reserved = skills
+            .keys()
+            .map(String::as_str)
+            .chain(GUIDES.iter().map(|(name, ..)| *name))
+            .filter(|name| !configured.contains(*name))
+            .map(str::to_owned)
+            .collect();
+        management.capture_catalog(&mcp_servers, reserved);
         Ok(Self {
             chat_models: BTreeMap::new(),
             management: Arc::new(management),

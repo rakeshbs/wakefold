@@ -112,29 +112,23 @@ impl Config {
 }
 
 impl McpManagement {
-    pub(super) fn new(config: &Config, mut reserved_skills: BTreeSet<String>) -> Self {
-        reserved_skills.extend(["agents", "mailbox"].map(str::to_owned));
-        for name in [
-            "artifacts",
-            "dashboard",
-            "pdf",
-            "ui",
-            crate::download::SKILL,
-        ] {
-            if !config.skills.contains_key(name) {
-                reserved_skills.insert(name.into());
-            }
-        }
+    pub(super) fn new(config: &Config) -> Self {
         Self {
             path: config.path.clone(),
             editable: config.allow_mcp_configuration,
             active: config.definitions(),
             tools: BTreeMap::new(),
-            reserved_skills,
+            reserved_skills: BTreeSet::new(),
             editing: Default::default(),
         }
     }
-    pub(super) fn capture_tools(&mut self, servers: &BTreeMap<String, McpServer>) {
+
+    pub(super) fn capture_catalog(
+        &mut self,
+        servers: &BTreeMap<String, McpServer>,
+        reserved_skills: BTreeSet<String>,
+    ) {
+        self.reserved_skills = reserved_skills;
         self.tools = servers
             .iter()
             .map(|(n, s)| (n.clone(), s.discovered()))

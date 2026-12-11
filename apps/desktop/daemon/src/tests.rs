@@ -815,6 +815,28 @@ async fn manage_mcp_on_daemon() {
         .await
         .unwrap();
     assert_eq!(tools.len(), 2);
+    for skill in [
+        "openui",
+        "webapp",
+        "dashboard",
+        "pdf",
+        "agents",
+        "workspace",
+    ] {
+        let mut reserved = create.clone();
+        reserved["replacement"]["bindings"][0]["skill"] = json!(skill);
+        assert_eq!(
+            client
+                .post(&url)
+                .json(&reserved)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "MCP bindings must not displace {skill}"
+        );
+    }
     let mut collision = create.clone();
     collision["replacement"]["bindings"][0]["name"] = json!("wait");
     assert_eq!(
