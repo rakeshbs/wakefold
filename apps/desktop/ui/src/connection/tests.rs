@@ -82,6 +82,61 @@ pub(crate) fn http_fixture(address: SocketAddr) -> Result<Daemon> {
     })
 }
 
+#[tokio::test]
+async fn dashboard_refresh_reports_recovery_and_propagates_watcher_errors() -> Result<()> {
+    use axum::{Router, http::StatusCode, routing::get};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let client = http_fixture(listener.local_addr()?)?;
+    let (status, reply) = watch::channel(StatusCode::INTERNAL_SERVER_ERROR);
+    let router = Router::new().route(
+        "/chats/{chat}/dashboards",
+        get(move || async move { (*reply.borrow(), "[]") }),
+    );
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let chat = Some(Uuid::new_v4());
+    let (tx, mut rx) = mpsc::channel(4);
+    let mut known = Some(Ok(vec![]));
+    client.refresh_dashboards(chat, &mut known, &tx).await?;
+    assert!(matches!(
+        rx.try_recv()?,
+        Update::DashboardDrafts { drafts: Err(_), .. }
+    ));
+
+    status.send(StatusCode::OK)?;
+    client.refresh_dashboards(chat, &mut known, &tx).await?;
+    assert!(
+        matches!(rx.try_recv()?, Update::DashboardDrafts { drafts: Ok(drafts), .. } if drafts.is_empty())
+    );
+    client.refresh_dashboards(chat, &mut known, &tx).await?;
+    assert!(rx.try_recv().is_err());
+
+    for code in [
+        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
+        StatusCode::GONE,
+    ] {
+        status.send(code)?;
+        let error = client
+            .refresh_dashboards(chat, &mut known, &tx)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<reqwest::Error>().unwrap().status(),
+            Some(code)
+        );
+    }
+    drop(rx);
+    status.send(StatusCode::INTERNAL_SERVER_ERROR)?;
+    assert!(
+        client
+            .refresh_dashboards(chat, &mut known, &tx)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
 pub(crate) fn certificates(dir: &Path) -> Result<()> {
     fn openssl(dir: &Path, args: &[&str]) -> Result<()> {
         let output = Command::new("openssl")

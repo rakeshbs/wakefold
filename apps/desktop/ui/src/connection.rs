@@ -231,6 +231,8 @@ pub struct DashboardDraft {
     pub warning: Option<String>,
 }
 
+pub(crate) type DashboardList = Result<Vec<DashboardDraft>, String>;
+
 pub enum Update {
     Models(Vec<String>),
     Snapshot {
@@ -241,7 +243,7 @@ pub enum Update {
     },
     DashboardDrafts {
         chat: Uuid,
-        drafts: Vec<DashboardDraft>,
+        drafts: DashboardList,
     },
     ChatDeleted(Uuid),
     Event(Event),
@@ -562,11 +564,18 @@ impl Daemon {
     async fn refresh_dashboards(
         &self,
         chat: Option<Uuid>,
-        known: &mut Option<Vec<DashboardDraft>>,
+        known: &mut Option<DashboardList>,
         updates: &mpsc::Sender<Update>,
     ) -> Result<()> {
         let Some(chat) = chat else { return Ok(()) };
-        let drafts = self.dashboard_drafts(chat).await?;
+        let drafts = match self.dashboard_drafts(chat).await {
+            Ok(drafts) => Ok(drafts),
+            Err(error) if preview_fetch_can_retry(&error) => {
+                Err("Couldn’t refresh dashboard previews. Retrying…".into())
+            }
+            Err(error) => return Err(error),
+        };
+        // Compare the result so recovery clears a warning even when the list is unchanged.
         if known.as_ref() != Some(&drafts) {
             *known = Some(drafts.clone());
             updates
@@ -816,6 +825,13 @@ impl Daemon {
         }
     }
 }
+
+fn preview_fetch_can_retry(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+        e.status().is_some_and(|status| status.is_server_error()) || e.is_timeout() || e.is_decode()
+    })
+}
+
 fn rejected(error: &anyhow::Error) -> bool {
     let status = error
         .downcast_ref::<reqwest::Error>()

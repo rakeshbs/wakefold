@@ -264,7 +264,9 @@ impl Servers {
         // Each file and its reference link form one group, spaced apart
         // from the next.
         let mut list = column().gap(px(space::LG)).p(px(space::LG));
-        if self.artifacts.revisions.is_empty()
+        if let Some(error) = &self.dashboard.list_error {
+            list = list.child(label(error.clone(), text::SMALL, colors.warning));
+        } else if self.artifacts.revisions.is_empty()
             && self.dashboard.drafts.is_empty()
             && self.google_docs.tabs.is_empty()
         {

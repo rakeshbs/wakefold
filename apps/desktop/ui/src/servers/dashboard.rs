@@ -2,7 +2,7 @@
 
 use super::html::HtmlDocument;
 use super::web_app::{AppFiles, AppId, AppTarget, WebApp};
-use crate::connection::DashboardDraft;
+use crate::connection::{DashboardDraft, DashboardList};
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -11,6 +11,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct DashboardState {
     pub(super) drafts: Vec<DashboardDraft>,
+    pub(super) list_error: Option<String>,
     tab_keys: Vec<(i64, String)>,
     initialized: bool,
     pub(super) selected: Option<DashboardDraft>,
@@ -86,12 +87,20 @@ impl Servers {
     pub(super) fn apply_dashboard_drafts(
         &mut self,
         chat: Uuid,
-        drafts: Vec<DashboardDraft>,
+        drafts: DashboardList,
         cx: &mut Context<Self>,
     ) {
         if self.chat != Some(chat) {
             return;
         }
+        let drafts = match drafts {
+            Ok(drafts) => drafts,
+            Err(error) => {
+                self.dashboard.list_error = Some(error);
+                return;
+            }
+        };
+        self.dashboard.list_error = None;
         let arrived = if !self.dock.has_tabs() && (self.dashboard.initialized || self.busy()) {
             drafts
                 .iter()
@@ -332,19 +341,27 @@ mod tests {
             );
             servers.load = None;
             servers.chat = Some(chat);
-            servers.apply_dashboard_drafts(chat, Vec::new(), cx);
+            servers.apply_dashboard_drafts(chat, Ok(Vec::new()), cx);
             servers
         });
         let mut draft = draft(1, "Library visits");
         cx.update(|_, app| {
             view.update(app, |servers, cx| {
-                servers.apply_dashboard_drafts(chat, vec![draft.clone()], cx);
+                servers.apply_dashboard_drafts(chat, Ok(vec![draft.clone()]), cx);
                 assert_eq!(servers.dock.active, Some(Panel::Dashboard(0)));
+                servers.apply_dashboard_drafts(chat, Err("unavailable".into()), cx);
+                assert!(servers.dashboard.list_error.is_some());
+                assert_eq!(servers.dashboard.drafts, [draft.clone()]);
+                assert_eq!(servers.dashboard.selected.as_ref(), Some(&draft));
+                servers.apply_dashboard_drafts(chat, Ok(vec![draft.clone()]), cx);
+                assert!(servers.dashboard.list_error.is_none());
                 draft.input_revision = Some("wakefold-ffffffffffffffffffffffffffffffff".into());
-                servers.apply_dashboard_drafts(chat, vec![draft.clone()], cx);
+                servers.apply_dashboard_drafts(chat, Ok(vec![draft.clone()]), cx);
                 assert_eq!(servers.dashboard.selected.as_ref(), Some(&draft));
                 servers.select_chat(Uuid::new_v4(), cx);
-                servers.apply_dashboard_drafts(chat, vec![draft], cx);
+                servers.apply_dashboard_drafts(chat, Ok(vec![draft]), cx);
+                servers.apply_dashboard_drafts(chat, Err("stale".into()), cx);
+                assert!(servers.dashboard.list_error.is_none());
                 assert!(servers.dashboard.drafts.is_empty());
                 assert!(servers.dock.active.is_none());
             })
@@ -365,7 +382,7 @@ mod tests {
             );
             servers.load = None;
             servers.chat = Some(chat);
-            servers.apply_dashboard_drafts(chat, vec![visits.clone(), hours.clone()], cx);
+            servers.apply_dashboard_drafts(chat, Ok(vec![visits.clone(), hours.clone()]), cx);
             servers
         });
         cx.update(|_, app| app.set_reduce_motion(true));
@@ -382,7 +399,7 @@ mod tests {
                 updated.input_revision = Some("wakefold-ffffffffffffffffffffffffffffffff".into());
                 servers.apply_dashboard_drafts(
                     chat,
-                    vec![updated.clone(), draft(3, "Events"), visits.clone()],
+                    Ok(vec![updated.clone(), draft(3, "Events"), visits.clone()]),
                     cx,
                 );
                 assert_eq!(servers.dock.active, Some(Panel::Dashboard(1)));
