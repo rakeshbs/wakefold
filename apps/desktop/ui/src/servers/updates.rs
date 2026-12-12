@@ -69,6 +69,7 @@ impl Servers {
     }
 
     fn present_snapshot(&mut self, changes: SnapshotChanges, cx: &mut Context<Self>) {
+        let previous_watch = std::mem::replace(&mut self.snapshot_watch, self.watch_version);
         if changes.runs_changed || changes.cards_changed {
             self.conversation.follow_if_near_bottom();
             self.dock.follow_child_if_near_bottom();
@@ -102,6 +103,15 @@ impl Servers {
             self.watch(cx);
         }
         self.sync_conversation(cx);
+        // A paused snapshot clears the draft. The same socket can suppress an
+        // identical prefix on resume. A new watcher already gets the current draft.
+        if changes.runs_changed
+            && !changes.reconnected
+            && previous_watch == self.watch_version
+            && self.watched_request_resumed(&changes.previous_runs)
+        {
+            self.watch(cx);
+        }
         // A new publication stays in the file list while the user inspects a run.
         if self.inspected_run().is_none() {
             for (&id, &revision) in &changes.published {
@@ -114,6 +124,18 @@ impl Servers {
             self.sync_children(cx);
         }
         self.react(!changes.published.is_empty(), cx);
+    }
+
+    fn watched_request_resumed(&self, previous: &[Run]) -> bool {
+        let Some(id) = self.run else { return false };
+        previous
+            .iter()
+            .any(|run| run.run_id == id && run.status == "paused")
+            && self.runs.iter().any(|run| {
+                run.run_id == id
+                    && run.status == "runnable"
+                    && run.latest_event == "model_call_requested"
+            })
     }
 
     fn apply_live_reply(&mut self, reply: LiveReply) {

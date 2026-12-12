@@ -2179,6 +2179,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn reacquires_a_resumed_draft_once_on_the_same_watcher(cx: &mut TestAppContext) {
+        use wakefold_chat_ui::{LiveReply, ReplyDraft};
+        cx.new(|cx| {
+            let mut s = Servers::with_settings(Runtime::new().unwrap(), None, cx);
+            s.load = None;
+            s.chat = Some(Uuid::new_v4());
+            let mut turn = run(1);
+            turn.outcome = None;
+            turn.status = "runnable".into();
+            turn.latest_event = "model_call_requested".into();
+            turn.latest_sequence = 3;
+            let reply = |text: &str| {
+                Update::LiveReply(LiveReply {
+                    run_id: 1,
+                    live_reply: Some(ReplyDraft {
+                        request_sequence: 3,
+                        text: text.into(),
+                        ..Default::default()
+                    }),
+                })
+            };
+            s.apply(snapshot(vec![turn.clone()]), cx);
+            s.apply(reply("First"), cx);
+            let version = s.watch_version;
+            turn.status = "paused".into();
+            s.apply(snapshot(vec![turn.clone()]), cx);
+            s.apply(reply("New prefix"), cx);
+            assert!(s.conversation.live_reply.is_none());
+            assert_eq!(s.watch_version, version);
+            turn.status = "runnable".into();
+            s.apply(snapshot(vec![turn.clone()]), cx);
+            s.apply(snapshot(vec![turn.clone()]), cx);
+            assert_eq!(s.watch_version, version + 1);
+            s.apply(reply("New prefix"), cx);
+            assert_eq!(s.conversation.live_reply(&turn).unwrap().text, "New prefix");
+
+            turn.status = "paused".into();
+            s.apply(snapshot(vec![turn.clone()]), cx);
+            s.watch(cx); // The local Resume callback already started a fresh reader.
+            let version = s.watch_version;
+            turn.status = "runnable".into();
+            s.apply(snapshot(vec![turn]), cx);
+            assert_eq!(s.watch_version, version);
+            s
+        });
+    }
+
+    #[gpui::test]
     fn follows_new_turns_unless_inspecting_a_run(cx: &mut TestAppContext) {
         let directory = tempfile::tempdir().unwrap();
         cx.new(|cx| {
