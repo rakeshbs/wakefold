@@ -2,7 +2,7 @@ const { before, after, test } = require("node:test");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const path = require("node:path");
-const { chromium } = require("playwright-core");
+const { chromium, webkit } = require("playwright-core");
 
 const source = path.resolve(__dirname, "../../src/servers/openui");
 const read = file => readFileSync(path.join(source, file), "utf8");
@@ -17,7 +17,8 @@ for (const [token, file] of Object.entries({
 
 let browser;
 before(async () => {
-  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
+  browser = process.env.WEBKIT ? await webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH })
+    : await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
 });
 after(async () => { await browser?.close(); });
 
@@ -36,6 +37,52 @@ async function openCard(t, lines, saved, streaming = false) {
   return page;
 }
 const lastMessage = (page, type) => page.evaluate(type => window.messages.filter(m => m.type === type).at(-1), type);
+
+async function dragText(page, locator) {
+  const { x, y, width, height } = await locator.evaluate(element => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return range.getBoundingClientRect().toJSON();
+  });
+  await page.mouse.move(x + 1, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width - 1, y + height / 2, { steps: 8 });
+  await page.mouse.up();
+}
+
+test("Ctrl+C copies reply text, action labels and field selections without activating controls", async t => {
+  const page = await openCard(t, [
+    'root = Card([text, form])',
+    'text = TextContent("Trip to Zürich")',
+    'form = Form("notes", Buttons([Button("Send notes", @ToAssistant("Done"))]), [FormControl("Notes", Input("notes","Notes"))])',
+  ]);
+  // Observe the view's copy event without replacing the system clipboard.
+  await page.evaluate(() => {
+    window.copies = [];
+    document.addEventListener("copy", event => {
+      event.preventDefault();
+      const field = document.activeElement;
+      window.copies.push(field instanceof HTMLInputElement
+        ? field.value.slice(field.selectionStart, field.selectionEnd) : getSelection().toString());
+    });
+  });
+  await dragText(page, page.getByText("Trip to Zürich", { exact: true }));
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Meta+c");
+  assert.deepEqual(await page.evaluate(() => window.copies), ["Trip to Zürich", "Trip to Zürich"]);
+  const send = page.getByRole("button", { name: "Send notes" });
+  await dragText(page, send);
+  await page.keyboard.press("Control+c");
+  assert.equal(await page.evaluate(() => window.copies[2]), "Send notes");
+  assert.equal(await lastMessage(page, "follow_up"), undefined);
+  const notes = page.getByRole("textbox", { name: "Notes" });
+  await notes.fill("Travel notes");
+  await notes.evaluate(input => input.setSelectionRange(0, 6));
+  await page.keyboard.press("Control+c");
+  assert.equal(await page.evaluate(() => window.copies[3]), "Travel");
+  await send.click();
+  assert.ok(await lastMessage(page, "follow_up"));
+});
 
 test("a selection follows its category and series across scenario reordering", async t => {
   const page = await openCard(t, [
@@ -152,6 +199,9 @@ test("OpenUI sections are open while streaming and stay independently collapsibl
   const north = page.locator(".openui-foldable-section-trigger").filter({hasText: "North shop"});
   const south = page.locator(".openui-foldable-section-trigger").filter({hasText: "South shop"});
   await north.waitFor();
+  assert.equal(await north.evaluate(el => el.inert), true);
+  await dragText(page, page.getByText("North sales", { exact: true }));
+  assert.equal(await page.evaluate(() => getSelection().toString()), "North sales");
   assert.equal(await north.getAttribute("aria-expanded"), "true");
   await page.evaluate(program => window.setPaperwingReply(program, 2, false, true), full.join("\n"));
   await south.waitFor();

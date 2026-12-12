@@ -8,6 +8,10 @@
 <style>
   html, body { margin: 0; padding: 0; overflow: hidden; background: transparent; }
   #reply { display: flow-root; width: 100%; }
+  #reply :not(input, textarea, select, [role=slider]) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
   ::highlight(paperwing-typing) {
     color: transparent;
     text-shadow: none;

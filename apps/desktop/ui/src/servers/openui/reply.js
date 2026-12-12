@@ -9,6 +9,48 @@
   let mount = 0;
   let wasStreaming = false;
 
+  // The embedded WebKit view receives keystrokes independently of GPUI.
+  // Keep copying local to the view, including selections inside form fields.
+  window.addEventListener("keydown", event => {
+    if (!event.isTrusted || event.isComposing || event.altKey || event.shiftKey ||
+        !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "c") return;
+    const field = document.activeElement;
+    if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
+      if (field.type === "password" || field.selectionStart === field.selectionEnd) return;
+    } else {
+      const selection = getSelection();
+      if (!selection || selection.isCollapsed || !reply.contains(selection.anchorNode) ||
+          !reply.contains(selection.focusNode)) return;
+    }
+    if (document.execCommand("copy")) event.preventDefault();
+  }, true);
+
+  // WebKit suppresses native selection on buttons even with user-select: text.
+  let start;
+  const dragged = e => start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 3;
+  reply.addEventListener("mousedown", event => {
+    const { clientX: x, clientY: y } = event;
+    start = {
+      x, y,
+      caret: event.target.closest("button, summary") && document.caretRangeFromPoint?.(x, y),
+    };
+  }, true);
+  reply.addEventListener("mousemove", event => {
+    if (!start?.caret || !(event.buttons & 1) || !dragged(event)) return;
+    const end = document.caretRangeFromPoint(event.clientX, event.clientY);
+    if (end && reply.contains(end.startContainer)) {
+      getSelection().setBaseAndExtent(start.caret.startContainer, start.caret.startOffset,
+        end.startContainer, end.startOffset);
+    }
+  }, true);
+  reply.addEventListener("click", event => {
+    if (event.detail && dragged(event) && !getSelection().isCollapsed) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    start = undefined;
+  }, true);
+
   new ResizeObserver(() => {
     const height = Math.ceil(reply.getBoundingClientRect().height);
     if (height > 0) post({ type: "height", revision, height });
@@ -99,6 +141,28 @@
   }
 
   function Reply({ program, currentRevision, animate, streaming, saved }) {
+    // Keep a streaming draft read-only without making its prose unselectable.
+    React.useLayoutEffect(() => {
+      if (!streaming) return;
+      const disableControls = () => {
+        const controls = "button, input, select, textarea, a, summary, [tabindex], [role=button]";
+        for (const element of reply.querySelectorAll(controls)) {
+          if (element.inert) continue;
+          element.inert = true;
+          element.dataset.draftControl = "";
+        }
+      };
+      disableControls();
+      const observer = new MutationObserver(disableControls);
+      observer.observe(reply, { childList: true, subtree: true });
+      return () => {
+        observer.disconnect();
+        for (const element of reply.querySelectorAll("[data-draft-control]")) {
+          element.inert = false;
+          delete element.dataset.draftControl;
+        }
+      };
+    }, [streaming]);
     React.useLayoutEffect(() => animate ? typeSections() : undefined, [animate]);
     const [, draw] = React.useReducer(count => count + 1, 0);
     const current = React.useRef(null);
@@ -168,7 +232,6 @@
   window.setPaperwingReply = (program, nextRevision, animate = false, streaming = false, saved = {}) => {
     if (!wasStreaming && !streaming) mount++;
     wasStreaming = streaming;
-    reply.inert = streaming;
     revision = nextRevision;
     const currentRevision = revision;
     root.render(React.createElement(Reply, {
