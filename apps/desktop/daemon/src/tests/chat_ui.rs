@@ -129,9 +129,27 @@ async fn exercise() -> Result<(), DaemonError> {
     assert_eq!(before.as_array().unwrap().len(), 2);
     assert_eq!(before[0]["comparison"]["rows"][0]["values"][1], "3%");
     let wait = before[1]["wait_id"].as_str().unwrap();
+    let listing = chat_list(&client, addr).await;
+    assert_eq!(listing[0]["latest_status"], "message");
+    assert_eq!(listing[0]["pending_action"], "choice");
     drop(daemon);
     let (daemon, addr) = launch(&config, TEST).await;
     assert_eq!(blocks(&client, addr, chat).await?, before);
+    for paused in [true, false] {
+        client
+            .post(format!("http://{addr}/chats/{chat}/runs/{run}/pause"))
+            .json(&json!({"paused": paused}))
+            .send()
+            .await?
+            .error_for_status()?;
+        let listing = chat_list(&client, addr).await;
+        if paused {
+            assert_eq!(listing[0]["latest_status"], "paused");
+            assert!(listing[0].get("pending_action").is_none());
+        } else {
+            assert_eq!(listing[0]["pending_action"], "choice");
+        }
+    }
     for (target, option, expected) in [
         (wakefold::ChatId::new_v4(), "low", StatusCode::NOT_FOUND),
         (chat, "unknown", StatusCode::BAD_REQUEST),
@@ -149,6 +167,11 @@ async fn exercise() -> Result<(), DaemonError> {
         assert_eq!(status, expected);
     }
     let finished = until_event(addr, run, "run_finished").await;
+    assert!(
+        chat_list(&client, addr).await[0]
+            .get("pending_action")
+            .is_none()
+    );
     assert_eq!(
         finished["event"]["data"],
         "Using the conservative forecast."

@@ -418,16 +418,33 @@ struct ChatCursor {
     before: Option<AgentId>,
 }
 
+#[derive(Serialize)]
+struct ChatSummary {
+    #[serde(flatten)]
+    chat: wakefold::SavedChat,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_action: Option<&'static str>,
+}
+
 async fn saved_chats(
     State(state): State<AppState>,
     Query(cursor): Query<ChatCursor>,
-) -> Result<Json<Vec<wakefold::SavedChat>>, ApiError> {
+) -> Result<Json<Vec<ChatSummary>>, ApiError> {
     state
         .read(move |store| {
-            store
-                .saved_chats(cursor.before, PAGE_SIZE)
-                .map(Json)
-                .map_err(ApiError::internal)
+            let page = store
+                .saved_chats_with_pending_input(cursor.before, PAGE_SIZE)
+                .map_err(ApiError::internal)?;
+            let chats = page.into_iter().map(|(chat, wait)| ChatSummary {
+                chat,
+                pending_action: match wait.as_deref() {
+                    Some("approval" | "tool_approval") => Some("approval"),
+                    // ui.ask is the daemon's only host-message wait.
+                    Some("message") => Some("choice"),
+                    _ => None,
+                },
+            });
+            Ok(Json(chats.collect()))
         })
         .await
 }

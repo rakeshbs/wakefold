@@ -37,6 +37,8 @@ pub struct SavedChat {
     pub latest_run_id: Option<i64>,
     #[serde(default)]
     pub latest_status: Option<String>,
+    #[serde(default)]
+    pub pending_action: Option<String>,
 }
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 pub struct Run {

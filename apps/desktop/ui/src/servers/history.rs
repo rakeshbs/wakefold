@@ -38,42 +38,80 @@ impl Group {
     }
 }
 
+enum ChatState {
+    Approval,
+    Choice,
+    Failed,
+    Working,
+    Paused,
+    Queued,
+    Waiting,
+    Stopped,
+    Completed,
+    Unknown,
+}
+
 impl SavedChat {
+    fn state(&self) -> ChatState {
+        // Older daemons report only the root wait in latest_status.
+        match (
+            self.pending_action.as_deref(),
+            self.latest_status.as_deref(),
+        ) {
+            (Some("approval"), _) | (_, Some("approval" | "tool_approval")) => ChatState::Approval,
+            (Some("choice"), _) | (_, Some("message")) => ChatState::Choice,
+            (_, Some("failed")) => ChatState::Failed,
+            (_, Some("runnable")) => ChatState::Working,
+            (_, Some("paused")) => ChatState::Paused,
+            (_, Some("reserved")) => ChatState::Queued,
+            (_, Some("timer" | "mailbox_message" | "webhook" | "waiting")) => ChatState::Waiting,
+            (_, Some("stopped")) => ChatState::Stopped,
+            (_, Some("completed")) => ChatState::Completed,
+            _ => ChatState::Unknown,
+        }
+    }
+
+    pub(super) fn is_completed(&self) -> bool {
+        matches!(self.state(), ChatState::Completed)
+    }
+
     pub(super) fn group(&self) -> Group {
-        match self.latest_status.as_deref() {
-            Some("approval" | "tool_approval" | "failed") => Group::Attention,
-            Some(
-                "paused" | "runnable" | "reserved" | "timer" | "message" | "mailbox_message"
-                | "webhook" | "waiting",
-            ) => Group::Ongoing,
-            _ => Group::Recent,
+        match self.state() {
+            ChatState::Approval | ChatState::Choice | ChatState::Failed => Group::Attention,
+            ChatState::Working | ChatState::Paused | ChatState::Queued | ChatState::Waiting => {
+                Group::Ongoing
+            }
+            ChatState::Stopped | ChatState::Completed | ChatState::Unknown => Group::Recent,
         }
     }
 
     pub(super) fn state_style(&self, colors: Palette) -> (Icon, u32) {
-        match self.latest_status.as_deref() {
-            Some("approval" | "tool_approval") => (Icon::Gate, colors.warning),
-            Some("failed") => (Icon::Alert, colors.icon_coral),
-            Some("runnable") => (Icon::Refresh, colors.accent),
-            Some("paused") => (Icon::Pause, colors.secondary),
-            Some("stopped") => (Icon::Stop, colors.secondary),
-            Some("completed") => (Icon::Check, colors.secondary),
-            _ => (Icon::Chat, colors.secondary),
+        match self.state() {
+            ChatState::Approval | ChatState::Choice => (Icon::Gate, colors.warning),
+            ChatState::Failed => (Icon::Alert, colors.icon_coral),
+            ChatState::Working => (Icon::Refresh, colors.accent),
+            ChatState::Paused => (Icon::Pause, colors.secondary),
+            ChatState::Stopped => (Icon::Stop, colors.secondary),
+            ChatState::Completed => (Icon::Check, colors.secondary),
+            ChatState::Queued | ChatState::Waiting | ChatState::Unknown => {
+                (Icon::Chat, colors.secondary)
+            }
         }
     }
 
     pub(super) fn state_label(&self) -> Option<&'static str> {
-        match self.latest_status.as_deref()? {
-            "approval" | "tool_approval" => Some("Needs approval"),
-            "failed" => Some("Failed"),
-            "completed" => Some("Completed"),
-            "stopped" => Some("Stopped"),
-            "paused" => Some("Paused"),
-            "runnable" => Some("Working"),
-            "reserved" => Some("Queued"),
-            "timer" | "message" | "mailbox_message" | "webhook" | "waiting" => Some("Waiting"),
-            _ => None,
-        }
+        Some(match self.state() {
+            ChatState::Approval => "Needs approval",
+            ChatState::Choice => "Needs a choice",
+            ChatState::Failed => "Failed",
+            ChatState::Completed => "Completed",
+            ChatState::Stopped => "Stopped",
+            ChatState::Paused => "Paused",
+            ChatState::Working => "Working",
+            ChatState::Queued => "Queued",
+            ChatState::Waiting => "Waiting",
+            ChatState::Unknown => return None,
+        })
     }
 }
 
@@ -137,7 +175,7 @@ impl Servers {
                     .debug_selector(|| "chat-search-input".into()),
             )
             .when(
-                self.chats.iter().any(|c| c.latest_status.is_some()),
+                self.chats.iter().any(|c| c.state_label().is_some()),
                 |controls| {
                     controls.child(row().gap_2().children(filters.map(|(filter, title)| {
                         action(
@@ -163,7 +201,7 @@ impl Servers {
                 && match history.filter {
                     Filter::All => true,
                     Filter::Attention => chat.group() == Group::Attention,
-                    Filter::Completed => chat.latest_status.as_deref() == Some("completed"),
+                    Filter::Completed => chat.is_completed(),
                 }
         });
         let mut rows = column().w_full().max_w(px(1040.)).px_6().pb_6();
@@ -313,5 +351,35 @@ impl Servers {
             .when(!self.chat_deleting(id), |row| {
                 row.on_click(cx.listener(move |s, _, _, cx| s.select_chat(id, cx)))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn needs_you_distinguishes_user_input_from_background_waits() {
+        let colors = crate::theme::Theme::Dark.palette();
+        let mut chat: SavedChat = serde_json::from_value(serde_json::json!({
+            "chat_id": Uuid::new_v4(), "root_agent_id": 1, "latest_status": "mailbox_message"
+        }))
+        .unwrap();
+        assert_eq!(chat.group(), Group::Ongoing);
+        assert_eq!(chat.state_label(), Some("Waiting"));
+        for (action, label) in [("approval", "Needs approval"), ("choice", "Needs a choice")] {
+            chat.pending_action = Some(action.into());
+            assert_eq!(chat.group(), Group::Attention);
+            assert_eq!(chat.state_label(), Some(label));
+            assert!(matches!(chat.state_style(colors), (Icon::Gate, ink) if ink == colors.warning));
+        }
+        // A legacy listing has only the root wait.
+        chat.pending_action = None;
+        chat.latest_status = Some("message".into());
+        assert_eq!(chat.group(), Group::Attention);
+        assert_eq!(chat.state_label(), Some("Needs a choice"));
+        chat.latest_status = Some("paused".into());
+        assert_eq!(chat.group(), Group::Ongoing);
+        assert_eq!(chat.state_label(), Some("Paused"));
     }
 }

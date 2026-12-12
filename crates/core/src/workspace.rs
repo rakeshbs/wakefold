@@ -139,6 +139,25 @@ impl WorkspaceStore {
         before: Option<AgentId>,
         limit: std::num::NonZeroUsize,
     ) -> Result<Vec<SavedChat>, WorkspaceError> {
+        Ok(self
+            .saved_chats_with_pending_input(before, limit)?
+            .into_iter()
+            .map(|(chat, _)| chat)
+            .collect())
+    }
+
+    /// Read the same page as [`Self::saved_chats`] together with each chat's
+    /// outstanding input wait kind, including child runs. Paused waits are excluded.
+    /// An `approval` or `tool_approval` takes precedence over a host `message`.
+    /// Mailbox traffic and child outcomes are internal to the chat.
+    ///
+    /// # Errors
+    /// Returns an error if the page cannot be read from the workspace.
+    pub fn saved_chats_with_pending_input(
+        &self,
+        before: Option<AgentId>,
+        limit: std::num::NonZeroUsize,
+    ) -> Result<Vec<(SavedChat, Option<String>)>, WorkspaceError> {
         let mut query = self.connection.prepare(
             "SELECT s.chat_id, s.agent_id, COALESCE(s.title,
                 (SELECT substr(json_extract(e.event_json, '$.data'), 1, 96)
@@ -147,7 +166,11 @@ impl WorkspaceStore {
                  AND json_extract(e.event_json, '$.kind')='run_started'
                  ORDER BY e.sequence LIMIT 1)),
                 latest.run_id, CASE WHEN latest.paused AND latest.status IN ('runnable','waiting')
-                    THEN 'paused' ELSE COALESCE(latest.wait_kind, latest.status) END
+                    THEN 'paused' ELSE COALESCE(latest.wait_kind, latest.status) END,
+                (SELECT w.wait_kind FROM agent_runs w
+                 WHERE w.chat_id=s.chat_id AND w.status='waiting' AND w.paused=0
+                   AND w.wait_kind IN ('approval','tool_approval','message')
+                 ORDER BY w.wait_kind='message', w.run_id LIMIT 1)
              FROM agent_sessions s
              LEFT JOIN agent_runs latest ON latest.run_id=(
                  SELECT MAX(r.run_id) FROM agent_runs r WHERE r.agent_id=s.agent_id)
@@ -155,13 +178,14 @@ impl WorkspaceStore {
              ORDER BY s.agent_id DESC LIMIT ?2",
         )?;
         let rows = query.query_map(params![before, limit.get()], |r| {
-            Ok(SavedChat {
+            let chat = SavedChat {
                 chat_id: r.get(0)?,
                 root_agent_id: r.get(1)?,
                 title: r.get(2)?,
                 latest_run_id: r.get(3)?,
                 latest_status: r.get(4)?,
-            })
+            };
+            Ok((chat, r.get(5)?))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }

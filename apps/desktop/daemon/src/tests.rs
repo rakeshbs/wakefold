@@ -387,6 +387,19 @@ async fn next_event(socket: &mut EventSocket) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
+async fn chat_list(client: &Client, address: SocketAddr) -> Vec<Value> {
+    client
+        .get(format!("http://{address}/chats"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
 async fn approvals(client: &Client, address: SocketAddr) -> Vec<Value> {
     client
         .get(format!("http://{address}/approvals"))
@@ -458,6 +471,9 @@ async fn http_workflow_survives_daemon_restart() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
         assert_eq!(pending.len(), 1);
+        let listing = chat_list(&client, address).await;
+        assert_eq!(listing[0]["latest_status"], "mailbox_message");
+        assert_eq!(listing[0]["pending_action"], "approval");
         let wait = pending[0]["wait"]["id"].as_str().unwrap();
         assert_eq!(pending[0]["wait"]["on"]["ToolApproval"]["tool_name"], "orders.review");
         assert!(directory.path().join("lookup").exists());
@@ -494,6 +510,7 @@ async fn http_workflow_survives_daemon_restart() {
         }
         assert!(directory.path().join("review").exists());
         assert!(approvals(&client, address).await.is_empty());
+        assert!(chat_list(&client, address).await[0].get("pending_action").is_none());
         let events = saved_replay(&state, id);
         let approval_requested = events.iter().position(|frame| frame["agent_id"] == review_id
             && frame["event"]["kind"] == "wait_started" && frame["event"]["data"]["id"] == wait).unwrap();

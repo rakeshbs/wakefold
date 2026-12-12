@@ -2628,6 +2628,7 @@ mod tests {
                             title: Some("Old report".into()),
                             latest_run_id: None,
                             latest_status: None,
+                            pending_action: None,
                         },
                         SavedChat {
                             chat_id: other,
@@ -2635,6 +2636,7 @@ mod tests {
                             title: Some("Other chat".into()),
                             latest_run_id: None,
                             latest_status: None,
+                            pending_action: None,
                         },
                     ],
                     runs: vec![run(2)],
@@ -2736,6 +2738,7 @@ mod tests {
                             title: Some(title.into()),
                             latest_run_id: Some(run_id),
                             latest_status: Some("completed".into()),
+                            pending_action: None,
                         })
                         .collect(),
                     runs: vec![run(2)],

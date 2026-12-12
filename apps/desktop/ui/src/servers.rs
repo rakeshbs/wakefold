@@ -957,9 +957,7 @@ impl Servers {
                 );
             }
             // The checkmark is enough for a completed chat in the sidebar.
-            let status = c
-                .state_label()
-                .filter(|_| c.latest_status.as_deref() != Some("completed"));
+            let status = c.state_label().filter(|_| !c.is_completed());
             let (icon, ink) = c.state_style(colors);
             let row_height = if status.is_some() { 44. } else { height::ROW };
             let title = c.title.as_deref().unwrap_or("Empty chat");
@@ -1623,6 +1621,7 @@ mod tests {
                 title: Some(format!("Chat {i}")),
                 latest_run_id: None,
                 latest_status: Some(status.into()),
+                pending_action: None,
             })
             .collect();
             s
@@ -1683,6 +1682,7 @@ mod tests {
                     title: Some("Field station brief".into()),
                     latest_run_id: None,
                     latest_status: Some("approval".into()),
+                    pending_action: None,
                 },
                 SavedChat {
                     chat_id: second,
@@ -1690,6 +1690,7 @@ mod tests {
                     title: Some("Deployment notes".into()),
                     latest_run_id: None,
                     latest_status: Some("completed".into()),
+                    pending_action: None,
                 },
             ];
             servers

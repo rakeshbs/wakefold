@@ -543,6 +543,61 @@ mod tests {
     }
 
     #[test]
+    fn saved_chat_input_combines_active_waits_only_within_each_chat() {
+        use crate::{PendingWait, WaitOn, WakeEvent};
+        use std::num::NonZeroUsize;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = WorkspaceStore::open(dir.path()).unwrap();
+        let settings =
+            serde_json::from_value(json!({"model":"m","max_model_turns":5,"token_budget":100}))
+                .unwrap();
+        let chat = ChatId::new_v4();
+        let (parent, root) = store
+            .queue_chat_turn(chat, "root", "delegate", &settings, None)
+            .unwrap();
+        let tx = JournalTransaction::begin(&mut store.connection, &store.signals).unwrap();
+        let child = spawn(&tx, parent, "child", "task").unwrap();
+        let child_run = serde_json::from_value(child["run_id"].clone()).unwrap();
+        for (run, id, on) in [
+            (root, "ask", WaitOn::Message),
+            (child_run, "approve", WaitOn::Approval),
+        ] {
+            tx.append(
+                run,
+                2,
+                &[RunEvent::WaitStarted(PendingWait { id: id.into(), on })],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+
+        let other = store.create_chat().unwrap();
+        let page = |store: &WorkspaceStore, before| {
+            store
+                .saved_chats_with_pending_input(before, NonZeroUsize::MIN)
+                .unwrap()
+                .pop()
+                .unwrap()
+        };
+        let (newest, input) = page(&store, None);
+        assert_eq!(newest.chat_id, other);
+        assert!(input.is_none());
+        let cursor = Some(newest.root_agent_id);
+        let (saved, input) = page(&store, cursor);
+        assert_eq!(saved.chat_id, chat);
+        assert_eq!(saved.latest_status.as_deref(), Some("message"));
+        assert_eq!(input.as_deref(), Some("approval"));
+        store.set_chat_turn_paused(chat, root, true).unwrap();
+        assert!(page(&store, cursor).1.is_none());
+        store.set_chat_turn_paused(chat, root, false).unwrap();
+        store
+            .resolve_wait("approve", WakeEvent::Approval { approved: true })
+            .unwrap();
+        assert_eq!(page(&store, cursor).1.as_deref(), Some("message"));
+    }
+
+    #[test]
     fn child_completion_and_parent_wake_commit_together() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = WorkspaceStore::open(dir.path()).unwrap();
