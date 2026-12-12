@@ -535,7 +535,7 @@ pub(crate) fn search_field(
     colors: Palette,
     cx: &gpui::App,
 ) -> Div {
-    use gpui::{EntityInputHandler, Focusable};
+    use gpui::EntityInputHandler;
     row()
         .w_full()
         .min_w_0()
@@ -556,7 +556,7 @@ pub(crate) fn search_field(
                         input.update(cx, |field, cx| {
                             let length = field.text().encode_utf16().count();
                             field.replace_text_in_range(Some(0..length), "", window, cx);
-                            field.focus_handle(cx).focus(window, cx);
+                            crate::input::focus(field, window, cx);
                         })
                     },
                 ),

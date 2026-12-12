@@ -1868,7 +1868,7 @@ impl Servers {
                                 if input.text().is_empty() {
                                     input.replace_text_in_range(None, prompt, w, cx);
                                 }
-                                input.focus_handle(cx).focus(w, cx);
+                                crate::input::focus(input, w, cx);
                             });
                         }
                     })))
@@ -2983,8 +2983,8 @@ mod tests {
     fn selection_window(
         cx: &mut TestAppContext,
         prepare: impl FnOnce(&mut Servers, &mut Context<Servers>),
-    ) -> VisualTestContext {
-        let (window, _) = cx.update(|app| {
+    ) -> (VisualTestContext, Entity<Servers>) {
+        let (window, servers) = cx.update(|app| {
             gpui::init(app);
             app.set_reduce_motion(true);
             crate::input::bind(app);
@@ -3002,14 +3002,14 @@ mod tests {
         let view = VisualTestContext::from_window(window, cx);
         view.simulate_resize(size(px(1180.), px(745.)));
         view.run_until_parked();
-        view
+        (view, servers)
     }
 
     #[gpui::test]
     fn drag_and_copy_chat_text(cx: &mut TestAppContext) {
         use gpui::{ClipboardItem, Modifiers};
         const REPLY: &str = "[Read the guide](https://example.com/guide) and compare **café**.\n\nThen run `cargo test`.";
-        let mut view = selection_window(cx, |server, cx| {
+        let (mut view, _) = selection_window(cx, |server, cx| {
             let mut turn = run(1);
             turn.task = "Compare two options".into();
             turn.activity.push(crate::connection::Activity {
@@ -3119,9 +3119,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn typing_after_copy_and_server_switch_updates_only_the_visible_draft(cx: &mut TestAppContext) {
+        let remote = Profile::remote("Second", "https://second.example").unwrap();
+        let (mut view, servers) = selection_window(cx, |s, cx| {
+            s.apply(snapshot(vec![run(1)]), cx);
+            // Even the same chat id on two servers must have independent drafts.
+            for profile in [Profile::local(), remote.clone()] {
+                s.profiles.locations.insert(
+                    profile.url,
+                    ChatLocation {
+                        chat_id: s.chat.unwrap(),
+                        inspected_child: None,
+                    },
+                );
+            }
+        });
+        let switch = |view: &mut VisualTestContext, profile| {
+            view.update(|_, app| {
+                servers.update(app, |s, cx| {
+                    s.connect(profile, cx);
+                    s.load = None;
+                    s.apply(snapshot(vec![run(1)]), cx);
+                })
+            });
+            view.run_until_parked();
+        };
+        let type_in_draft = |view: &mut VisualTestContext, text: &str, expected: &str| {
+            let composer = view.debug_bounds("composer").unwrap();
+            view.simulate_click(composer.center(), Default::default());
+            view.simulate_input(text);
+            view.update(|window, app| {
+                let field = &servers.read(app).current_draft().unwrap().input;
+                assert!(field.focus_handle(app).is_focused(window));
+                assert_eq!(field.read(app).text(), expected);
+            });
+        };
+        type_in_draft(&mut view, "local", "local");
+        switch(&mut view, remote.clone());
+        type_in_draft(&mut view, "remote", "remote");
+        switch(&mut view, Profile::local());
+        let prompt = view.debug_bounds("prompt-1").unwrap();
+        let start = point(prompt.left() + px(1.), prompt.top() + px(10.));
+        let end = point(prompt.right() - px(1.), start.y);
+        assert_eq!(copy_drag(&mut view, start, end), run(1).task);
+        type_in_draft(&mut view, " again", "local again");
+        switch(&mut view, remote);
+        type_in_draft(&mut view, " again", "remote again");
+    }
+
+    #[gpui::test]
     fn drag_and_copy_saved_chat_without_opening_it(cx: &mut TestAppContext) {
         let id = Uuid::from_u128(2);
-        let mut view = selection_window(cx, |server, cx| {
+        let (mut view, _) = selection_window(cx, |server, cx| {
             server.sidebar_expanded = Some(true);
             server.apply(snapshot(vec![run(1)]), cx);
             server.chats.push(SavedChat {
@@ -3181,7 +3230,7 @@ mod tests {
                 },
             },
         ];
-        let mut view = selection_window(cx, |server, cx| {
+        let (mut view, _) = selection_window(cx, |server, cx| {
             server.apply(snapshot(vec![turn]), cx);
         });
         let row = view.debug_bounds("comparison-row-1-1").unwrap();

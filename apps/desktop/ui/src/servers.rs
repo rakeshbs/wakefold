@@ -386,7 +386,7 @@ impl Servers {
             && self.dock.active.is_none()
             && let Some(draft) = self.current_draft()
         {
-            window.focus(&draft.input.focus_handle(cx), cx);
+            crate::input::focus(&draft.input, window, cx);
         }
         let intent = self
             .current_draft()
@@ -636,7 +636,7 @@ impl Servers {
     fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.select_chat(Uuid::new_v4(), cx);
         if let Some(draft) = self.current_draft() {
-            window.focus(&draft.input.focus_handle(cx), cx);
+            crate::input::focus(&draft.input, window, cx);
         }
     }
     fn chat_visible(&self) -> bool {

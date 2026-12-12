@@ -105,7 +105,7 @@ impl Servers {
                                         if s.active.url == server && s.chat == Some(chat) {
                                             s.choose_model(chat, choice.as_deref(), cx);
                                             if let Some(draft) = s.current_draft() {
-                                                window.focus(&draft.input.focus_handle(cx), cx);
+                                                crate::input::focus(&draft.input, window, cx);
                                             }
                                         }
                                     });

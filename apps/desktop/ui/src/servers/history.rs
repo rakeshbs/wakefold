@@ -122,7 +122,7 @@ impl Servers {
         }
         if let Some(history) = self.history.as_mut() {
             history.searching = true;
-            window.focus(&history.query.focus_handle(cx), cx);
+            crate::input::focus(&history.query, window, cx);
             cx.notify();
         }
     }

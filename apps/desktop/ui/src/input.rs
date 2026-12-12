@@ -33,6 +33,36 @@ actions!(
     ]
 );
 
+/// An embedded WebKit view can hold keyboard input even while GPUI still
+/// considers the text field focused. Reconcile both on an explicit focus
+/// request, never on every paint (which would interrupt typing in the card).
+pub(crate) fn focus(input: &impl Focusable, window: &mut Window, cx: &mut App) {
+    let handle = input.focus_handle(cx);
+    window.focus(&handle, cx);
+
+    #[cfg(target_os = "macos")]
+    if handle.is_focused(window) {
+        use objc2_app_kit::{NSResponder, NSView};
+        use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let Ok(raw) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let RawWindowHandle::AppKit(appkit) = raw.as_raw() else {
+            return;
+        };
+        // SAFETY: The borrowed window handle keeps GPUI's NSView alive.
+        // GPUI dispatches input and focus requests on the AppKit main thread.
+        let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
+        let responder: &NSResponder = view;
+        if let Some(native) = view.window()
+            && native.firstResponder().as_deref() != Some(responder)
+        {
+            native.makeFirstResponder(Some(responder));
+        }
+    }
+}
+
 pub struct TextInput {
     multiline: Option<multiline::Multiline>,
     masked: bool,
@@ -107,7 +137,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle, cx);
+        focus(self, window, cx);
         self.is_selecting = true;
 
         if event.modifiers.shift {
@@ -785,7 +815,7 @@ impl TextInput {
             window,
             cx,
         );
-        self.focus_handle(cx).focus(window, cx);
+        focus(self, window, cx);
     }
 
     /// Where the caret sits in the composer, for Nori's gaze: x from -1 at
