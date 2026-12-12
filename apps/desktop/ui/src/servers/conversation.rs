@@ -27,6 +27,7 @@ impl Draft {
             && self.input.read(cx).text().is_empty()
     }
 
+    #[cfg(test)]
     pub(super) fn send_failed(&self) -> bool {
         self.error.is_some()
     }
@@ -2477,7 +2478,10 @@ mod tests {
                     .pending_requests
                     .entry(LOCAL.into())
                     .or_default()
-                    .insert(pending, Uuid::new_v4());
+                    .insert(
+                        pending,
+                        crate::profiles::PendingSend::NewTurn(Uuid::new_v4()),
+                    );
                 let failed = Uuid::new_v4();
                 s.select_chat(failed, cx);
                 s.conversation
@@ -2528,7 +2532,7 @@ mod tests {
                 .pending_requests
                 .entry(LOCAL.into())
                 .or_default()
-                .insert(chat, Uuid::new_v4());
+                .insert(chat, crate::profiles::PendingSend::NewTurn(Uuid::new_v4()));
             // A settings file cannot replace a directory.
             server.settings = Some(directory.path().to_owned());
             server.apply(Update::ChatDeleted(chat), cx);

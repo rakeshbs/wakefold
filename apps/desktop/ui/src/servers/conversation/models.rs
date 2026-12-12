@@ -226,10 +226,37 @@ mod tests {
             assert_eq!(body["run_key"], key.to_string());
             body
         };
+        let reload = |server: &mut Servers, cx: &mut Context<Servers>| {
+            server.profiles = Profiles::load(&dir.path().join("servers.json")).unwrap();
+            server.conversation.drafts.clear();
+            server.ensure_draft(cx);
+        };
         cx.update(|_, app| {
             view.update(app, |server, cx| {
-                assert_eq!(send(server, cx)["model"], "gpt-6-luna");
+                let first = send(server, cx);
+                assert_eq!(first["model"], "gpt-6-luna");
+                assert!(first.get("replace_paused").is_none());
                 assert_eq!(server.selected_model(chat), Some("gpt-6-luna"));
+                server.runs = vec![
+                    serde_json::from_value(serde_json::json!({
+                        "run_key":"another", "run_id":7, "agent_id":1, "task":"Other",
+                        "latest_event":"model_call_requested", "status":"paused"
+                    }))
+                    .unwrap(),
+                ];
+                // Simulate a lost response followed by a pause on another device.
+                reload(server, cx);
+                assert_eq!(send(server, cx), first);
+
+                let replacement = Uuid::new_v4();
+                server.chat = Some(replacement);
+                server.ensure_draft(cx);
+                let original = send(server, cx);
+                assert_eq!(original["replace_paused"], 7);
+                reload(server, cx);
+                server.runs[0].run_id = 8;
+                assert_eq!(send(server, cx), original);
+
                 let legacy_chat = Uuid::new_v4();
                 let legacy_key = Uuid::new_v4();
                 server.chat = Some(legacy_chat);
@@ -239,10 +266,14 @@ mod tests {
                     .pending_requests
                     .entry(LOCAL.into())
                     .or_default()
-                    .insert(legacy_chat, legacy_key);
+                    .insert(
+                        legacy_chat,
+                        serde_json::from_value(serde_json::json!(legacy_key)).unwrap(),
+                    );
                 let retry = send(server, cx);
                 assert_eq!(retry["run_key"], legacy_key.to_string());
                 assert!(retry.get("model").is_none());
+                assert!(retry.get("replace_paused").is_none());
             })
         });
     }

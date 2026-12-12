@@ -257,9 +257,7 @@ impl Servers {
             .and_then(|chat| self.pending_request(&self.active.url, chat));
         match review.state {
             ReviewState::Editing => pending.is_none(),
-            ReviewState::Submitting => {
-                pending.is_some() && self.current_draft().is_some_and(|d| d.send_failed())
-            }
+            ReviewState::Submitting => pending.is_some(),
             ReviewState::Revising(_) => false,
         }
     }
@@ -555,7 +553,7 @@ mod tests {
         use axum::{Router, http::StatusCode, routing::post};
         use std::sync::{
             Arc,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicUsize, Ordering},
         };
         use std::time::Duration;
 
@@ -567,17 +565,22 @@ mod tests {
             .unwrap();
         let client =
             crate::connection::tests::http_fixture(listener.local_addr().unwrap()).unwrap();
-        let first = Arc::new(AtomicBool::new(true));
-        let router = Router::new().route(
-            "/runs",
-            post(move || async move {
-                if first.swap(false, Ordering::Relaxed) {
-                    StatusCode::CONFLICT
-                } else {
-                    StatusCode::SERVICE_UNAVAILABLE
-                }
-            }),
-        );
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let router = Router::new()
+            .route(
+                "/runs",
+                post(move || async move {
+                    match attempts.fetch_add(1, Ordering::Relaxed) {
+                        0 => StatusCode::CONFLICT,
+                        1 => StatusCode::PAYLOAD_TOO_LARGE,
+                        _ => StatusCode::SERVICE_UNAVAILABLE,
+                    }
+                }),
+            )
+            .route(
+                "/chats/{chat}/runs/{run}/pause",
+                post(|| async { StatusCode::OK }),
+            );
         runtime.spawn(async move { axum::serve(listener, router).await.unwrap() });
         let dir = tempfile::tempdir().unwrap();
         let chat = Uuid::new_v4();
@@ -617,6 +620,7 @@ mod tests {
                 view.update(app, |s, cx| {
                     s.apply_review(cx);
                     assert!(!s.current_draft().unwrap().send_failed());
+                    assert!(!s.can_submit_review(s.review.as_ref().unwrap()));
                     s.pending_request(LOCAL, chat).unwrap()
                 })
             });
@@ -629,19 +633,48 @@ mod tests {
             }
             panic!("no response to review submission")
         };
-        let rejected = submit(cx);
-        cx.update(|_, app| {
-            let s = view.read(app);
-            assert!(s.pending_request(LOCAL, chat).is_none());
-            assert!(s.can_send() && !s.reviewing_submission());
-            assert_eq!(s.review.as_ref().unwrap().notes.len(), 1);
-        });
+        let reject = |cx: &mut gpui::VisualTestContext| {
+            let key = submit(cx);
+            cx.update(|_, app| {
+                let s = view.read(app);
+                assert!(s.pending_request(LOCAL, chat).is_none());
+                assert!(s.can_send() && !s.reviewing_submission());
+                assert_eq!(s.review.as_ref().unwrap().notes.len(), 1);
+            });
+            key
+        };
+        let conflict = reject(cx);
+        let too_large = reject(cx);
+        assert_ne!(conflict, too_large);
         let pending = submit(cx);
-        assert_ne!(pending, rejected);
+        assert_ne!(pending, too_large);
         assert_eq!(submit(cx), pending);
         cx.update(|_, app| {
             view.update(app, |s, cx| {
+                let paused: Run = serde_json::from_value(serde_json::json!({
+                    "run_key":"other", "run_id":1, "agent_id":1, "task":"other", "can_pause":true,
+                    "latest_event":"model_call_requested", "status":"paused"
+                }))
+                .unwrap();
+                let client = s.client.take();
+                s.apply(snapshot(vec![paused]), cx);
+                s.client = client;
+                s.send_prompt(cx); // Resume clears the error on the blank composer.
+                assert!(!s.can_send());
                 s.client = None;
+            })
+        });
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if cx.update(|_, app| view.read(app).can_send()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                assert!(!s.current_draft().unwrap().send_failed());
+                assert!(s.can_submit_review(s.review.as_ref().unwrap()));
                 let mut run: Run = serde_json::from_value(serde_json::json!({
                     "run_key":pending, "run_id":2, "agent_id":1, "task":"review",
                     "latest_event":"model_call_requested", "status":"runnable"

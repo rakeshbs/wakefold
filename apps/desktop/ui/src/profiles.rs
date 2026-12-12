@@ -98,6 +98,14 @@ impl ReplyChoices {
 
 type ChatReplyChoices = BTreeMap<Uuid, BTreeMap<String, ReplyChoices>>;
 
+/// A UUID alone, including one saved by an older client, never replaces a turn.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum PendingSend {
+    NewTurn(Uuid),
+    ReplacePaused { request: Uuid, replace_paused: i64 },
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Profiles {
     pub servers: Vec<Profile>,
@@ -109,7 +117,7 @@ pub struct Profiles {
     pub chat_models: BTreeMap<String, BTreeMap<Uuid, String>>,
     // Only retry identities go to disk. Prompts and answers belong to the daemon.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pending_requests: BTreeMap<String, BTreeMap<Uuid, Uuid>>,
+    pub pending_requests: BTreeMap<String, BTreeMap<Uuid, PendingSend>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     reply_choices: BTreeMap<String, ChatReplyChoices>,
 }

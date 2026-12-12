@@ -1,9 +1,23 @@
 //! Shared admission and retry handling for messages and artifact edits.
 use super::{Context, Servers, Uuid};
+use crate::profiles::PendingSend;
 use anyhow::Result;
+use reqwest::StatusCode;
+
+impl PendingSend {
+    fn parts(self) -> (Uuid, Option<i64>) {
+        match self {
+            Self::NewTurn(request) => (request, None),
+            Self::ReplacePaused {
+                request,
+                replace_paused,
+            } => (request, Some(replace_paused)),
+        }
+    }
+}
 
 impl Servers {
-    pub(in crate::servers) fn pending_request(&self, server: &str, chat: Uuid) -> Option<Uuid> {
+    fn pending_send(&self, server: &str, chat: Uuid) -> Option<PendingSend> {
         self.profiles
             .pending_requests
             .get(server)?
@@ -11,11 +25,27 @@ impl Servers {
             .copied()
     }
 
-    fn begin_submission(&mut self, server: &str, chat: Uuid, model: Option<&str>) -> Result<Uuid> {
-        if let Some(request) = self.pending_request(server, chat) {
-            return Ok(request);
+    pub(in crate::servers) fn pending_request(&self, server: &str, chat: Uuid) -> Option<Uuid> {
+        self.pending_send(server, chat).map(|send| send.parts().0)
+    }
+
+    fn begin_submission(
+        &mut self,
+        server: &str,
+        chat: Uuid,
+        model: Option<&str>,
+    ) -> Result<PendingSend> {
+        if let Some(pending) = self.pending_send(server, chat) {
+            return Ok(pending);
         }
         let request = Uuid::new_v4();
+        let pending = match self.active_root().filter(|r| r.status == "paused") {
+            Some(run) => PendingSend::ReplacePaused {
+                request,
+                replace_paused: run.run_id,
+            },
+            None => PendingSend::NewTurn(request),
+        };
         let mut next = self.profiles.clone();
         // Pin the effective model with the key so retries send the same payload.
         if let Some(model) = model {
@@ -31,9 +61,9 @@ impl Servers {
         next.pending_requests
             .entry(server.to_owned())
             .or_default()
-            .insert(chat, request);
+            .insert(chat, pending);
         self.save_profiles(next)?;
-        Ok(request)
+        Ok(pending)
     }
 
     pub(in crate::servers) fn submit_prompt(
@@ -48,18 +78,15 @@ impl Servers {
         let chat = key.1;
         let client = self.client.clone()?;
         let model = self.selected_model(chat).map(str::to_owned);
-        let request = match self.begin_submission(&key.0, chat, model.as_deref()) {
-            Ok(request) => request,
+        let (request, replace_paused) = match self.begin_submission(&key.0, chat, model.as_deref())
+        {
+            Ok(pending) => pending.parts(),
             Err(error) => {
                 self.config_error = Some(error.to_string());
                 cx.notify();
                 return None;
             }
         };
-        let replace_paused = self
-            .active_root()
-            .filter(|r| r.status == "paused")
-            .map(|r| r.run_id);
         let draft = self
             .conversation
             .drafts
@@ -111,13 +138,22 @@ impl Servers {
             Ok(_) => draft.sending = false,
             Err(error) => {
                 draft.sending = false;
-                draft.error = Some(format!("{error:#}"));
+                let status = error
+                    .downcast_ref::<reqwest::Error>()
+                    .and_then(reqwest::Error::status);
+                draft.error = Some(if status == Some(StatusCode::PAYLOAD_TOO_LARGE) {
+                    "Request too large. Shorten your message or review notes and try again.".into()
+                } else {
+                    format!("{error:#}")
+                });
                 // A timeout might follow a successful admission. Keep its retry key.
                 if matches!(
-                    error
-                        .downcast_ref::<reqwest::Error>()
-                        .and_then(reqwest::Error::status),
-                    Some(reqwest::StatusCode::BAD_REQUEST | reqwest::StatusCode::CONFLICT)
+                    status,
+                    Some(
+                        StatusCode::BAD_REQUEST
+                            | StatusCode::CONFLICT
+                            | StatusCode::PAYLOAD_TOO_LARGE
+                    )
                 ) {
                     self.resolve_submission(&key.0, key.1, None);
                 }
