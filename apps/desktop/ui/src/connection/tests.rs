@@ -137,6 +137,100 @@ async fn dashboard_refresh_reports_recovery_and_propagates_watcher_errors() -> R
     Ok(())
 }
 
+#[tokio::test]
+async fn live_replies_continue_while_dashboard_refreshes_coalesce() -> Result<()> {
+    use axum::{Router, extract::ws, routing::get};
+    use tokio::sync::oneshot;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let client = http_fixture(listener.local_addr()?)?;
+    let (requests, mut pending) = mpsc::unbounded_channel();
+    let (sockets, mut connected) = mpsc::channel(1);
+    let router = Router::new()
+        .route(
+            "/chats/{chat}/runs",
+            get(|| async {
+                json!([{"run_id":1,"agent_id":1,"run_key":"one","task":"test",
+                "latest_event":"run_started","status":"runnable"}])
+                .to_string()
+            }),
+        )
+        .route(
+            "/chats/{chat}/dashboards",
+            get(move || async move {
+                let (reply, response) = oneshot::channel::<&'static str>();
+                requests.send(reply).unwrap();
+                response.await.unwrap_or("[]")
+            }),
+        )
+        .route(
+            "/runs/1/events",
+            get(move |upgrade: ws::WebSocketUpgrade| async move {
+                upgrade.on_upgrade(move |socket| async move { sockets.send(socket).await.unwrap() })
+            }),
+        )
+        .fallback(|| async { "[]" });
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (tx, mut rx) = mpsc::channel(16);
+    let watcher =
+        tokio::spawn(async move { client.watch(Some(Uuid::new_v4()), Some(1), tx).await });
+    time::timeout(Duration::from_secs(4), async {
+        // Keep the initial list request open until all four socket frames arrive.
+        let first = pending.recv().await.unwrap();
+        let mut socket = connected.recv().await.unwrap();
+        for sequence in 1..=3 {
+            let event = json!({
+                "run_id": 1, "sequence": sequence,
+                "event": {"kind":"tool_call_completed","data":{"value":{"kind":"artifact_preview"}}}
+            });
+            socket
+                .send(ws::Message::Text(event.to_string().into()))
+                .await
+                .unwrap();
+        }
+        let reply = json!({
+            "run_id": 1,
+            "live_reply": {"request_sequence":4,"text":"Still streaming","commentary":""}
+        });
+        socket
+            .send(ws::Message::Text(reply.to_string().into()))
+            .await
+            .unwrap();
+        let mut events = 0;
+        loop {
+            match rx.recv().await.unwrap() {
+                Update::Event(_) => events += 1,
+                Update::LiveReply(reply) => {
+                    assert_eq!(reply.live_reply.unwrap().text, "Still streaming");
+                    break;
+                }
+                Update::Models(_) | Update::Snapshot { .. } => {}
+                _ => panic!("unexpected update before dashboard response"),
+            }
+        }
+        assert_eq!(events, 3);
+        assert!(pending.try_recv().is_err());
+        first.send("[]").unwrap();
+        assert!(matches!(
+            rx.recv().await,
+            Some(Update::DashboardDrafts { drafts: Ok(d), .. }) if d.is_empty()
+        ));
+        let next = pending.recv().await.unwrap();
+        let updated =
+            r#"[{"agent_id":1,"dashboard_id":"one","title":"Updated","view_revision":"2"}]"#;
+        next.send(updated).unwrap();
+        assert!(matches!(
+            rx.recv().await,
+            Some(Update::DashboardDrafts { drafts: Ok(d), .. }) if d.len() == 1
+        ));
+        assert!(pending.try_recv().is_err());
+        drop(rx);
+        watcher.await.unwrap();
+    })
+    .await?;
+    Ok(())
+}
+
 pub(crate) fn certificates(dir: &Path) -> Result<()> {
     fn openssl(dir: &Path, args: &[&str]) -> Result<()> {
         let output = Command::new("openssl")

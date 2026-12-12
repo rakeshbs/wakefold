@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::{
     net::TcpStream,
-    sync::mpsc,
+    sync::{Notify, mpsc},
     time::{self, Instant},
 };
 use tokio_tungstenite::{
@@ -563,6 +563,20 @@ impl Daemon {
         })
     }
 
+    async fn watch_dashboards(
+        &self,
+        chat: Option<Uuid>,
+        updates: &mpsc::Sender<Update>,
+        refresh: &Notify,
+    ) -> Result<()> {
+        let mut known = None;
+        loop {
+            self.refresh_dashboards(chat, &mut known, updates).await?;
+            // Notify keeps one pending refresh if several events arrived during the fetch.
+            refresh.notified().await;
+        }
+    }
+
     async fn refresh_dashboards(
         &self,
         chat: Option<Uuid>,
@@ -761,9 +775,9 @@ impl Daemon {
             _ => None,
         };
         updates.send(snapshot).await?;
-        let mut dashboards = None;
-        self.refresh_dashboards(chat, &mut dashboards, updates)
-            .await?;
+        let refresh_dashboards = Notify::new();
+        let dashboards = self.watch_dashboards(chat, updates, &refresh_dashboards);
+        tokio::pin!(dashboards);
         let mut refresh = time::interval_at(
             Instant::now() + Duration::from_secs(5),
             Duration::from_secs(5),
@@ -774,13 +788,14 @@ impl Daemon {
         loop {
             tokio::select! {
                 _ = updates.closed() => return Ok(()),
+                result = &mut dashboards => return result,
                 _ = refresh.tick() => {
                     if let Some(ws) = socket.as_mut() {
                         ensure!(last_frame.elapsed() < Duration::from_secs(25), "The daemon stopped responding.");
                         ws.send(Message::Ping(Default::default())).await?;
                     }
                     updates.send(self.snapshot(chat).await?).await?;
-                    self.refresh_dashboards(chat, &mut dashboards, updates).await?;
+                    refresh_dashboards.notify_one();
                 }
                 message = async { socket.as_mut().expect("socket branch is enabled").next().await }, if socket.is_some() => {
                     last_frame = Instant::now();
@@ -812,7 +827,7 @@ impl Daemon {
                                 updates.send(self.snapshot(chat).await?).await?;
                             }
                             if changes.dashboards {
-                                self.refresh_dashboards(chat, &mut dashboards, updates).await?;
+                                refresh_dashboards.notify_one();
                             }
                         }
                         Some(Message::Close(_)) | None if *complete => {

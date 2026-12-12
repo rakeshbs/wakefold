@@ -43,6 +43,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 wry = { package = "lb-wry", version = "0.53.3", features = ["transparent"] }
 
 [dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["ws"] }
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png"] }
 gpui-kit = { version = "=0.11.0", features = ["test-support"] }
