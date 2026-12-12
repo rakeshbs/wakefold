@@ -206,9 +206,13 @@ impl Servers {
                         column()
                             .min_w_0()
                             .flex_1()
-                            .child(heading(colors, file.title.clone(), text::BODY).truncate())
                             .child(
-                                label(
+                                chat_heading("file-title", colors, file.title.clone(), text::BODY)
+                                    .truncate(),
+                            )
+                            .child(
+                                chat_label(
+                                    "file-revision",
                                     format!("r{} · {}", file.revision, file.filename),
                                     text::SMALL,
                                     colors.muted,
@@ -219,7 +223,9 @@ impl Servers {
                     .role(gpui::Role::Button)
                     .aria_label(format!("Open {} revision {}", file.filename, file.revision))
                     .child(Icon::Right.draw(15., colors.secondary))
-                    .on_click(cx.listener(move |s, _, _, cx| s.open_panel(panel, cx))),
+                    .on_click(unless_selecting(
+                        cx.listener(move |s, _, _, cx| s.open_panel(panel, cx)),
+                    )),
                 format!("view-{}-{}", file.artifact_id, file.revision),
                 2.,
             ))
@@ -238,7 +244,12 @@ impl Servers {
         if let Some((id, rev, message)) = &self.artifacts.transfer
             && (*id, *rev) == (file.artifact_id, file.revision)
         {
-            body = body.child(label(message.clone(), text::SMALL, colors.muted));
+            body = body.child(chat_label(
+                format!("file-transfer-{key}"),
+                message.clone(),
+                text::SMALL,
+                colors.muted,
+            ));
         }
         body
     }

@@ -151,7 +151,11 @@ impl<'a> Phase<'a> {
             }
             Self::Tool(_) | Self::Thinking => line.child(dot(colors.accent)),
         };
-        line.child(label(caption, text::SMALL, ink).min_w_0().truncate())
+        line.child(
+            chat_label("agent-status", caption, text::SMALL, ink)
+                .min_w_0()
+                .truncate(),
+        )
     }
 
     pub(super) fn status_line(self, colors: crate::theme::Palette, size: f32) -> Div {
@@ -162,7 +166,11 @@ impl<'a> Phase<'a> {
             .when(self.shows_spinner(), |line| {
                 line.child(crate::motion::run_spinner(colors.accent))
             })
-            .child(label(caption, size, ink).min_w_0().truncate())
+            .child(
+                chat_label("status", caption, size, ink)
+                    .min_w_0()
+                    .truncate(),
+            )
     }
 
     pub(super) fn intent(self, run: &Run) -> Intent {

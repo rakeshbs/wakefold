@@ -386,8 +386,12 @@ impl Servers {
                 },
             )
             .when(streaming && height.is_none(), |row| {
-                row.p(px(space::MD))
-                    .child(label("Building reply…", text::UI, colors.muted))
+                row.p(px(space::MD)).child(chat_label(
+                    format!("building-{run}-{id}"),
+                    "Building reply…",
+                    text::UI,
+                    colors.muted,
+                ))
             })
             .child(layout);
 

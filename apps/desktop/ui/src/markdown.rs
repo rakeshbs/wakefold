@@ -155,16 +155,7 @@ pub(crate) fn reply_markdown(
     div()
         .min_w_0()
         .debug_selector(|| id.to_string())
-        // TextView's default Copy trims whitespace, including code indentation.
-        .capture_action(|_: &gpui::base::input::Copy, window, cx| {
-            let text = gpui::base::TextSelection::selected_text(window, cx);
-            if !text.is_empty() {
-                // Each selected Markdown block ends with a layout newline.
-                let text = text.strip_suffix('\n').unwrap_or(&text);
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
-                cx.stop_propagation();
-            }
-        })
+        .capture_action(crate::style::copy_selection)
         .child(view)
 }
 

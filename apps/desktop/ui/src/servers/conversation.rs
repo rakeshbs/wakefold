@@ -106,7 +106,8 @@ fn reply_actions(run: &Run, outcome: &str, colors: crate::theme::Palette) -> Div
         .when_some(
             run.model.as_deref().filter(|_| run.status == "completed"),
             |row, model| {
-                row.child(label(
+                row.child(chat_label(
+                    "reply-model",
                     models::model_label(model),
                     text::CAPTION,
                     colors.muted,
@@ -926,16 +927,32 @@ impl Servers {
                 row()
                     .gap_2()
                     .child(Icon::Gate.draw(16., colors.warning))
-                    .child(heading(
+                    .child(chat_heading(
+                        format!("approval-requester-{id}"),
                         colors,
                         format!("{requester} requests approval"),
                         text::BODY,
                     )),
             )
-            .child(heading(colors, name.to_string(), text::UI))
-            .child(label(args, text::UI, colors.text));
+            .child(chat_heading(
+                format!("approval-name-{id}"),
+                colors,
+                name.to_string(),
+                text::UI,
+            ))
+            .child(chat_label(
+                format!("approval-args-{id}"),
+                args,
+                text::UI,
+                colors.text,
+            ));
         if pending {
-            card = card.child(label("Sending decision…", text::SMALL, colors.muted));
+            card = card.child(chat_label(
+                format!("decision-{id}"),
+                "Sending decision…",
+                text::SMALL,
+                colors.muted,
+            ));
         } else if matches!(self.status, Status::Connected) {
             let mut buttons = row().gap_2();
             for (approved, text) in [(true, "Approve once"), (false, "Decline")] {
@@ -952,7 +969,8 @@ impl Servers {
                     } else {
                         colors.surface
                     }))
-                    .child(label(
+                    .child(chat_label(
+                        "decision",
                         text,
                         text::UI,
                         if approved {
@@ -961,7 +979,9 @@ impl Servers {
                             colors.text
                         },
                     ))
-                    .on_click(cx.listener(move |s, _, _, cx| s.decide(id.clone(), approved, cx))),
+                    .on_click(unless_selecting(
+                        cx.listener(move |s, _, _, cx| s.decide(id.clone(), approved, cx)),
+                    )),
                 );
             }
             card = card.child(buttons);
@@ -997,11 +1017,24 @@ impl Servers {
             let line = row()
                 .min_w_0()
                 .gap_2()
-                .child(label(event.sequence.to_string(), text::SMALL, colors.secondary).flex_none())
                 .child(
-                    label(title.clone(), text::SMALL, colors.text)
-                        .min_w_0()
-                        .flex_1(),
+                    chat_label(
+                        ("event-number", event.sequence),
+                        event.sequence.to_string(),
+                        text::SMALL,
+                        colors.secondary,
+                    )
+                    .flex_none(),
+                )
+                .child(
+                    chat_label(
+                        ("event-title", event.sequence),
+                        title.clone(),
+                        text::SMALL,
+                        colors.text,
+                    )
+                    .min_w_0()
+                    .flex_1(),
                 );
             if let Some((name, value)) = entry.detail {
                 let toggle = hit(format!("event-detail-{}-{}", key.0, key.1))
@@ -1014,10 +1047,10 @@ impl Servers {
                     .hover(move |row| row.bg(rgb(colors.tint)))
                     .child(line.flex_1())
                     .child(if expanded { Icon::Down } else { Icon::Right }.draw(12., colors.muted))
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .on_click(unless_selecting(cx.listener(move |s, _, _, cx| {
                         s.conversation.event_detail = (!expanded).then_some(key);
                         cx.notify();
-                    }));
+                    })));
                 entries = entries.child(toggle);
                 if expanded {
                     let data = &event.event.data;
@@ -1032,17 +1065,26 @@ impl Servers {
                             .child(
                                 row()
                                     .gap_2()
-                                    .child(heading(colors, name, text::SMALL))
+                                    .child(chat_heading(
+                                        "event-detail-name",
+                                        colors,
+                                        name,
+                                        text::SMALL,
+                                    ))
                                     .when_some(call_id, |row, id| {
                                         row.child(
-                                            label(id.to_owned(), text::CAPTION, colors.secondary)
-                                                .truncate(),
+                                            chat_label(
+                                                "event-call-id",
+                                                id.to_owned(),
+                                                text::CAPTION,
+                                                colors.secondary,
+                                            )
+                                            .truncate(),
                                         )
                                     }),
                             )
                             .child(
-                                label(events::detail_text(value), text::SMALL, colors.text)
-                                    .font_family("monospace")
+                                chat_code("event-content", events::detail_text(value), colors.text)
                                     .id(format!("event-content-{}-{}", key.0, key.1))
                                     .max_h(px(240.))
                                     .overflow_y_scroll()
@@ -1074,8 +1116,15 @@ impl Servers {
                     12.,
                     colors.muted,
                 ))
-                .child(label("Run events", text::SMALL, colors.muted))
-                .on_click(cx.listener(move |s, _, _, cx| s.toggle_events(run, cx))),
+                .child(chat_label(
+                    "event-list-title",
+                    "Run events",
+                    text::SMALL,
+                    colors.muted,
+                ))
+                .on_click(unless_selecting(
+                    cx.listener(move |s, _, _, cx| s.toggle_events(run, cx)),
+                )),
         );
         list.when(active, |list| list.child(self.disclosed_events(run, cx)))
     }
@@ -1189,7 +1238,12 @@ impl Servers {
             {
                 reply = reply.child(self.inline_block(root, block, cx));
             } else if streaming {
-                reply = reply.child(label("Building reply…", text::UI, colors.muted));
+                reply = reply.child(chat_label(
+                    ("building", index),
+                    "Building reply…",
+                    text::UI,
+                    colors.muted,
+                ));
             } else {
                 reply = reply.child(prose(
                     format!("reply-{id}-link-{index}"),
@@ -1255,8 +1309,8 @@ impl Servers {
                 12.,
                 colors.secondary,
             ))
-            .child(label(summary, text::SMALL, colors.secondary))
-            .on_click(cx.listener(move |s, _, _, cx| {
+            .child(chat_label("steps", summary, text::SMALL, colors.secondary))
+            .on_click(unless_selecting(cx.listener(move |s, _, _, cx| {
                 s.conversation.activity_expanded.insert(key, !expanded);
                 if !expanded {
                     s.conversation.open(format!("activity-{id}"));
@@ -1265,14 +1319,14 @@ impl Servers {
                     .transcript
                     .invalidate_hidden_turn(&s.runs, id);
                 cx.notify();
-            }));
+            })));
         let mut body = column().gap_2().flex_1().min_w_0().child(
             row()
                 .w_full()
                 .min_w_0()
                 .gap_2()
                 .child(
-                    heading(colors, "Nori", text::BODY)
+                    chat_heading("author", colors, "Nori", text::BODY)
                         .flex_none()
                         .debug_selector(move || format!("author-{id}")),
                 )
@@ -1305,15 +1359,25 @@ impl Servers {
             for entry in activity::timeline(root, &archived) {
                 timeline = match entry {
                     activity::Entry::Progress(sequence, text) => timeline.child(
-                        label(text.to_owned(), text::UI, colors.muted)
-                            .debug_selector(move || format!("activity-progress-{id}-{sequence}")),
+                        chat_label(
+                            ("progress", sequence),
+                            text.to_owned(),
+                            text::UI,
+                            colors.muted,
+                        )
+                        .debug_selector(move || format!("activity-progress-{id}-{sequence}")),
                     ),
                     activity::Entry::Children(agents) => timeline
                         .children(agents.into_iter().map(|child| self.agent_result(child, cx))),
                 };
             }
             if let Some(commentary) = commentary {
-                timeline = timeline.child(label(commentary.to_owned(), text::UI, colors.muted));
+                timeline = timeline.child(chat_label(
+                    "commentary",
+                    commentary.to_owned(),
+                    text::UI,
+                    colors.muted,
+                ));
             }
             let key = format!("activity-{id}");
             body = body.child(crate::motion::slide_open(
@@ -1324,7 +1388,12 @@ impl Servers {
         } else if !root.finished() {
             // Decisions and live collaborators must stay reachable with the log closed.
             if let Some(text) = commentary {
-                body = body.child(label(text.to_owned(), text::UI, colors.muted));
+                body = body.child(chat_label(
+                    "commentary",
+                    text.to_owned(),
+                    text::UI,
+                    colors.muted,
+                ));
             } else if matches!(phase, activity::Phase::Thinking | activity::Phase::Tool(_))
                 && let Some((sequence, text)) = root.activity.iter().rev().find_map(|item| {
                     Some((
@@ -1334,8 +1403,13 @@ impl Servers {
                 })
             {
                 body = body.child(
-                    label(text.to_owned(), text::UI, colors.muted)
-                        .debug_selector(move || format!("activity-progress-{id}-{sequence}")),
+                    chat_label(
+                        ("progress", sequence),
+                        text.to_owned(),
+                        text::UI,
+                        colors.muted,
+                    )
+                    .debug_selector(move || format!("activity-progress-{id}-{sequence}")),
                 );
             }
         }
@@ -1355,7 +1429,7 @@ impl Servers {
         }
         if let Some(outcome) = outcome {
             if root.status == "failed" {
-                body = body.child(heading(colors, "Run failed", text::UI));
+                body = body.child(chat_heading("run-failed", colors, "Run failed", text::UI));
             }
             body = body
                 .child(crate::motion::pop_in(
@@ -1478,7 +1552,7 @@ impl Servers {
                         row()
                             .justify_between()
                             .child(
-                                heading(colors, "Assignment", text::UI)
+                                chat_heading("assignment-title", colors, "Assignment", text::UI)
                                     .debug_selector(|| "child-assignment".into()),
                             )
                             .when(!child.prompt_deleted, |line| {
@@ -1508,15 +1582,20 @@ impl Servers {
                         .gap_2()
                         .py_1()
                         .child(if open { Icon::Down } else { Icon::Right }.draw(12., colors.muted))
-                        .child(heading(colors, "Tool details", text::SMALL))
-                        .on_click(cx.listener(move |s, _, _, cx| {
+                        .child(chat_heading(
+                            "tool-details",
+                            colors,
+                            "Tool details",
+                            text::SMALL,
+                        ))
+                        .on_click(unless_selecting(cx.listener(move |s, _, _, cx| {
                             if open {
                                 s.conversation.tool_history.remove(&id);
                             } else {
                                 s.conversation.tool_history.insert(id);
                             }
                             cx.notify();
-                        })),
+                        }))),
                 );
                 if open {
                     let results: BTreeMap<_, _> = events
@@ -1540,15 +1619,16 @@ impl Servers {
                                     if expanded { Icon::Down } else { Icon::Right }
                                         .draw(12., colors.muted),
                                 )
-                                .child(label(
+                                .child(chat_label(
+                                    "call",
                                     events::call_label(&data["call"]),
                                     text::SMALL,
                                     colors.text,
                                 ))
-                                .on_click(cx.listener(move |s, _, _, cx| {
+                                .on_click(unless_selecting(cx.listener(move |s, _, _, cx| {
                                     s.conversation.tool_detail = (!expanded).then_some(key);
                                     cx.notify();
-                                })),
+                                }))),
                         );
                         if expanded {
                             let result = data
@@ -1562,12 +1642,22 @@ impl Servers {
                                 if let Some(value) = value {
                                     let value =
                                         serde_json::to_string_pretty(value).unwrap_or_default();
-                                    tool = tool.child(heading(colors, name, text::SMALL)).child(
-                                        label(value, text::SMALL, colors.text)
-                                            .font_family("monospace")
+                                    tool = tool
+                                        .child(chat_heading(
+                                            (name, call.sequence),
+                                            colors,
+                                            name,
+                                            text::SMALL,
+                                        ))
+                                        .child(
+                                            chat_code(
+                                                format!("tool-{name}-{}", call.sequence),
+                                                value,
+                                                colors.text,
+                                            )
                                             .p_2()
                                             .bg(rgb(colors.sidebar)),
-                                    );
+                                        );
                                 }
                             }
                         }
@@ -1576,18 +1666,25 @@ impl Servers {
                 }
             }
         }
-        for update in child
+        for (index, update) in child
             .activity
             .iter()
             .filter_map(|item| item.text.as_deref())
             .filter(|text| !text.trim().is_empty())
+            .enumerate()
         {
-            panel = panel.child(label(update.to_owned(), text::UI, colors.muted));
+            panel = panel.child(chat_label(
+                ("agent-progress", index),
+                update.to_owned(),
+                text::UI,
+                colors.muted,
+            ));
         }
         panel = panel.child(self.event_list(id, cx));
         if let Some(outcome) = &child.outcome {
             panel = panel
-                .child(heading(
+                .child(chat_heading(
+                    "agent-result",
                     colors,
                     if child.status == "failed" {
                         "Failure"
@@ -1635,7 +1732,8 @@ impl Servers {
                         .py(px(space::LG))
                         .gap(px(space::LG))
                         .child(self.character.clone())
-                        .child(heading(
+                        .child(chat_heading(
+                            "welcome",
                             colors,
                             if self.conversation.loaded {
                                 "What would you like to work on?"
@@ -1804,10 +1902,20 @@ impl Servers {
             .or(draft.error.as_ref())
             .or(self.home.error.as_ref())
         {
-            footer = footer.child(label(error.clone(), text::SMALL, colors.warning));
+            footer = footer.child(chat_label(
+                "composer-error",
+                error.clone(),
+                text::SMALL,
+                colors.warning,
+            ));
         }
         if let Status::Reconnecting(e) | Status::Attention(e) = &self.status {
-            footer = footer.child(label(e.clone(), text::SMALL, colors.warning));
+            footer = footer.child(chat_label(
+                "connection-error",
+                e.clone(),
+                text::SMALL,
+                colors.warning,
+            ));
         }
         let can_send = self.can_send() && !self.reviewing_submission();
         let active = self.active_root().filter(|r| r.can_pause);
@@ -1900,7 +2008,8 @@ impl Servers {
                     .when(!ready || can_send, |row| {
                         row.child(dot(if ready { colors.accent } else { colors.warning }))
                             .child(
-                                label(
+                                chat_label(
+                                    "composer-status",
                                     if ready { "Ready" } else { status },
                                     text::CAPTION,
                                     colors.muted,
@@ -1913,7 +2022,8 @@ impl Servers {
                     })
                     .children(picker)
                     .when(can_send, |row| {
-                        row.child(label(
+                        row.child(chat_label(
+                            "composer-hint",
                             if resume {
                                 "Return to resume"
                             } else {
@@ -2858,6 +2968,12 @@ mod tests {
                     server.chat = Some(Uuid::new_v4());
                     let mut turn = run(1);
                     turn.task = "Compare two options".into();
+                    turn.activity.push(crate::connection::Activity {
+                        sequence: 1,
+                        text: Some("  <tag> & café\n    **both** options".into()),
+                        tool: None,
+                        child_run: None,
+                    });
                     turn.outcome = Some(REPLY.into());
                     let mut worker = run(2);
                     worker.parent_agent_id = Some(1);
@@ -2919,6 +3035,10 @@ mod tests {
         let both = copy_drag(&mut view, prompt_start, reply_end);
         assert!(!both.contains("Independent"), "{both:?}");
         assert!(
+            both.contains("Nori") && both.contains("Complete"),
+            "{both:?}"
+        );
+        assert!(
             both.starts_with("Compare two options") && both.ends_with("Then run cargo test."),
             "{both:?}"
         );
@@ -2946,6 +3066,24 @@ mod tests {
         view.simulate_keystrokes("shift-left shift-left shift-left shift-left ctrl-c");
         let draft = view.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(draft.as_deref(), Some("café"));
+
+        // Dragging across the step count must neither copy the focused draft
+        // nor open the activity log. A normal click should still open it.
+        let toggle = view.debug_bounds("activity-1").unwrap();
+        let start = point(toggle.left() + px(21.), toggle.center().y);
+        let end = point(toggle.right() - px(4.), toggle.center().y);
+        assert_eq!(copy_drag(&mut view, start, end), "1 step");
+        assert!(view.debug_bounds("activity-progress-1-1").is_none());
+        view.simulate_click(toggle.center(), Modifiers::default());
+        view.run_until_parked();
+        draw(&mut view);
+        let progress = view.debug_bounds("activity-progress-1-1").unwrap();
+        let start = point(progress.left() + px(0.1), progress.top() + px(8.));
+        let end = point(progress.right() - px(1.), progress.bottom() - px(8.));
+        assert_eq!(
+            copy_drag(&mut view, start, end),
+            "  <tag> & café\n    **both** options"
+        );
         for (button, original) in [
             ("copy-prompt-1", "Compare two options"),
             ("copy-reply-1", REPLY),

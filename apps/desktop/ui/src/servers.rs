@@ -1482,15 +1482,11 @@ impl Render for Servers {
                     .justify_center()
                     .gap_1()
                     .child(
-                        heading(
-                            colors,
-                            title,
-                            if chat_visible {
-                                text::TITLE
-                            } else {
-                                text::DISPLAY
-                            },
-                        )
+                        if chat_visible {
+                            chat_heading("chat-title", colors, title, text::TITLE)
+                        } else {
+                            heading(colors, title, text::DISPLAY)
+                        }
                         .truncate(),
                     )
                     .when(

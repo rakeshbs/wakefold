@@ -173,7 +173,7 @@ impl Servers {
                                 .min_w_0()
                                 .gap_2()
                                 .child(
-                                    heading(colors, name, text::UI)
+                                    chat_heading("agent-name", colors, name, text::UI)
                                         .flex_none()
                                         .debug_selector(move || format!("child-name-{id}")),
                                 )
@@ -185,7 +185,7 @@ impl Servers {
                                 ),
                         )
                         .child(
-                            label(task.to_owned(), text::SMALL, colors.muted)
+                            chat_label("agent-task", task.to_owned(), text::SMALL, colors.muted)
                                 .min_w_0()
                                 .truncate()
                                 .debug_selector(move || format!("child-task-{id}")),
@@ -199,7 +199,9 @@ impl Servers {
                         colors.secondary
                     },
                 ))
-                .on_click(cx.listener(move |s, _, _, cx| s.open_panel(Panel::Child(id), cx)));
+                .on_click(unless_selecting(
+                    cx.listener(move |s, _, _, cx| s.open_panel(Panel::Child(id), cx)),
+                ));
             // Reveal the whole row from its centre. The portrait and text stay
             // full size, clipped together as the surrounding layout closes up.
             group = group.child(
@@ -242,6 +244,8 @@ impl Servers {
             icon,
             ink,
         )
-        .on_click(cx.listener(move |s, _, _, cx| s.open_panel(Panel::Child(id), cx)))
+        .on_click(unless_selecting(
+            cx.listener(move |s, _, _, cx| s.open_panel(Panel::Child(id), cx)),
+        ))
     }
 }

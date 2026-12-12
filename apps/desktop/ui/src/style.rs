@@ -86,7 +86,7 @@ pub(crate) fn agent_header(
         .border_color(rgb(colors.border))
         .child(portrait)
         .child(
-            heading(colors, name, text::TITLE)
+            chat_heading("agent-name", colors, name, text::TITLE)
                 .flex_1()
                 .min_w_0()
                 .truncate(),
@@ -114,9 +114,9 @@ pub(crate) fn agent_link(
         .gap_2()
         .hover(move |s| s.bg(rgb(colors.tint)))
         .child(icon.draw(14., ink))
-        .child(heading(colors, name.to_owned(), text::SMALL).flex_none())
+        .child(chat_heading("agent-name", colors, name.to_owned(), text::SMALL).flex_none())
         .child(
-            label(task.to_owned(), text::SMALL, colors.muted)
+            chat_label("agent-task", task.to_owned(), text::SMALL, colors.muted)
                 .flex_1()
                 .min_w_0()
                 .truncate(),
@@ -172,6 +172,103 @@ pub(crate) fn scroll_pane(
         .overflow_hidden()
         .child(gpui::base::ScrollBounce::new("bounce", handle, content))
         .vertical_scrollbar(handle)
+}
+
+/// Keep indentation and trailing spaces when a selection spans plain text and Markdown.
+/// GPUI's default copy handlers trim both ends of the selection.
+pub(crate) fn copy_selection(
+    _: &gpui::base::input::Copy,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) {
+    let text = gpui::base::TextSelection::selected_text(window, cx);
+    if !text.is_empty() {
+        // Markdown blocks contribute one layout newline.
+        let text = text.strip_suffix('\n').unwrap_or(&text);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
+        cx.stop_propagation();
+    }
+}
+
+/// Plain text and Markdown must both use TextView to participate in the
+/// same document order. Escape all markup, including tool and agent output.
+pub(crate) fn chat_label(
+    id: impl Into<gpui::ElementId>,
+    s: impl Into<SharedString>,
+    sz: f32,
+    c: u32,
+) -> Div {
+    chat_text(id, s.into(), sz, c, None)
+}
+
+pub(crate) fn chat_code(id: impl Into<gpui::ElementId>, text: String, c: u32) -> Div {
+    chat_text(id, text.into(), text::SMALL, c, Some("monospace"))
+}
+
+fn chat_text(
+    id: impl Into<gpui::ElementId>,
+    text: SharedString,
+    sz: f32,
+    c: u32,
+    font: Option<&'static str>,
+) -> Div {
+    use gpui::base::text::{TextView, TextViewStyle};
+    let escaped = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let mut style = TextViewStyle::default().with_foreground(rgb(c).into());
+    // The normal paragraph renderer collapses white space. Reset the default
+    // code block chrome when exact line breaks and indentation matter.
+    let html = if font.is_some()
+        || text.contains(['\n', '\t'])
+        || text.contains("  ")
+        || text.trim() != text.as_ref()
+    {
+        style = style
+            .with_code_background(gpui::transparent_black())
+            .with_code_block(
+                gpui::StyleRefinement::default()
+                    .p_0()
+                    .border_0()
+                    .font_family(font.unwrap_or(".SystemUIFont"))
+                    .text_size(px(sz))
+                    .line_height(gpui::relative(1.4)),
+            );
+        format!("<pre><code>{escaped}</code>\n</pre>")
+    } else {
+        format!("<p>{escaped}</p>")
+    };
+    let view = TextView::html(id, html)
+        .style(style)
+        .text_size(px(sz))
+        .selectable(true)
+        .scrollable(false);
+    div().capture_action(copy_selection).child(view)
+}
+
+pub(crate) fn chat_heading(
+    id: impl Into<gpui::ElementId>,
+    colors: Palette,
+    s: impl Into<SharedString>,
+    sz: f32,
+) -> Div {
+    chat_label(id, s, sz, colors.text).font_weight(FontWeight::SEMIBOLD)
+}
+
+/// GPUI fires a click even when a drag starts and ends within the same control.
+pub(crate) fn unless_selecting(
+    click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) {
+    move |event, window, cx| {
+        if matches!(event, gpui::ClickEvent::Mouse(_))
+            && gpui::base::TextSelection::has_selection(window, cx)
+            && !gpui::base::TextSelection::selected_text(window, cx).is_empty()
+        {
+            return;
+        }
+        click(event, window, cx);
+    }
 }
 
 pub(crate) fn label(s: impl Into<SharedString>, sz: f32, c: u32) -> Div {
