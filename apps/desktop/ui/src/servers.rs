@@ -116,7 +116,6 @@ pub(crate) struct Servers {
     dashboard: DashboardState,
     google_docs: google_docs::GoogleDocs,
     html: html::HtmlSurface,
-    review: Option<review::Review>,
     app_previews: web_app::AppPreviews,
     viewport: Option<gpui::Size<gpui::Pixels>>,
     sidebar_expanded: Option<bool>,
@@ -194,7 +193,6 @@ impl Servers {
             dashboard: DashboardState::default(),
             google_docs: Default::default(),
             html: html::HtmlSurface::default(),
-            review: None,
             app_previews,
             chat_models: Vec::new(),
             viewport: None,
@@ -1378,8 +1376,8 @@ impl Render for Servers {
             window,
             cx,
         );
-        self.html
-            .set_picker_session(review_session, self.review.as_ref(), cx);
+        let review = self.conversation.review(self.draft_key());
+        self.html.set_picker_session(review_session, review, cx);
         let title = if self.connections.is_some() {
             "Connections".into()
         } else if self.home.visible {

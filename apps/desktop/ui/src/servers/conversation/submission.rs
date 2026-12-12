@@ -186,9 +186,9 @@ impl Servers {
 
     fn resolve_submission(&mut self, server: &str, chat: Uuid, accepted_run: Option<i64>) {
         self.profiles.remove_pending_request(server, chat);
-        if self.active.url == server
-            && self.chat == Some(chat)
-            && let Some(review) = &mut self.review
+        if let Some(review) = self
+            .conversation
+            .review_mut(Some((server.to_owned(), chat)))
         {
             review.resolve_submission(accepted_run);
         }

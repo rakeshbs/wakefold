@@ -61,6 +61,14 @@ impl Review {
         }
     }
 
+    pub(super) fn leave_chat(mut self) -> Option<Self> {
+        self.save_note();
+        self.expanded = false;
+        // Discard callbacks from the old picker when this file reopens.
+        self.session = Uuid::new_v4();
+        (self.applying() || !self.notes.is_empty()).then_some(self)
+    }
+
     pub(super) fn applying(&self) -> bool {
         self.state != ReviewState::Editing
     }
@@ -129,19 +137,25 @@ impl Review {
 }
 
 impl Servers {
+    fn current_review(&self) -> Option<&Review> {
+        self.conversation.review(self.draft_key())
+    }
+
     pub(super) fn review_session(&self) -> Option<Uuid> {
-        let review = self.review.as_ref()?;
+        let review = self.current_review()?;
         (review.open && self.dock.active == Some(review.panel)).then_some(review.session)
     }
 
     fn visible_review(&self, panel: Panel) -> Option<&Review> {
-        self.review
-            .as_ref()
+        self.current_review()
             .filter(|review| review.open && review.panel == panel)
     }
 
     fn toggle_review(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        if let Some(review) = self.review.as_mut().filter(|r| r.panel == panel) {
+        let Some(draft) = self.conversation.draft_mut(self.draft_key()) else {
+            return;
+        };
+        if let Some(review) = draft.review.as_mut().filter(|r| r.panel == panel) {
             review.open = !review.open;
             review.expanded = false;
             if review.open {
@@ -150,10 +164,10 @@ impl Servers {
                 review.save_note();
             }
         } else {
-            if self.reviewing_submission() {
+            if draft.review.as_ref().is_some_and(Review::applying) {
                 return;
             }
-            self.review = Some(Review::new(panel));
+            draft.review = Some(Review::new(panel));
         }
         cx.notify();
     }
@@ -171,7 +185,11 @@ impl Servers {
         if self.review_session() != Some(session) || self.dock.html_document().is_none() {
             return;
         }
-        let Some(review) = self.review.as_mut().filter(|r| !r.applying()) else {
+        let Some(review) = self
+            .conversation
+            .review_mut(self.draft_key())
+            .filter(|r| !r.applying())
+        else {
             return;
         };
         review.expanded = false;
@@ -209,7 +227,11 @@ impl Servers {
         action: html::DialogAction,
         cx: &mut Context<Self>,
     ) {
-        let Some(review) = self.review.as_mut().filter(|r| !r.applying()) else {
+        let Some(review) = self
+            .conversation
+            .review_mut(self.draft_key())
+            .filter(|r| !r.applying())
+        else {
             return;
         };
         match action {
@@ -245,7 +267,7 @@ impl Servers {
     }
 
     pub(super) fn reviewing_submission(&self) -> bool {
-        self.review.as_ref().is_some_and(Review::applying)
+        self.current_review().is_some_and(Review::applying)
     }
 
     fn can_submit_review(&self, review: &Review) -> bool {
@@ -264,13 +286,12 @@ impl Servers {
 
     fn apply_review(&mut self, cx: &mut Context<Self>) {
         if !self
-            .review
-            .as_ref()
+            .current_review()
             .is_some_and(|review| self.can_submit_review(review))
         {
             return;
         }
-        let Some(review) = &mut self.review else {
+        let Some(review) = self.conversation.review_mut(self.draft_key()) else {
             return;
         };
         let Panel::File(id, revision) = review.panel else {
@@ -290,7 +311,7 @@ impl Servers {
         };
         let prompt = review_prompt(file, &review.notes);
         if self.submit_prompt(prompt, cx).is_some()
-            && let Some(review) = &mut self.review
+            && let Some(review) = self.conversation.review_mut(self.draft_key())
         {
             review.state = ReviewState::Submitting;
             review.expanded = false;
@@ -299,7 +320,10 @@ impl Servers {
     }
 
     pub(super) fn sync_artifact_review(&mut self, cx: &mut Context<Self>) {
-        let Some(review) = &mut self.review else {
+        let Some(draft) = self.conversation.draft_mut(self.draft_key()) else {
+            return;
+        };
+        let Some(review) = &mut draft.review else {
             return;
         };
         let (ReviewState::Revising(run_id), Panel::File(id, revision)) =
@@ -328,7 +352,7 @@ impl Servers {
             .max();
         if let Some(revised) = revised {
             let showing = self.dock.active == Some(review.panel);
-            self.review = None;
+            draft.review = None;
             if showing && self.inspected_run().is_none() {
                 self.open_panel(Panel::File(id, revised), cx);
             }
@@ -407,7 +431,7 @@ impl Servers {
                     .draw(12., colors.muted),
                 )
                 .on_click(cx.listener(|s, _, _, cx| {
-                    if let Some(review) = &mut s.review {
+                    if let Some(review) = s.conversation.review_mut(s.draft_key()) {
                         review.expanded = !review.expanded;
                         cx.notify();
                     }
@@ -507,7 +531,7 @@ impl Servers {
                             )
                             .on_click(cx.listener(
                                 move |s, _, _, cx| {
-                                    if let Some(review) = &mut s.review {
+                                    if let Some(review) = s.conversation.review_mut(s.draft_key()) {
                                         review.remove_note(i, &mut s.html, cx);
                                     }
                                 },
@@ -566,10 +590,12 @@ mod tests {
         let client =
             crate::connection::tests::http_fixture(listener.local_addr().unwrap()).unwrap();
         let attempts = Arc::new(AtomicUsize::new(0));
+        let (posts, requests) = std::sync::mpsc::channel();
         let router = Router::new()
             .route(
                 "/runs",
-                post(move || async move {
+                post(move |body: String| async move {
+                    posts.send(body).unwrap();
                     match attempts.fetch_add(1, Ordering::Relaxed) {
                         0 => StatusCode::CONFLICT,
                         1 => StatusCode::PAYLOAD_TOO_LARGE,
@@ -612,7 +638,7 @@ mod tests {
                 tag: "button".into(),
             });
             review.input = "Make this blue".into();
-            s.review = Some(review);
+            s.conversation.draft_mut(s.draft_key()).unwrap().review = Some(review);
             s
         });
         let submit = |cx: &mut gpui::VisualTestContext| {
@@ -620,7 +646,7 @@ mod tests {
                 view.update(app, |s, cx| {
                     s.apply_review(cx);
                     assert!(!s.current_draft().unwrap().send_failed());
-                    assert!(!s.can_submit_review(s.review.as_ref().unwrap()));
+                    assert!(!s.can_submit_review(s.current_review().unwrap()));
                     s.pending_request(LOCAL, chat).unwrap()
                 })
             });
@@ -639,7 +665,7 @@ mod tests {
                 let s = view.read(app);
                 assert!(s.pending_request(LOCAL, chat).is_none());
                 assert!(s.can_send() && !s.reviewing_submission());
-                assert_eq!(s.review.as_ref().unwrap().notes.len(), 1);
+                assert_eq!(s.current_review().unwrap().notes.len(), 1);
             });
             key
         };
@@ -648,7 +674,34 @@ mod tests {
         assert_ne!(conflict, too_large);
         let pending = submit(cx);
         assert_ne!(pending, too_large);
+        let original = requests.try_iter().last().unwrap();
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                let client = s.client.take();
+                s.select_chat(Uuid::new_v4(), cx);
+                s.apply(snapshot(vec![]), cx);
+                assert!(s.current_review().is_none());
+                assert!(!s.reviewing_submission());
+                s.select_chat(chat, cx);
+                s.apply(snapshot(vec![]), cx);
+                s.client = client;
+                let review = s.visible_review(Panel::File(42, 1)).unwrap();
+                assert_eq!(review.notes[0].change, "Make this blue");
+                assert!(s.can_submit_review(review));
+                let input = s.current_draft().unwrap().input.clone();
+                input.update(cx, |input, cx| {
+                    *input = TextInput::prefilled("Message", "Unrelated".into(), cx);
+                });
+                s.send_prompt(cx);
+                assert!(
+                    s.can_send(),
+                    "a message must not use the pending review key"
+                );
+                input.update(cx, |input, _| input.reset());
+            });
+        });
         assert_eq!(submit(cx), pending);
+        assert_eq!(requests.try_recv().unwrap(), original);
         cx.update(|_, app| {
             view.update(app, |s, cx| {
                 let paused: Run = serde_json::from_value(serde_json::json!({
@@ -674,7 +727,7 @@ mod tests {
         cx.update(|_, app| {
             view.update(app, |s, cx| {
                 assert!(!s.current_draft().unwrap().send_failed());
-                assert!(s.can_submit_review(s.review.as_ref().unwrap()));
+                assert!(s.can_submit_review(s.current_review().unwrap()));
                 let mut run: Run = serde_json::from_value(serde_json::json!({
                     "run_key":pending, "run_id":2, "agent_id":1, "task":"review",
                     "latest_event":"model_call_requested", "status":"runnable"
@@ -686,8 +739,39 @@ mod tests {
                 run.status = "completed".into();
                 s.apply(snapshot(vec![run]), cx);
                 assert!(!s.reviewing_submission());
-                assert_eq!(s.review.as_ref().unwrap().notes.len(), 1);
+                assert_eq!(s.current_review().unwrap().notes.len(), 1);
             })
+        });
+    }
+
+    #[gpui::test]
+    fn switching_chats_keeps_unsubmitted_notes_until_the_chat_is_deleted(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.new(|cx| {
+            let mut s = Servers::with_settings(Runtime::new().unwrap(), None, cx);
+            s.load = None;
+            let chat = Uuid::new_v4();
+            s.select_chat(chat, cx);
+            let panel = Panel::File(42, 1);
+            s.toggle_review(panel, cx);
+            let review = s.conversation.review_mut(s.draft_key()).unwrap();
+            let session = review.session;
+            review.target = Some(ElementTarget {
+                selector: "#title".into(),
+                label: "Title".into(),
+                tag: "h1".into(),
+            });
+            review.input = "Use sentence case".into();
+            s.select_chat(Uuid::new_v4(), cx);
+            assert!(s.current_review().is_none());
+            s.select_chat(chat, cx);
+            let restored = s.visible_review(panel).unwrap();
+            assert_ne!(restored.session, session);
+            assert_eq!(restored.notes[0].change, "Use sentence case");
+            s.chat_deleted(LOCAL, chat, cx);
+            assert!(s.conversation.review(Some((LOCAL.into(), chat))).is_none());
+            s
         });
     }
 
@@ -719,7 +803,13 @@ mod tests {
                     review.input = "Increase contrast for this button".repeat(5);
                     review.save_note();
                 }
-                servers.review = Some(review);
+                servers.chat = Some(Uuid::new_v4());
+                servers.ensure_draft(cx);
+                servers
+                    .conversation
+                    .draft_mut(servers.draft_key())
+                    .unwrap()
+                    .review = Some(review);
                 servers
             });
             cx.observe(&servers, |_, _, cx| cx.notify()).detach();

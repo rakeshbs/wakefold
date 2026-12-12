@@ -14,6 +14,7 @@ thread_local! { static TURNS_RENDERED: std::cell::Cell<usize> = const { std::cel
 
 pub(super) struct Draft {
     pub(super) input: Entity<TextInput>,
+    pub(super) review: Option<review::Review>,
     sending: bool,
     changing_pause: Option<bool>,
     error: Option<String>,
@@ -22,6 +23,7 @@ pub(super) struct Draft {
 impl Draft {
     fn is_idle_and_empty(&self, cx: &App) -> bool {
         !self.sending
+            && self.review.is_none()
             && self.changing_pause.is_none()
             && self.error.is_none()
             && self.input.read(cx).text().is_empty()
@@ -123,6 +125,21 @@ pub(super) fn follow_if_near_bottom(scroll: &gpui::ScrollHandle) {
 }
 
 impl Conversation {
+    pub(super) fn review(&self, key: Option<(String, Uuid)>) -> Option<&review::Review> {
+        self.drafts.get(&key?)?.review.as_ref()
+    }
+
+    pub(super) fn draft_mut(&mut self, key: Option<(String, Uuid)>) -> Option<&mut Draft> {
+        self.drafts.get_mut(&key?)
+    }
+
+    pub(super) fn review_mut(
+        &mut self,
+        key: Option<(String, Uuid)>,
+    ) -> Option<&mut review::Review> {
+        self.draft_mut(key)?.review.as_mut()
+    }
+
     pub(super) fn follow_if_near_bottom(&self) {
         self.transcript.follow_if_near_bottom();
     }
@@ -306,7 +323,7 @@ fn approval_key(approval: &Approval) -> Option<String> {
 const ARRIVAL: std::time::Duration = std::time::Duration::from_millis(1500);
 
 impl Servers {
-    fn draft_key(&self) -> Option<(String, Uuid)> {
+    pub(super) fn draft_key(&self) -> Option<(String, Uuid)> {
         Some((self.active.url.clone(), self.chat?))
     }
     pub(super) fn current_draft(&self) -> Option<&Draft> {
@@ -316,15 +333,15 @@ impl Servers {
     pub(super) fn reset_chat_view(&mut self, next: Option<Uuid>, cx: &App) {
         // The outgoing draft still belongs to the previous server and chat here.
         if let Some(key) = self.draft_key()
-            && self
-                .conversation
-                .drafts
-                .get(&key)
-                .is_some_and(|draft| draft.is_idle_and_empty(cx))
-            && self.pending_request(&key.0, key.1).is_none()
-            && !self.busy()
+            && let Some(draft) = self.conversation.drafts.get_mut(&key)
         {
-            self.conversation.drafts.remove(&key);
+            draft.review = draft.review.take().and_then(review::Review::leave_chat);
+            if draft.is_idle_and_empty(cx)
+                && self.pending_request(&key.0, key.1).is_none()
+                && !self.busy()
+            {
+                self.conversation.drafts.remove(&key);
+            }
         }
         self.chat = next;
         self.run = None;
@@ -337,7 +354,6 @@ impl Servers {
         self.dashboard.reset();
         self.artifacts = Default::default();
         self.google_docs = Default::default();
-        self.review = None;
     }
 
     pub(super) fn ensure_draft(&mut self, cx: &mut Context<Self>) {
@@ -357,6 +373,7 @@ impl Servers {
                     .detach();
                     Draft {
                         input,
+                        review: None,
                         sending: false,
                         changing_pause: None,
                         error: None,
@@ -1899,7 +1916,11 @@ impl Servers {
             .chat
             .is_some_and(|chat| self.pending_request(&self.active.url, chat).is_some())
         {
-            "Previous send unconfirmed. Send the same message to retry."
+            if self.reviewing_submission() {
+                "Review unconfirmed. Reopen the artifact to retry."
+            } else {
+                "Previous send unconfirmed. Send the same message to retry."
+            }
         } else {
             ""
         };
