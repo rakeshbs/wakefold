@@ -82,6 +82,26 @@ pub(crate) fn http_fixture(address: SocketAddr) -> Result<Daemon> {
     })
 }
 
+/// Record each submitted payload and leave its admission unconfirmed.
+pub(crate) fn unconfirmed_runs(
+    runtime: &tokio::runtime::Runtime,
+) -> (Daemon, std::sync::mpsc::Receiver<Value>) {
+    use axum::{Router, http::StatusCode, routing::post};
+
+    let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let client = http_fixture(listener.local_addr().unwrap()).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let router = Router::new().route(
+        "/runs",
+        post(move |body: String| async move {
+            tx.send(serde_json::from_str(&body).unwrap()).unwrap();
+            StatusCode::SERVICE_UNAVAILABLE
+        }),
+    );
+    runtime.spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (client, rx)
+}
+
 #[tokio::test]
 async fn dashboard_refresh_reports_recovery_and_propagates_watcher_errors() -> Result<()> {
     use axum::{Router, http::StatusCode, routing::get};

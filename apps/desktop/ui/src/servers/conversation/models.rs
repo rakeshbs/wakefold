@@ -179,24 +179,9 @@ mod tests {
     fn default_model_is_sent_and_legacy_retries_keep_their_original_payload(
         cx: &mut gpui::TestAppContext,
     ) {
-        use axum::{Router, http::StatusCode, routing::post};
         use serde_json::Value;
         let runtime = Runtime::new().unwrap();
-        let listener = runtime
-            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
-            .unwrap();
-        let client =
-            crate::connection::tests::http_fixture(listener.local_addr().unwrap()).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let router = Router::new().route(
-            "/runs",
-            post(move |body: String| async move {
-                tx.send(serde_json::from_str::<Value>(&body).unwrap())
-                    .unwrap();
-                StatusCode::SERVICE_UNAVAILABLE
-            }),
-        );
-        runtime.spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (client, rx) = crate::connection::tests::unconfirmed_runs(&runtime);
         let dir = tempfile::tempdir().unwrap();
         let chat = Uuid::new_v4();
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -221,7 +206,9 @@ mod tests {
             server
         });
         let send = |server: &mut Servers, cx: &mut Context<Servers>| {
-            let key = server.submit_prompt("Hello".into(), cx).unwrap();
+            let key = server
+                .submit_prompt(SendKind::Message, "Hello".into(), cx)
+                .unwrap();
             let body = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
             assert_eq!(body["run_key"], key.to_string());
             body
@@ -257,23 +244,29 @@ mod tests {
                 server.runs[0].run_id = 8;
                 assert_eq!(send(server, cx), original);
 
-                let legacy_chat = Uuid::new_v4();
-                let legacy_key = Uuid::new_v4();
-                server.chat = Some(legacy_chat);
-                server.ensure_draft(cx);
-                server
-                    .profiles
-                    .pending_requests
-                    .entry(LOCAL.into())
-                    .or_default()
-                    .insert(
-                        legacy_chat,
-                        serde_json::from_value(serde_json::json!(legacy_key)).unwrap(),
+                for target in [None, Some(7)] {
+                    let legacy_chat = Uuid::new_v4();
+                    let key = Uuid::new_v4();
+                    let saved = match target {
+                        Some(id) => serde_json::json!({"request": key, "replace_paused": id}),
+                        None => serde_json::json!(key),
+                    };
+                    server.chat = Some(legacy_chat);
+                    server.ensure_draft(cx);
+                    server
+                        .profiles
+                        .pending_requests
+                        .entry(LOCAL.into())
+                        .or_default()
+                        .insert(legacy_chat, serde_json::from_value(saved).unwrap());
+                    let retry = send(server, cx);
+                    assert_eq!(retry["run_key"], key.to_string());
+                    assert!(retry.get("model").is_none());
+                    assert_eq!(
+                        retry.get("replace_paused"),
+                        target.map(Value::from).as_ref()
                     );
-                let retry = send(server, cx);
-                assert_eq!(retry["run_key"], legacy_key.to_string());
-                assert!(retry.get("model").is_none());
-                assert!(retry.get("replace_paused").is_none());
+                }
             })
         });
     }

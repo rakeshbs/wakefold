@@ -1,6 +1,7 @@
 //! Chat commands and presentation for the selected daemon.
 use super::{activity, *};
 use crate::markdown::CardPlacement;
+use crate::profiles::SendKind;
 use gpui::{App, PromptButton, PromptLevel};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -517,6 +518,11 @@ impl Servers {
     pub(super) fn can_send(&self) -> bool {
         self.composer_ready() && self.active_root().is_none_or(|run| run.status == "paused")
     }
+    fn can_send_message(&self) -> bool {
+        self.can_send()
+            && !self.reviewing_submission()
+            && self.pending_kind() != Some(SendKind::Review)
+    }
     pub(super) fn send_prompt(&mut self, cx: &mut Context<Self>) {
         if !self.can_send() {
             return;
@@ -533,8 +539,8 @@ impl Servers {
             && let Some(run) = self.active_root().filter(|r| r.status == "paused")
         {
             self.set_paused(run.run_id, false, cx);
-        } else if !self.reviewing_submission() {
-            self.submit_prompt(prompt, cx);
+        } else if self.can_send_message() {
+            self.submit_prompt(SendKind::Message, prompt, cx);
         }
     }
     #[cfg(target_os = "macos")]
@@ -550,10 +556,9 @@ impl Servers {
         let Some(draft) = self.current_draft() else {
             return;
         };
-        let send = self.can_send()
+        let send = self.can_send_message()
             && self.active_root().is_none()
-            && draft.input.read(cx).text().is_empty()
-            && !self.reviewing_submission();
+            && draft.input.read(cx).text().is_empty();
         draft
             .input
             .update(cx, |input, cx| input.append_reference(message, window, cx));
@@ -1912,17 +1917,16 @@ impl Servers {
             }
         } else if !self.conversation.loaded {
             "Loading chat…"
-        } else if self
-            .chat
-            .is_some_and(|chat| self.pending_request(&self.active.url, chat).is_some())
-        {
-            if self.reviewing_submission() {
-                "Review unconfirmed. Reopen the artifact to retry."
-            } else {
-                "Previous send unconfirmed. Send the same message to retry."
-            }
         } else {
-            ""
+            match self.pending_kind() {
+                Some(SendKind::Review) if self.reviewing_submission() => {
+                    "Review unconfirmed. Reopen the artifact to retry."
+                }
+                Some(SendKind::Message) => {
+                    "Previous send unconfirmed. Send the same message to retry."
+                }
+                _ => "",
+            }
         };
         let mut footer = column().w_full().max_w(px(CHAT_WIDTH)).min_w_0().gap_1();
         if let Some(error) = self
@@ -1946,7 +1950,23 @@ impl Servers {
                 colors.warning,
             ));
         }
-        let can_send = self.can_send() && !self.reviewing_submission();
+        if let Some(request) = self.review_without_notes() {
+            let warning = chat_label(
+                "unconfirmed-review",
+                "Review unconfirmed. Notes weren’t saved. Discarding won’t stop a run.",
+                text::SMALL,
+                colors.warning,
+            );
+            let discard = action(colors, "discard-pending-review", "Discard review", false)
+                .on_click(cx.listener(move |s, _, _, cx| s.discard_pending_review(request, cx)));
+            footer = footer.child(
+                row()
+                    .gap_2()
+                    .child(warning.flex_1().min_w_0())
+                    .child(discard.flex_none()),
+            );
+        }
+        let can_send = self.can_send_message();
         let active = self.active_root().filter(|r| r.can_pause);
         let resume = active.is_some_and(|r| r.status == "paused")
             && draft.input.read(cx).text().trim().is_empty();
@@ -2116,6 +2136,104 @@ mod tests {
             approvals: vec![],
             artifacts: vec![],
         }
+    }
+
+    fn save_pending_review(path: &Path, chat: Uuid, request: Uuid) {
+        let mut profiles = Profiles::default();
+        profiles.locations.insert(
+            LOCAL.into(),
+            ChatLocation {
+                chat_id: chat,
+                inspected_child: None,
+            },
+        );
+        profiles
+            .pending_requests
+            .entry(LOCAL.into())
+            .or_default()
+            .insert(
+                chat,
+                crate::profiles::PendingSend::WithOptions {
+                    request,
+                    kind: SendKind::Review,
+                    replace_paused: Some(7),
+                },
+            );
+        profiles.save(path).unwrap();
+    }
+
+    #[gpui::test]
+    fn restart_confirms_an_accepted_review_and_keeps_the_composer_text(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let request = Uuid::new_v4();
+        save_pending_review(&path, Uuid::new_v4(), request);
+        cx.new(|cx| {
+            let mut s = Servers::with_settings(Runtime::new().unwrap(), Some(path.clone()), cx);
+            s.load = None;
+            assert!(s.review_without_notes().is_none());
+            let mut accepted = run(8);
+            accepted.run_key = request.to_string();
+            let input = s.current_draft().unwrap().input.clone();
+            input.update(cx, |input, cx| {
+                *input = TextInput::prefilled("Message", accepted.task.clone(), cx);
+            });
+            s.apply(snapshot(vec![accepted.clone()]), cx);
+            assert!(s.pending_kind().is_none());
+            assert!(s.can_send_message());
+            assert_eq!(input.read(cx).text(), accepted.task);
+            assert!(Profiles::load(&path).unwrap().pending_requests.is_empty());
+            s
+        });
+    }
+
+    #[gpui::test]
+    fn restart_blocks_messages_until_an_unconfirmed_review_is_discarded(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let chat = Uuid::new_v4();
+        let request = Uuid::new_v4();
+        save_pending_review(&path, chat, request);
+        let runtime = Runtime::new().unwrap();
+        let (client, rx) = crate::connection::tests::unconfirmed_runs(&runtime);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut s = Servers::with_settings(runtime, Some(path.clone()), cx);
+            s.load = None;
+            assert!(s.review_without_notes().is_none());
+            s.apply(snapshot(vec![run(7)]), cx);
+            s.client = Some(client);
+            assert_eq!(s.review_without_notes(), Some(request));
+            s.current_draft().unwrap().input.update(cx, |input, cx| {
+                *input = TextInput::prefilled("Message", "New message".into(), cx);
+            });
+            s.send_prompt(cx);
+            assert!(!s.current_draft().unwrap().sending);
+            // A failed settings write must leave the same recovery action available.
+            let settings = s.settings.take();
+            s.discard_pending_review(request, cx);
+            assert!(s.config_error.is_some());
+            s.settings = settings;
+            assert_eq!(s.pending_request(LOCAL, chat), Some(request));
+            s
+        });
+        cx.run_until_parked();
+        let discard = cx.debug_bounds("discard-pending-review").unwrap();
+        cx.simulate_click(discard.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("discard-pending-review").is_none());
+        assert!(Profiles::load(&path).unwrap().pending_requests.is_empty());
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                assert!(s.can_send_message());
+                s.send_prompt(cx);
+                let sent = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                let next = s.pending_request(LOCAL, chat).unwrap();
+                assert_ne!(next, request);
+                assert_eq!(sent["run_key"], next.to_string());
+                assert_eq!(sent["prompt"], "New message");
+                assert!(sent.get("replace_paused").is_none());
+            })
+        });
     }
 
     #[test]

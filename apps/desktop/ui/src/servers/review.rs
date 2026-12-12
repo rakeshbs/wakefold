@@ -1,6 +1,8 @@
 //! Review notes belong to a specific published artifact revision.
 
 use super::*;
+use crate::profiles::SendKind;
+
 const MAX_NOTES: usize = 8;
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -274,12 +276,9 @@ impl Servers {
         if !self.can_send() {
             return false;
         }
-        let pending = self
-            .chat
-            .and_then(|chat| self.pending_request(&self.active.url, chat));
         match review.state {
-            ReviewState::Editing => pending.is_none(),
-            ReviewState::Submitting => pending.is_some(),
+            ReviewState::Editing => self.pending_kind().is_none(),
+            ReviewState::Submitting => self.pending_kind() == Some(SendKind::Review),
             ReviewState::Revising(_) => false,
         }
     }
@@ -310,7 +309,7 @@ impl Servers {
             return;
         };
         let prompt = review_prompt(file, &review.notes);
-        if self.submit_prompt(prompt, cx).is_some()
+        if self.submit_prompt(SendKind::Review, prompt, cx).is_some()
             && let Some(review) = self.conversation.review_mut(self.draft_key())
         {
             review.state = ReviewState::Submitting;
@@ -675,6 +674,16 @@ mod tests {
         let pending = submit(cx);
         assert_ne!(pending, too_large);
         let original = requests.try_iter().last().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = std::fs::read_to_string(&path).unwrap();
+        assert!(!settings.contains("Make this blue"));
+        assert!(!settings.contains("#btn"));
+        assert!(matches!(
+            Profiles::load(&path).unwrap().pending_requests[LOCAL][&chat],
+            crate::profiles::PendingSend::WithOptions { request, kind: SendKind::Review, .. }
+                if request == pending
+        ));
+        assert!(cx.debug_bounds("discard-pending-review").is_none());
         cx.update(|_, app| {
             view.update(app, |s, cx| {
                 let client = s.client.take();

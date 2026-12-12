@@ -1,17 +1,27 @@
 //! Shared admission and retry handling for messages and artifact edits.
 use super::{Context, Servers, Uuid};
-use crate::profiles::PendingSend;
+use crate::profiles::{PendingSend, SendKind};
 use anyhow::Result;
 use reqwest::StatusCode;
 
 impl PendingSend {
-    fn parts(self) -> (Uuid, Option<i64>) {
+    fn kind(self) -> SendKind {
         match self {
-            Self::NewTurn(request) => (request, None),
-            Self::ReplacePaused {
-                request,
-                replace_paused,
-            } => (request, Some(replace_paused)),
+            Self::NewTurn(_) => SendKind::Message,
+            Self::WithOptions { kind, .. } => kind,
+        }
+    }
+
+    fn request(self) -> Uuid {
+        match self {
+            Self::NewTurn(request) | Self::WithOptions { request, .. } => request,
+        }
+    }
+
+    fn replace_paused(self) -> Option<i64> {
+        match self {
+            Self::NewTurn(_) => None,
+            Self::WithOptions { replace_paused, .. } => replace_paused,
         }
     }
 }
@@ -26,25 +36,61 @@ impl Servers {
     }
 
     pub(in crate::servers) fn pending_request(&self, server: &str, chat: Uuid) -> Option<Uuid> {
-        self.pending_send(server, chat).map(|send| send.parts().0)
+        self.pending_send(server, chat).map(PendingSend::request)
+    }
+
+    pub(in crate::servers) fn pending_kind(&self) -> Option<SendKind> {
+        self.pending_send(&self.active.url, self.chat?)
+            .map(PendingSend::kind)
+    }
+
+    // A fresh snapshot confirms accepted keys before the composer becomes available.
+    // A review with its notes still in memory can be retried in the artifact instead.
+    pub(super) fn review_without_notes(&self) -> Option<Uuid> {
+        if !self.composer_ready() || self.reviewing_submission() {
+            return None;
+        }
+        self.pending_send(&self.active.url, self.chat?)
+            .filter(|pending| pending.kind() == SendKind::Review)
+            .map(PendingSend::request)
+    }
+
+    pub(super) fn discard_pending_review(&mut self, request: Uuid, cx: &mut Context<Self>) {
+        if self.review_without_notes() != Some(request) {
+            return;
+        }
+        let Some(chat) = self.chat else { return };
+        let mut next = self.profiles.clone();
+        next.remove_pending_request(&self.active.url, chat);
+        if let Err(error) = self.save_profiles(next) {
+            self.config_error = Some(error.to_string());
+        }
+        cx.notify();
     }
 
     fn begin_submission(
         &mut self,
         server: &str,
         chat: Uuid,
+        kind: SendKind,
         model: Option<&str>,
     ) -> Result<PendingSend> {
         if let Some(pending) = self.pending_send(server, chat) {
+            anyhow::ensure!(pending.kind() == kind, "Resolve the previous send first.");
             return Ok(pending);
         }
         let request = Uuid::new_v4();
-        let pending = match self.active_root().filter(|r| r.status == "paused") {
-            Some(run) => PendingSend::ReplacePaused {
+        let replace_paused = self
+            .active_root()
+            .filter(|r| r.status == "paused")
+            .map(|r| r.run_id);
+        let pending = match (kind, replace_paused) {
+            (SendKind::Message, None) => PendingSend::NewTurn(request),
+            _ => PendingSend::WithOptions {
                 request,
-                replace_paused: run.run_id,
+                kind,
+                replace_paused,
             },
-            None => PendingSend::NewTurn(request),
         };
         let mut next = self.profiles.clone();
         // Pin the effective model with the key so retries send the same payload.
@@ -68,6 +114,7 @@ impl Servers {
 
     pub(in crate::servers) fn submit_prompt(
         &mut self,
+        kind: SendKind,
         prompt: String,
         cx: &mut Context<Self>,
     ) -> Option<Uuid> {
@@ -78,15 +125,16 @@ impl Servers {
         let chat = key.1;
         let client = self.client.clone()?;
         let model = self.selected_model(chat).map(str::to_owned);
-        let (request, replace_paused) = match self.begin_submission(&key.0, chat, model.as_deref())
-        {
-            Ok(pending) => pending.parts(),
+        let pending = match self.begin_submission(&key.0, chat, kind, model.as_deref()) {
+            Ok(pending) => pending,
             Err(error) => {
                 self.config_error = Some(error.to_string());
                 cx.notify();
                 return None;
             }
         };
+        let request = pending.request();
+        let replace_paused = pending.replace_paused();
         let draft = self
             .conversation
             .drafts
@@ -163,16 +211,18 @@ impl Servers {
     }
 
     pub(super) fn confirm_submission(&mut self, server: &str, chat: Uuid, cx: &mut Context<Self>) {
-        let Some(request) = self.pending_request(server, chat) else {
+        let Some(pending) = self.pending_send(server, chat) else {
             return;
         };
-        let key = request.to_string();
+        let key = pending.request().to_string();
         let Some(accepted) = self.runs.iter().find(|r| r.run_key == key) else {
             return;
         };
         let accepted_id = accepted.run_id;
         if let Some(draft) = self.conversation.drafts.get_mut(&(server.to_owned(), chat)) {
-            if draft.input.read(cx).text().trim() == accepted.task {
+            if pending.kind() == SendKind::Message
+                && draft.input.read(cx).text().trim() == accepted.task
+            {
                 draft.input.update(cx, |input, cx| {
                     input.reset();
                     cx.notify();

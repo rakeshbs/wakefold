@@ -98,12 +98,26 @@ impl ReplyChoices {
 
 type ChatReplyChoices = BTreeMap<Uuid, BTreeMap<String, ReplyChoices>>;
 
-/// A UUID alone, including one saved by an older client, never replaces a turn.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SendKind {
+    #[default]
+    Message,
+    Review,
+}
+
+/// Older clients saved a UUID or a replacement target without a send kind.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum PendingSend {
     NewTurn(Uuid),
-    ReplacePaused { request: Uuid, replace_paused: i64 },
+    WithOptions {
+        request: Uuid,
+        #[serde(default)]
+        kind: SendKind,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        replace_paused: Option<i64>,
+    },
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
