@@ -836,15 +836,12 @@ pub fn bind(cx: &mut App) {
             Paste,
             Some("TextInput"),
         ),
-        KeyBinding::new(
-            if cfg!(target_os = "macos") {
-                "cmd-c"
-            } else {
-                "ctrl-c"
-            },
-            Copy,
-            Some("TextInput"),
-        ),
+        KeyBinding::new("ctrl-c", Copy, Some("TextInput")),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-c", Copy, Some("TextInput")),
+        // GPUI supplies only Command-C on macOS for the window selection.
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("ctrl-c", gpui::base::input::Copy, Some("Root")),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-x"

@@ -2892,11 +2892,7 @@ mod tests {
             draw(v);
             v.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
             draw(v);
-            v.simulate_keystrokes(if cfg!(target_os = "macos") {
-                "cmd-c"
-            } else {
-                "ctrl-c"
-            });
+            v.simulate_keystrokes("ctrl-c");
             v.update(|_, app| {
                 app.read_from_clipboard()
                     .and_then(|item| item.text())
@@ -2938,6 +2934,18 @@ mod tests {
         let from = point(code.left() + px(13.), code.center().y);
         let to = point(code.right() - px(8.), code.center().y);
         assert_eq!(copy_drag(&mut view, from, to), "    return value;");
+        #[cfg(target_os = "macos")]
+        {
+            view.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string(String::new())));
+            view.simulate_keystrokes("cmd-c");
+            let code = view.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()));
+            assert_eq!(code.as_deref(), Some("    return value;"));
+        }
+        view.simulate_click(composer.center(), Modifiers::default());
+        view.simulate_input("draft café");
+        view.simulate_keystrokes("shift-left shift-left shift-left shift-left ctrl-c");
+        let draft = view.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(draft.as_deref(), Some("café"));
         for (button, original) in [
             ("copy-prompt-1", "Compare two options"),
             ("copy-reply-1", REPLY),
