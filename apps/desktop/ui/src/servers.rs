@@ -1438,7 +1438,8 @@ impl Render for Servers {
                             colors.secondary
                         },
                     ))
-                    .child(label(
+                    .child(chat_label(
+                        "workspace-label",
                         "Workspace",
                         text::UI,
                         if selected {
@@ -1455,7 +1456,9 @@ impl Render for Servers {
                         })
                         .build(window, cx)
                     })
-                    .on_click(cx.listener(|s, _, _, cx| s.toggle_workspace(cx))),
+                    .on_click(unless_selecting(
+                        cx.listener(|s, _, _, cx| s.toggle_workspace(cx)),
+                    )),
                 "chat-workspace",
                 2.,
             ));

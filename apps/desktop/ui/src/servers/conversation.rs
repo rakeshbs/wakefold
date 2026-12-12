@@ -1849,11 +1849,19 @@ impl Servers {
             .justify_center()
             .gap_2()
             .children(starters.map(|(id, icon, title, prompt)| {
-                action(colors, id, title, false)
-                    .flex_row_reverse()
+                hit(id)
+                    .role(gpui::Role::Button)
+                    .aria_label(title)
+                    .px_3()
+                    .h(px(height::BUTTON))
                     .gap_2()
+                    .bg(rgb(colors.surface))
+                    .border_1()
+                    .border_color(rgb(colors.border))
+                    .hover(move |style| style.bg(rgb(colors.tint)))
                     .child(icon.draw(14., colors.muted))
-                    .on_click(cx.listener(move |s, _, w, cx| {
+                    .child(chat_heading("starter", colors, title, text::SMALL))
+                    .on_click(unless_selecting(cx.listener(move |s, _, w, cx| {
                         if let Some(draft) = s.current_draft() {
                             draft.input.update(cx, |input, cx| {
                                 use gpui::EntityInputHandler;
@@ -1863,7 +1871,7 @@ impl Servers {
                                 input.focus_handle(cx).focus(w, cx);
                             });
                         }
-                    }))
+                    })))
             }))
     }
 
@@ -2949,11 +2957,33 @@ mod tests {
         assert!(cx.debug_bounds(history_row).is_none());
     }
 
+    fn copy_drag(
+        v: &mut VisualTestContext,
+        from: gpui::Point<gpui::Pixels>,
+        to: gpui::Point<gpui::Pixels>,
+    ) -> String {
+        use gpui::{ClipboardItem, Modifiers, MouseButton};
+        let draw = |v: &mut VisualTestContext| v.update(|window, app| window.draw(app).clear(app));
+        v.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("unchanged".into())));
+        v.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        draw(v);
+        v.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+        draw(v);
+        v.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        draw(v);
+        v.simulate_keystrokes("ctrl-c");
+        v.update(|_, app| {
+            app.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap()
+        })
+    }
+
     #[gpui::test]
     fn drag_and_copy_chat_text(cx: &mut TestAppContext) {
         // Measure the settled layout, not the pane mid-spring.
         cx.update(|app| app.set_reduce_motion(true));
-        use gpui::{ClipboardItem, Modifiers, MouseButton, WindowOptions};
+        use gpui::{ClipboardItem, Modifiers, WindowOptions};
         const REPLY: &str = "[Read the guide](https://example.com/guide) and compare **café**.\n\nThen run `cargo test`.";
         let dir = tempfile::tempdir().unwrap();
         let (window, _) = cx.update(|app| {
@@ -2998,23 +3028,6 @@ mod tests {
         let composer = view.debug_bounds("composer").unwrap();
         view.simulate_click(composer.center(), Modifiers::default());
 
-        let copy_drag = |v: &mut VisualTestContext, from, to| {
-            v.update(|_, app| {
-                app.write_to_clipboard(ClipboardItem::new_string("unchanged".into()))
-            });
-            v.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
-            draw(v);
-            v.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
-            draw(v);
-            v.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
-            draw(v);
-            v.simulate_keystrokes("ctrl-c");
-            v.update(|_, app| {
-                app.read_from_clipboard()
-                    .and_then(|item| item.text())
-                    .unwrap()
-            })
-        };
         let prompt_start = point(prompt.left() + px(1.), prompt.top() + px(10.));
         let prompt_end = point(prompt.left() + px(47.), prompt_start.y);
         let partial = copy_drag(&mut view, prompt_end, prompt_start);
@@ -3096,6 +3109,74 @@ mod tests {
                 view.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()));
             assert_eq!(copied.as_deref(), Some(original), "{button}");
         }
+    }
+
+    #[gpui::test]
+    fn drag_and_copy_comparison_and_choice(cx: &mut TestAppContext) {
+        use wakefold_chat_ui::{Choice, ChoiceOption, Comparison, ComparisonRow};
+        let mut turn = run(1);
+        turn.status = "waiting".into();
+        turn.outcome = None;
+        turn.ui_blocks = vec![
+            Block::Comparison {
+                comparison: Comparison {
+                    id: "trips".into(),
+                    title: "Itineraries".into(),
+                    columns: vec!["North".into(), "South".into()],
+                    rows: vec![ComparisonRow {
+                        criterion: "Fare".into(),
+                        values: vec!["€20".into(), "€30".into()],
+                    }],
+                },
+            },
+            Block::Choice {
+                wait_id: "plan".into(),
+                selected: None,
+                choice: Choice {
+                    question: "Which route?".into(),
+                    options: vec![
+                        ChoiceOption {
+                            id: "a".into(),
+                            label: "Go north".into(),
+                        },
+                        ChoiceOption {
+                            id: "b".into(),
+                            label: "Go south".into(),
+                        },
+                    ],
+                },
+            },
+        ];
+        let (window, _) = cx.update(|app| {
+            gpui::init(app);
+            app.set_reduce_motion(true);
+            crate::input::bind(app);
+            gpui::open_window(gpui::WindowOptions::default(), app, |_, app| {
+                app.new(|cx| {
+                    let mut server = Servers::with_settings(Runtime::new().unwrap(), None, cx);
+                    server.load = None;
+                    server.chat = Some(Uuid::new_v4());
+                    server.apply(snapshot(vec![turn]), cx);
+                    server
+                })
+            })
+            .unwrap()
+        });
+        let mut view = VisualTestContext::from_window(window, cx);
+        view.simulate_resize(size(px(1180.), px(745.)));
+        view.run_until_parked();
+        let row = view.debug_bounds("comparison-row-1-1").unwrap();
+        let start = point(row.left() + px(1.), row.center().y);
+        let end = point(row.right() - px(1.), row.center().y);
+        let text = copy_drag(&mut view, start, end);
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>(),
+            ["Fare", "€20", "€30"]
+        );
+        let option = view.debug_bounds("choice-plan-a").unwrap();
+        let start = point(option.left() + px(13.), option.center().y);
+        let end = point(option.right() - px(13.), option.center().y);
+        assert_eq!(copy_drag(&mut view, start, end), "Go north");
     }
 
     #[gpui::test]
