@@ -238,7 +238,8 @@ impl Servers {
         }
         if shown == 0 {
             rows = rows.child(
-                label(
+                chat_label(
+                    "empty-history",
                     if self.chats.is_empty() {
                         "No saved chats yet."
                     } else {
@@ -335,7 +336,8 @@ impl Servers {
             .hover(move |row| row.bg(rgb(colors.tint)))
             .child(icon.draw(17., ink))
             .child(
-                heading(
+                chat_heading(
+                    "saved-title",
                     colors,
                     chat.title.clone().unwrap_or_else(|| "Empty chat".into()),
                     text::UI,
@@ -345,11 +347,13 @@ impl Servers {
                 .truncate(),
             )
             .when_some(chat.state_label(), |row, status| {
-                row.child(label(status, text::SMALL, ink).flex_none())
+                row.child(chat_label("saved-status", status, text::SMALL, ink).flex_none())
             })
             .child(Icon::Right.draw(14., colors.secondary))
             .when(!self.chat_deleting(id), |row| {
-                row.on_click(cx.listener(move |s, _, _, cx| s.select_chat(id, cx)))
+                row.on_click(unless_selecting(
+                    cx.listener(move |s, _, _, cx| s.select_chat(id, cx)),
+                ))
             })
     }
 }

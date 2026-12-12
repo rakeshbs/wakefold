@@ -816,10 +816,12 @@ impl Servers {
                     .hover(move |button| button.bg(rgb(colors.accent_hover)))
                     .child(Icon::Plus.draw(16., colors.on_accent))
                     .child(
-                        label("New chat", text::UI, colors.on_accent)
+                        chat_label("new-chat-label", "New chat", text::UI, colors.on_accent)
                             .font_weight(gpui::FontWeight::SEMIBOLD),
                     )
-                    .on_click(cx.listener(|s, _, w, cx| s.new_chat(w, cx))),
+                    .on_click(unless_selecting(
+                        cx.listener(|s, _, w, cx| s.new_chat(w, cx)),
+                    )),
                 "new-chat",
                 2.,
             ))
@@ -949,11 +951,16 @@ impl Servers {
             if group != Some(section) {
                 group = Some(section);
                 chats = chats.child(
-                    label(section.heading(), text::CAPTION, colors.muted)
-                        .px(px(ROW_INSET))
-                        .mt_3()
-                        .mb_1()
-                        .flex_none(),
+                    chat_label(
+                        section.heading(),
+                        section.heading(),
+                        text::CAPTION,
+                        colors.muted,
+                    )
+                    .px(px(ROW_INSET))
+                    .mt_3()
+                    .mb_1()
+                    .flex_none(),
                 );
             }
             // The checkmark is enough for a completed chat in the sidebar.
@@ -980,17 +987,19 @@ impl Servers {
                             .flex_1()
                             .min_w_0()
                             .child(
-                                label(
+                                chat_label(
+                                    "saved-title",
                                     title.to_owned(),
                                     text::UI,
                                     if selected { colors.accent } else { colors.text },
                                 )
+                                .debug_selector(move || format!("chat-title-{id}"))
                                 .min_w_0()
                                 .truncate(),
                             )
                             .when_some(status, |body, status| {
                                 body.child(
-                                    label(status, text::CAPTION, ink)
+                                    chat_label("saved-status", status, text::CAPTION, ink)
                                         .debug_selector(move || format!("chat-state-{id}")),
                                 )
                             }),
@@ -998,7 +1007,9 @@ impl Servers {
                     .when_else(
                         deletion.is_none(),
                         |entry| {
-                            entry.on_click(cx.listener(move |s, _, _, cx| s.select_chat(id, cx)))
+                            entry.on_click(unless_selecting(
+                                cx.listener(move |s, _, _, cx| s.select_chat(id, cx)),
+                            ))
                         },
                         |entry| entry.cursor_default(),
                     ),
@@ -1400,7 +1411,8 @@ impl Render for Servers {
             );
         }
         if !matches!(self.status, Status::Connected) {
-            buttons = buttons.child(dot(colors.warning)).child(label(
+            buttons = buttons.child(dot(colors.warning)).child(chat_label(
+                "server-status",
                 self.status.label().to_owned(),
                 text::SMALL,
                 colors.muted,
@@ -1487,6 +1499,8 @@ impl Render for Servers {
                     .child(
                         if chat_visible {
                             chat_heading("chat-title", colors, title, text::TITLE)
+                        } else if self.history.is_some() {
+                            chat_heading("history-title", colors, title, text::DISPLAY)
                         } else {
                             heading(colors, title, text::DISPLAY)
                         }

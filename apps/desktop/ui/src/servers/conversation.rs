@@ -2979,48 +2979,55 @@ mod tests {
         })
     }
 
-    #[gpui::test]
-    fn drag_and_copy_chat_text(cx: &mut TestAppContext) {
-        // Measure the settled layout, not the pane mid-spring.
-        cx.update(|app| app.set_reduce_motion(true));
-        use gpui::{ClipboardItem, Modifiers, WindowOptions};
-        const REPLY: &str = "[Read the guide](https://example.com/guide) and compare **café**.\n\nThen run `cargo test`.";
-        let dir = tempfile::tempdir().unwrap();
+    // Exercise the real window selection layer, which add_window_view omits.
+    fn selection_window(
+        cx: &mut TestAppContext,
+        prepare: impl FnOnce(&mut Servers, &mut Context<Servers>),
+    ) -> VisualTestContext {
         let (window, _) = cx.update(|app| {
             gpui::init(app);
+            app.set_reduce_motion(true);
             crate::input::bind(app);
-            gpui::open_window(WindowOptions::default(), app, |_, app| {
+            gpui::open_window(gpui::WindowOptions::default(), app, |_, app| {
                 app.new(|cx| {
-                    let settings = dir.path().join("settings.json");
-                    let mut server =
-                        Servers::with_settings(Runtime::new().unwrap(), Some(settings), cx);
+                    let mut server = Servers::with_settings(Runtime::new().unwrap(), None, cx);
                     server.load = None;
                     server.chat = Some(Uuid::new_v4());
-                    let mut turn = run(1);
-                    turn.task = "Compare two options".into();
-                    turn.activity.push(crate::connection::Activity {
-                        sequence: 1,
-                        text: Some("  <tag> & café\n    **both** options".into()),
-                        tool: None,
-                        child_run: None,
-                    });
-                    turn.outcome = Some(REPLY.into());
-                    let mut worker = run(2);
-                    worker.parent_agent_id = Some(1);
-                    worker.agent_id = 2;
-                    worker.spawned_by_run_id = Some(1);
-                    worker.task = "Independent assignment".into();
-                    worker.outcome = Some("```\n    return value;\n```".into());
-                    server.apply(snapshot(vec![turn, worker]), cx);
-                    server.open_panel(Panel::Child(2), cx);
+                    prepare(&mut server, cx);
                     server
                 })
             })
             .unwrap()
         });
-        let mut view = VisualTestContext::from_window(window, cx);
+        let view = VisualTestContext::from_window(window, cx);
         view.simulate_resize(size(px(1180.), px(745.)));
         view.run_until_parked();
+        view
+    }
+
+    #[gpui::test]
+    fn drag_and_copy_chat_text(cx: &mut TestAppContext) {
+        use gpui::{ClipboardItem, Modifiers};
+        const REPLY: &str = "[Read the guide](https://example.com/guide) and compare **café**.\n\nThen run `cargo test`.";
+        let mut view = selection_window(cx, |server, cx| {
+            let mut turn = run(1);
+            turn.task = "Compare two options".into();
+            turn.activity.push(crate::connection::Activity {
+                sequence: 1,
+                text: Some("  <tag> & café\n    **both** options".into()),
+                tool: None,
+                child_run: None,
+            });
+            turn.outcome = Some(REPLY.into());
+            let mut worker = run(2);
+            worker.parent_agent_id = Some(1);
+            worker.agent_id = 2;
+            worker.spawned_by_run_id = Some(1);
+            worker.task = "Independent assignment".into();
+            worker.outcome = Some("```\n    return value;\n```".into());
+            server.apply(snapshot(vec![turn, worker]), cx);
+            server.open_panel(Panel::Child(2), cx);
+        });
         let draw = |v: &mut VisualTestContext| v.update(|window, app| window.draw(app).clear(app));
         draw(&mut view);
         let prompt = view.debug_bounds("prompt-1").unwrap();
@@ -3112,6 +3119,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn drag_and_copy_saved_chat_without_opening_it(cx: &mut TestAppContext) {
+        let id = Uuid::from_u128(2);
+        let mut view = selection_window(cx, |server, cx| {
+            server.sidebar_expanded = Some(true);
+            server.apply(snapshot(vec![run(1)]), cx);
+            server.chats.push(SavedChat {
+                chat_id: id,
+                root_agent_id: 2,
+                title: Some("Other chat".into()),
+                latest_run_id: None,
+                latest_status: None,
+                pending_action: None,
+            });
+        });
+        let row = view
+            .debug_bounds("chat-title-00000000-0000-0000-0000-000000000002")
+            .unwrap();
+        let start = point(row.left() + px(0.1), row.center().y);
+        let end = point(row.right() - px(4.), row.center().y);
+        assert_eq!(copy_drag(&mut view, start, end), "Other chat");
+        assert!(view.debug_bounds("prompt-1").is_some());
+        view.simulate_click(row.center(), gpui::Modifiers::default());
+        view.run_until_parked();
+        assert!(view.debug_bounds("prompt-1").is_none());
+    }
+
+    #[gpui::test]
     fn drag_and_copy_comparison_and_choice(cx: &mut TestAppContext) {
         use wakefold_chat_ui::{Choice, ChoiceOption, Comparison, ComparisonRow};
         let mut turn = run(1);
@@ -3147,24 +3181,9 @@ mod tests {
                 },
             },
         ];
-        let (window, _) = cx.update(|app| {
-            gpui::init(app);
-            app.set_reduce_motion(true);
-            crate::input::bind(app);
-            gpui::open_window(gpui::WindowOptions::default(), app, |_, app| {
-                app.new(|cx| {
-                    let mut server = Servers::with_settings(Runtime::new().unwrap(), None, cx);
-                    server.load = None;
-                    server.chat = Some(Uuid::new_v4());
-                    server.apply(snapshot(vec![turn]), cx);
-                    server
-                })
-            })
-            .unwrap()
+        let mut view = selection_window(cx, |server, cx| {
+            server.apply(snapshot(vec![turn]), cx);
         });
-        let mut view = VisualTestContext::from_window(window, cx);
-        view.simulate_resize(size(px(1180.), px(745.)));
-        view.run_until_parked();
         let row = view.debug_bounds("comparison-row-1-1").unwrap();
         let start = point(row.left() + px(1.), row.center().y);
         let end = point(row.right() - px(1.), row.center().y);
