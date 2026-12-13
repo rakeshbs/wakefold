@@ -2,9 +2,9 @@
 members = [
     "crates/core",
     "crates/macros",
-    "apps/desktop/chat-ui",
-    "apps/desktop/daemon",
-    "apps/desktop/ui",
+    "apps/paperwing/chat-ui",
+    "apps/paperwing/daemon",
+    "apps/paperwing/ui",
     "tools/xtask",
 ]
 resolver = "3"

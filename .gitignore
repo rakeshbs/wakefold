@@ -1,9 +1,9 @@
 /target/
 /PLAN.md
-/apps/desktop/daemon/dashboard-viewer/node_modules/
-/apps/desktop/daemon/dashboard-viewer/dist/
-/apps/desktop/daemon/src/sandbox/web-app/node_modules/
-/apps/desktop/daemon/src/sandbox/web-app/dist/
+/apps/paperwing/daemon/dashboard-viewer/node_modules/
+/apps/paperwing/daemon/dashboard-viewer/dist/
+/apps/paperwing/daemon/src/sandbox/web-app/node_modules/
+/apps/paperwing/daemon/src/sandbox/web-app/dist/
 
 # Local performance benchmarks and results
 /benchmarks/

@@ -29,7 +29,7 @@ pub(crate) fn launch(root: &Path, desktop: &Path, daemon: &Path) -> io::Result<E
     let icon = staging.path().join("Paperwing.icns");
     fs::write(
         &icon,
-        include_bytes!("../../../apps/desktop/ui/assets/paperwing-dock.icns"),
+        include_bytes!("../../../apps/paperwing/ui/assets/paperwing-dock.icns"),
     )?;
     fs::rename(icon, resources.join("Paperwing.icns"))?;
 
