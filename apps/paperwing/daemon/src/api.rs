@@ -20,10 +20,12 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 use wakefold::{
     AgentId, ArtifactRevision, CancellationToken, ChatId, ClientMessageError, DeleteChatError,
-    PendingWait, QueueRunError, RunEvent, RunEventPage, RunId, WakeEvent, WorkspaceStore,
+    PendingWait, QueueRunError, RunEvent, RunEventPage, RunId, SavedChatDetails, WaitKind,
+    WakeEvent, WorkspaceStore,
 };
 
 const PAGE_SIZE: NonZeroUsize = NonZeroUsize::new(128).expect("page size is nonzero");
+const FALLBACK_TITLE_CHARS: usize = 96;
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const DRAFT_INTERVAL: Duration = Duration::from_millis(40);
 
@@ -426,6 +428,41 @@ struct ChatSummary {
     pending_action: Option<&'static str>,
 }
 
+impl From<SavedChatDetails> for ChatSummary {
+    fn from(details: SavedChatDetails) -> Self {
+        let mut chat = details.chat;
+        chat.title = chat.title.or(details.first_prompt);
+        Self {
+            chat,
+            pending_action: pending_action(&details.active_waits),
+        }
+    }
+}
+
+fn pending_action(waits: &[WaitKind]) -> Option<&'static str> {
+    if waits
+        .iter()
+        .any(|kind| matches!(kind, WaitKind::Approval | WaitKind::ToolApproval))
+    {
+        Some("approval")
+    } else if waits.contains(&WaitKind::Message) {
+        // ui.ask is Paperwing's only host-message wait.
+        Some("choice")
+    } else {
+        None
+    }
+}
+
+#[test]
+fn approvals_take_priority_over_choices_in_any_run_order() {
+    use WaitKind::{Approval, MailboxMessage, Message, Timer, ToolApproval, Webhook};
+    assert_eq!(pending_action(&[Message, ToolApproval]), Some("approval"));
+    assert_eq!(pending_action(&[Approval, Message]), Some("approval"));
+    assert_eq!(pending_action(&[MailboxMessage, Message]), Some("choice"));
+    assert_eq!(pending_action(&[Timer, Webhook, MailboxMessage]), None);
+    assert_eq!(pending_action(&[]), None);
+}
+
 async fn saved_chats(
     State(state): State<AppState>,
     Query(cursor): Query<ChatCursor>,
@@ -433,18 +470,9 @@ async fn saved_chats(
     state
         .read(move |store| {
             let page = store
-                .saved_chats_with_pending_input(cursor.before, PAGE_SIZE)
+                .saved_chat_details(cursor.before, PAGE_SIZE, Some(FALLBACK_TITLE_CHARS))
                 .map_err(ApiError::internal)?;
-            let chats = page.into_iter().map(|(chat, wait)| ChatSummary {
-                chat,
-                pending_action: match wait.as_deref() {
-                    Some("approval" | "tool_approval") => Some("approval"),
-                    // ui.ask is the daemon's only host-message wait.
-                    Some("message") => Some("choice"),
-                    _ => None,
-                },
-            });
-            Ok(Json(chats.collect()))
+            Ok(Json(page.into_iter().map(ChatSummary::from).collect()))
         })
         .await
 }
