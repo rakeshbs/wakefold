@@ -5,6 +5,11 @@ This log covers the app, daemon and shared chat types. The
 
 ## Unreleased
 
+- Attach multiple files of any format to a message, inspect the destination
+  and transfer progress, and resume interrupted uploads. The agent gets
+  workspace file metadata with each turn. See [attachment limits and
+  compatibility](README.md#attach-files-to-a-message).
+
 - Moved the app to `apps/paperwing`. The executable names, saved data
   locations and `cargo desktop` command stay the same.
 - The desktop executable reports the Paperwing version. The daemon

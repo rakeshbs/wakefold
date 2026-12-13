@@ -1,6 +1,7 @@
 //! HTTP snapshots and cursor-based WebSocket replay for one daemon.
 pub(crate) mod connections;
 pub(crate) mod mcp;
+pub(crate) mod uploads;
 use crate::profiles::{LOCAL, Profile};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
@@ -42,6 +43,8 @@ pub struct SavedChat {
 }
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 pub struct Run {
+    #[serde(default)]
+    pub turn_context: Option<TurnContext>,
     pub run_id: i64,
     pub agent_id: i64,
     pub parent_agent_id: Option<i64>,
@@ -64,6 +67,12 @@ pub struct Run {
     pub ui_blocks: Vec<wakefold_chat_ui::Block>,
     #[serde(default)]
     pub(crate) google_docs: Vec<GoogleDocChange>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TurnContext {
+    #[serde(default)]
+    pub attachments: Vec<wakefold_chat_ui::Attachment>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -475,16 +484,27 @@ impl Daemon {
         prompt: &str,
         model: Option<&str>,
         replace_paused: Option<i64>,
+        attachments: &[wakefold_chat_ui::UploadFile],
     ) -> Result<i64> {
         let mut body = json!({"chat_id":chat,"run_key":key,"prompt":prompt});
+        if !attachments.is_empty() {
+            body["attachments"] = json!(attachments);
+        }
         if let Some(run) = replace_paused {
             body["replace_paused"] = json!(run);
         }
         if let Some(model) = model {
             body["model"] = json!(model);
         }
+        // Verification on a slow remote disk can outlast a normal chat POST.
+        let timeout = if attachments.is_empty() { 35 } else { 300 };
         Ok(self
-            .post(self.url.join("runs")?, body)
+            .mutate(
+                self.http
+                    .post(self.url.join("runs")?)
+                    .timeout(Duration::from_secs(timeout))
+                    .json(&body),
+            )
             .await?
             .json::<AcceptedRun>()
             .await?

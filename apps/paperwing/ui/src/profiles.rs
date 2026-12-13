@@ -103,6 +103,7 @@ type ChatReplyChoices = BTreeMap<Uuid, BTreeMap<String, ReplyChoices>>;
 pub(crate) enum SendKind {
     #[default]
     Message,
+    Attachments,
     Review,
 }
 

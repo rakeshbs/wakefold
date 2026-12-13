@@ -9836,6 +9836,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "svgtypes 0.15.3",
  "tempfile",
  "tiny-skia",

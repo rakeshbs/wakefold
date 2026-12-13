@@ -21,18 +21,12 @@ Reusable agents build on the instructions and permissions saved in projects.
 
 ### 1. Attach files and find past work
 
-Today the paperclip references existing chat artifacts, Home pins local
-files, and chat search matches titles. Ship attachments and search separately
-so users can start working with files while search is in progress.
-
-- [ ] **Attach a CSV or text file.** Keep the artifact picker. Add file
-  selection and drag and drop, show the destination server and file size,
-  and let the user remove a file before sending. Send a copy with the
-  message so a remote agent can read it without access to the original path.
-- [ ] **Recover interrupted sends.** Keep the draft on failure. Extend
-  [chat retries](daemon/src/tests/continuation.rs) to cover attachments.
-  A retry should attach one copy to one turn. If the file has changed,
-  ask the user to send it as a new request.
+- [x] **Attach files of any format.** Select or drop several files, review
+  sizes and destination, and remove files before sending. Upload in chunks
+  with progress and cancellation. Give the agent [workspace file metadata](README.md#attach-files-to-a-message).
+- [x] **Recover interrupted sends.** Keep the draft on failure, resume from
+  confirmed offsets, verify SHA-256 and bind retries to one turn. Require
+  a new request for changed files. See the [restart test](daemon/src/tests/attachments.rs).
 - [ ] **Search beyond titles.** Search visible prompts, replies, attachment
   names and artifact names on the selected server. Show matching snippets
   and jump to the exact turn or revision. Exclude deleted chats.

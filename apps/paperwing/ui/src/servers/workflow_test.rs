@@ -317,6 +317,7 @@ fn chat_window(cx: &mut TestAppContext) {
                         SECOND,
                         None,
                         None,
+                        &[],
                     )
                     .await
                     .unwrap();
@@ -678,6 +679,114 @@ fn read_and_revise_a_pdf_after_restart(cx: &mut TestAppContext) {
     click(cx, "reference-artifact");
     click(cx, "view-1-1");
     cx.update(|_, app| assert_eq!(servers.read(app).dock.active, Some(Panel::File(1, 1))));
+}
+
+#[gpui::test]
+#[ignore = "uses a separate TLS daemon; run remote.py"]
+fn send_binary_attachments(cx: &mut TestAppContext) {
+    use gpui::{ExternalPaths, FileDropEvent};
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    crate::connection::tests::certificates(d).unwrap();
+    fs::write(d.join("token"), TOKEN).unwrap();
+    let mut config = json!({"state_directory":"state","bind":"127.0.0.1:0",
+        "remote":{"certificate_chain":"leaf.pem","private_key":"server.key","token_file":"token"},
+        "chat_titles":false,"defaults":{"model":"test","max_model_turns":8,"token_budget":100}});
+    fs::write(d.join("daemon.json"), config.to_string()).unwrap();
+    let fixture = "tests::attachments::upload_resume_and_retry";
+    let mut daemon = daemon_for(d, fixture).unwrap();
+    let address = until_file(&d.join("listen"), &mut daemon).unwrap();
+    let (servers, cx) = connected_window(d, &address, cx);
+    cx.simulate_resize(size(px(1080.), px(720.)));
+    wait(&servers, cx, "connected", |s| {
+        matches!(s.status, Status::Connected)
+    });
+    click(cx, "new-chat");
+    wait(&servers, cx, "draft", Servers::can_send);
+    let note = d.join("private notes.txt");
+    let binary = d.join("sales.xlsx");
+    fs::write(&note, "SECRET").unwrap();
+    fs::write(&binary, [0, 255, 190, 45]).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&binary)
+        .unwrap()
+        .set_len(100_000_000)
+        .unwrap();
+    click(cx, "attach-files");
+    assert!(cx.cx.did_prompt_for_paths());
+    cx.cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && options.multiple && !options.directories);
+        Some(vec![note, binary.clone()])
+    });
+    wait_control(cx, "remove-attachment-1");
+    click(cx, "remove-attachment-1");
+    assert!(cx.debug_bounds("attachment-1").is_none());
+    let position = cx.debug_bounds("composer").unwrap().center();
+    cx.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: ExternalPaths([binary].into_iter().collect()),
+    });
+    cx.simulate_event(FileDropEvent::Submit { position });
+    wait_control(cx, "attachment-1");
+    assert!(!d.join("state/attachment-uploads").exists());
+    click(cx, "composer");
+    cx.simulate_input("Read the note");
+    click(cx, "send");
+    wait_control(cx, "cancel-upload");
+    click(cx, "cancel-upload");
+    wait(&servers, cx, "cancelled transfer", Servers::can_send);
+    assert!(cx.debug_bounds("attachment-1").is_some());
+    assert!(cx.update(|_, app| servers.read(app).runs.is_empty()));
+    click(cx, "send");
+    wait(&servers, cx, "uploaded files", |s| {
+        s.can_send()
+            && s.runs
+                .first()
+                .is_some_and(|r| r.outcome.as_deref() == Some("Read one of 2 files"))
+    });
+    assert!(cx.debug_bounds("attachment-0").is_none());
+    wait_control(cx, "sent-attachment-1-1");
+    let check = |s: &Servers| {
+        assert_eq!(s.runs.len(), 1);
+        let run = &s.runs[0];
+        assert_eq!(run.task, "Read the note");
+        let files = &run.turn_context.as_ref().unwrap().attachments;
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[1].size_bytes, 100_000_000);
+        assert_eq!(files[1].name, "sales.xlsx");
+        assert_eq!(
+            files[1].mime_type,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        let target = d
+            .join(format!(
+                "state/workspaces/{}/agents/{}",
+                s.chat.unwrap(),
+                run.agent_id
+            ))
+            .join(&files[1].path);
+        assert_eq!(fs::metadata(&target).unwrap().len(), 100_000_000);
+        let mut signature = [0; 4];
+        std::io::Read::read_exact(&mut fs::File::open(target).unwrap(), &mut signature).unwrap();
+        assert_eq!(signature, [0, 255, 190, 45]);
+        assert!(s.profiles.pending_requests.is_empty());
+        let profile = fs::read_to_string(d.join("servers.json")).unwrap();
+        assert!(!profile.contains("private notes.txt") && !profile.contains("sales.xlsx"));
+    };
+    cx.update(|_, app| check(servers.read(app)));
+    drop(daemon);
+    wait(&servers, cx, "daemon stopped", |s| {
+        matches!(s.status, Status::Reconnecting(_))
+    });
+    config["bind"] = json!(address);
+    fs::write(d.join("daemon.json"), config.to_string()).unwrap();
+    fs::remove_file(d.join("listen")).unwrap();
+    let mut restarted = daemon_for(d, fixture).unwrap();
+    until_file(&d.join("listen"), &mut restarted).unwrap();
+    wait(&servers, cx, "daemon returned", Servers::can_send);
+    cx.update(|_, app| check(servers.read(app)));
 }
 
 #[gpui::test]

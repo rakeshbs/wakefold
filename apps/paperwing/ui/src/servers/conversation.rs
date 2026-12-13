@@ -6,6 +6,7 @@ use gpui::{App, PromptButton, PromptLevel};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use wakefold_chat_ui::Block;
+mod attachments;
 mod events;
 mod models;
 mod submission;
@@ -14,6 +15,9 @@ mod submission;
 thread_local! { static TURNS_RENDERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 pub(super) struct Draft {
+    files: Vec<crate::connection::uploads::LocalFile>,
+    selecting_files: bool,
+    transfer: Option<attachments::Transfer>,
     pub(super) input: Entity<TextInput>,
     pub(super) review: Option<review::Review>,
     sending: bool,
@@ -24,6 +28,8 @@ pub(super) struct Draft {
 impl Draft {
     fn is_idle_and_empty(&self, cx: &App) -> bool {
         !self.sending
+            && self.files.is_empty()
+            && !self.selecting_files
             && self.review.is_none()
             && self.changing_pause.is_none()
             && self.error.is_none()
@@ -373,6 +379,9 @@ impl Servers {
                     })
                     .detach();
                     Draft {
+                        files: Vec::new(),
+                        selecting_files: false,
+                        transfer: None,
                         input,
                         review: None,
                         sending: false,
@@ -520,6 +529,10 @@ impl Servers {
     }
     fn can_send_message(&self) -> bool {
         self.can_send()
+            && self.current_draft().is_some_and(|d| {
+                !d.selecting_files
+                    && (!d.files.is_empty() || self.pending_kind() != Some(SendKind::Attachments))
+            })
             && !self.reviewing_submission()
             && self.pending_kind() != Some(SendKind::Review)
     }
@@ -527,14 +540,21 @@ impl Servers {
         if !self.can_send() {
             return;
         }
-        let prompt = self
-            .current_draft()
-            .expect("selected chat has a draft")
-            .input
-            .read(cx)
-            .text()
-            .trim()
-            .to_string();
+        let pending = self.pending_kind();
+        let Some(draft) = self.conversation.draft_mut(self.draft_key()) else {
+            return;
+        };
+        if draft.selecting_files
+            || (pending == Some(SendKind::Attachments) && draft.files.is_empty())
+        {
+            return;
+        }
+        let prompt = draft.input.read(cx).text().trim().to_string();
+        if prompt.is_empty() && !draft.files.is_empty() {
+            draft.error = Some("Add a message to send the selected files.".into());
+            cx.notify();
+            return;
+        }
         if prompt.is_empty()
             && let Some(run) = self.active_root().filter(|r| r.status == "paused")
         {
@@ -558,6 +578,7 @@ impl Servers {
         };
         let send = self.can_send_message()
             && self.active_root().is_none()
+            && draft.files.is_empty()
             && draft.input.read(cx).text().is_empty();
         draft
             .input
@@ -1506,6 +1527,7 @@ impl Servers {
             .w_full()
             .min_w_0()
             .items_end()
+            .children(attachments::sent_files(root, colors))
             .child(user_message(
                 crate::markdown::markdown(colors, format!("prompt-{id}"), &root.task),
                 colors,
@@ -1768,7 +1790,9 @@ impl Servers {
                         .when(
                             self.conversation.loaded
                                 && self.current_draft().is_some_and(|d| {
-                                    d.input.read(cx).text().is_empty() && !d.sending
+                                    d.input.read(cx).text().is_empty()
+                                        && !d.sending
+                                        && d.files.is_empty()
                                 }),
                             |welcome| welcome.child(self.starter_actions(cx)),
                         ),
@@ -1902,6 +1926,10 @@ impl Servers {
         let colors = crate::theme::palette(cx);
         let status = if let Some(paused) = draft.changing_pause {
             if paused { "Pausing…" } else { "Resuming…" }
+        } else if draft.selecting_files {
+            "Checking selection…"
+        } else if draft.transfer.is_some() {
+            "Preparing attachments…"
         } else if draft.sending {
             "Sending…"
         } else if let Some(run) = self.active_root() {
@@ -1924,6 +1952,9 @@ impl Servers {
                 }
                 Some(SendKind::Message) => {
                     "Previous send unconfirmed. Send the same message to retry."
+                }
+                Some(SendKind::Attachments) => {
+                    "Retry with the same message and files. Discarding won't stop an accepted run."
                 }
                 _ => "",
             }
@@ -1969,6 +2000,8 @@ impl Servers {
         let can_send = self.can_send_message();
         let active = self.active_root().filter(|r| r.can_pause);
         let resume = active.is_some_and(|r| r.status == "paused")
+            && draft.files.is_empty()
+            && self.pending_kind() != Some(SendKind::Attachments)
             && draft.input.read(cx).text().trim().is_empty();
         let stop = active.is_some_and(|r| r.status != "paused");
         let (id, icon, title) = if stop {
@@ -2003,18 +2036,33 @@ impl Servers {
         let controls = row()
             .gap_2()
             .when(welcome, |row| row.w_full().justify_between())
-            .child(crate::motion::glowing(
-                icon_button(
-                    "reference-artifact",
-                    Icon::Attach,
-                    "Reference a chat artifact",
-                    colors,
-                )
-                .on_click(cx.listener(|s, _, _, cx| s.open_panel(Panel::Artifacts, cx))),
-                "reference-artifact",
-                2.,
-                Glow::clear(colors.tint),
-            ))
+            .child(
+                row()
+                    .gap_1()
+                    .child(crate::motion::glowing(
+                        icon_button("attach-files", Icon::Attach, "Attach files", colors).when(
+                            !draft.sending && !draft.selecting_files,
+                            |button| {
+                                button.on_click(cx.listener(|s, _, _, cx| s.choose_attachments(cx)))
+                            },
+                        ),
+                        "attach-files",
+                        2.,
+                        Glow::clear(colors.tint),
+                    ))
+                    .child(crate::motion::glowing(
+                        icon_button(
+                            "reference-artifact",
+                            Icon::Library,
+                            "Reference a chat artifact",
+                            colors,
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| s.open_panel(Panel::Artifacts, cx))),
+                        "reference-artifact",
+                        2.,
+                        Glow::clear(colors.tint),
+                    )),
+            )
             .child(crate::motion::glowing(
                 send,
                 id,
@@ -2045,7 +2093,9 @@ impl Servers {
                     .child(draft.input.clone()),
             )
             .child(controls);
-        footer = footer.child(composer);
+        footer = footer
+            .children(self.attachment_list(draft, cx))
+            .child(composer);
         let picker = self.chat.and_then(|chat| self.model_picker(chat, cx));
         if !status.is_empty() || can_send || picker.is_some() {
             let ready = status.is_empty();
@@ -2092,7 +2142,11 @@ impl Servers {
                 .px(px(self.chat_gutter()))
                 .pt(px(space::SM))
                 .pb(px(space::LG))
-                .child(footer),
+                .child(footer.id("message-drop").on_drop(cx.listener(
+                    |s, paths: &gpui::ExternalPaths, _, cx| {
+                        s.attach_files(paths.paths().to_vec(), cx)
+                    },
+                ))),
         )
     }
 }
@@ -2108,6 +2162,7 @@ mod tests {
     fn run(run_id: i64) -> Run {
         Run {
             run_id,
+            turn_context: None,
             model: None,
             can_pause: true,
             agent_id: 1,

@@ -23,6 +23,49 @@ The daemon prints the Paperwing version first and the linked Wakefold
 runtime version second. Version numbers identify builds. Clients continue
 to use the daemon's API and capabilities to determine compatibility.
 
+## Attach files to a message
+
+Click the paperclip or drop regular files onto the composer. Check the
+destination and sizes, add a message and press **Send**. Use the adjacent
+library button to reference an existing artifact. Removing a selection
+leaves the original file untouched.
+
+Paperwing transfers files of any format to the selected daemon on Send.
+The agent receives the original name, relative workspace path, byte count
+and inferred MIME type in its initial context. Its tools determine what it
+can read or process. A tool that opens a file may send its contents to the
+model. Workspace copies follow the same retention rules as other files in
+the agent's workspace, including after chat deletion.
+
+Use **Cancel upload** to stop a transfer before submission. Send again
+after a disconnect to resume from the daemon's saved offsets. If you closed
+the desktop before the send was confirmed, reopen the same chat and check
+for the turn first. If needed, reselect the same files in the same order
+and enter the original message. The desktop saves only the retry identity.
+Use **Discard retry** to start over with changed files. This cannot cancel
+an already accepted turn.
+
+The daemon accepts up to 32 files by default. Override any of these limits
+in the top-level `attachment_limits` object in `daemon.json` and restart the
+daemon. All sizes are in bytes.
+
+```json
+{
+  "attachment_limits": {
+    "max_files": 32,
+    "max_file_bytes": 500000000,
+    "max_message_bytes": 2000000000
+  }
+}
+```
+
+The daemon checks SHA-256 digests before moving the batch into the root
+agent's `attachments/` directory. Each file has its own directory so two
+files can share a name. On startup the daemon clears abandoned uploads
+after 24 hours of inactivity. Update both the desktop and daemon before
+using attachments. Older runtimes cannot replay the new `turn_context`
+event in chats that contain attachments.
+
 ## Where changes belong
 
 - [UI](ui) handles rendering, interaction, connection settings and local
