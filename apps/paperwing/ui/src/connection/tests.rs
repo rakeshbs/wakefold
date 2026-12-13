@@ -373,8 +373,8 @@ async fn scenario() -> Result<()> {
             "chat_titles":false,"defaults":{"model":"scripted-workflow-provider","max_model_turns":6,"token_budget":30,"tool_grants":{"notices.wait":"require_approval"}}
         }))?,
     )?;
-    let executable =
-        std::env::var_os("WAKEFOLD_TEST_DAEMON").context("Run apps/paperwing/ui/tests/remote.py")?;
+    let executable = std::env::var_os("WAKEFOLD_TEST_DAEMON")
+        .context("Run apps/paperwing/ui/tests/remote.py")?;
     let mut process = tokio::process::Command::new(executable)
         .kill_on_drop(true)
         .args([
