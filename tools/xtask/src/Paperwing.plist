@@ -12,6 +12,10 @@
     <string>app.wakefold.desktop.dev</string>
     <key>CFBundleName</key>
     <string>Paperwing</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@PAPERWING_VERSION@</string>
+    <key>CFBundleVersion</key>
+    <string>@PAPERWING_VERSION@</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>NSLocalNetworkUsageDescription</key>

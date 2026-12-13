@@ -1,5 +1,8 @@
 //! Core library for the Wakefold agent harness.
 
+/// Version of the Wakefold runtime linked into the host application.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 mod agent;
 mod artifact;
 mod context;

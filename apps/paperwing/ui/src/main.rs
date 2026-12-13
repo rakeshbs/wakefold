@@ -27,8 +27,12 @@ fn main() -> anyhow::Result<()> {
     let preview = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [] => false,
         [arg] if arg == "--preview" => true,
+        [arg] if arg == "--version" || arg == "-V" => {
+            println!("{} {}", brand::NAME, env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
         [arg] if arg == "--help" || arg == "-h" => {
-            println!("Usage: wakefold-desktop [--preview]");
+            println!("Usage: wakefold-desktop [--preview | --version]");
             return Ok(());
         }
         _ => anyhow::bail!("Usage: wakefold-desktop [--preview]"),

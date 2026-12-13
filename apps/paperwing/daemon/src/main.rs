@@ -85,7 +85,8 @@ async fn main() -> Result<(), DaemonError> {
             println!("{USAGE}")
         }
         [flag] if flag == "--version" || flag == "-V" => {
-            println!("Wakefold {}", env!("CARGO_PKG_VERSION"));
+            println!("Paperwing Daemon {}", env!("CARGO_PKG_VERSION"));
+            println!("Wakefold Runtime {}", wakefold::VERSION);
         }
         [command, state, id] if command == "replay" => {
             let id = id
