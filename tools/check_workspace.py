@@ -1,4 +1,4 @@
-"""Check the release groups of the Cargo workspace using Python 3.11+."""
+"""Check the release groups and local dependencies with Python 3.11+."""
 
 import json
 from pathlib import Path
@@ -9,6 +9,13 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 WAKEFOLD = {"wakefold", "wakefold-macros"}
 PAPERWING = {"wakefold-desktop", "wakefold-daemon", "wakefold-chat-ui"}
+
+# Checking each edge also rules out indirect links across the boundary.
+LOCAL_DEPENDENCIES = {
+    "wakefold": {"wakefold-macros"},
+    "wakefold-desktop": {"wakefold-chat-ui"},
+    "wakefold-daemon": {"wakefold", "wakefold-chat-ui"},
+}
 
 
 def check_versions(packages):
@@ -36,12 +43,28 @@ def check_versions(packages):
         raise ValueError(f"Paperwing packages must ship together: {versions}")
 
 
+def check_dependencies(packages):
+    for name, package in packages.items():
+        # Use declarations so disabled features, target-specific dependencies,
+        # build scripts and tests are checked even on a single CI platform.
+        allowed = LOCAL_DEPENDENCIES.get(name, set())
+        for dep in package["dependencies"]:
+            target = dep["name"]  # Cargo preserves the package name for renamed imports.
+            if target not in packages and "path" not in dep:
+                continue
+            if target not in allowed:
+                raise ValueError(f"Forbidden dependency: {name} -> {target}")
+            expected = Path(packages[target]["manifest_path"]).parent
+            if dep.get("path") != str(expected):
+                raise ValueError(f"{name} must use the workspace copy of {target}")
+
+
 def main():
-    metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=ROOT
-    ))
+    command = ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]
+    metadata = json.loads(subprocess.check_output(command, cwd=ROOT))
     packages = {package["name"]: package for package in metadata["packages"]}
     check_versions(packages)
+    check_dependencies(packages)
     print("Wakefold", packages["wakefold"]["version"])
     print("Paperwing", packages["wakefold-desktop"]["version"])
 

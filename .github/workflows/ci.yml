@@ -18,14 +18,18 @@ jobs:
           test -n "$rust_version"
           rustup toolchain install "$rust_version" --profile minimal --component clippy --component rustfmt
           rustup override set "$rust_version"
-      - name: Check workspace release groups
+      - name: Check workspace versions and dependencies
         run: python3 tools/check_workspace.py
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Lint
         run: cargo clippy --locked --workspace --exclude wakefold-desktop --all-targets --all-features -- -D warnings
-      - name: Test
-        run: cargo test --locked --workspace --exclude wakefold-desktop --all-features
+      - name: Test Wakefold independently
+        run: cargo test --locked -p wakefold -p wakefold-macros --all-features
+      - name: Test Paperwing daemon and shared types
+        run: cargo test --locked -p wakefold-daemon -p wakefold-chat-ui --all-features
+      - name: Test workspace tools
+        run: cargo test --locked -p wakefold-xtask
 
   desktop:
     name: Desktop (${{ matrix.os }})
@@ -59,6 +63,9 @@ jobs:
           sudo apt-get install -y libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
       - name: Test desktop
         run: cargo test --locked -p wakefold-desktop
+      - name: Test Paperwing bundle metadata
+        if: runner.os == 'macOS'
+        run: cargo test --locked -p wakefold-xtask
       - name: Test native OpenConnector lifecycle
         run: cargo test --locked -p wakefold-daemon --test native_openconnector
       - name: Test reconnect, delegation, approvals and artifact revisions
