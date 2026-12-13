@@ -11,7 +11,7 @@ use thiserror::Error;
 use tokio::sync::{Notify, broadcast};
 
 use crate::execution::{DirectExecutionRegistry, SchedulerClaim};
-use crate::{AgentId, ChatId, RunId, ScheduledRun};
+use crate::{AgentId, ChatId, RunId, ScheduledRun, WaitKind};
 
 const SCHEMA_VERSION: i64 = 8;
 
@@ -115,13 +115,45 @@ fn workspace_signals(state: &Path) -> Arc<WorkspaceSignals> {
 pub struct SavedChat {
     pub chat_id: ChatId,
     pub root_agent_id: AgentId,
-    /// A model-written title, or the first visible user request shortened for display
-    /// until one is written. Empty chats have no title yet.
+    /// The stored title. The saved chat list methods supply a shortened
+    /// prompt when absent, while [`SavedChatDetails`] keeps the two separate.
     pub title: Option<String>,
     /// The newest root turn, used to order recently active conversations.
     pub latest_run_id: Option<i64>,
     /// The newest root turn's stored status, or its wait reason when suspended.
     pub latest_status: Option<String>,
+}
+
+/// A chat root and its active waits, prior to any host presentation decisions.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct SavedChatDetails {
+    /// The root with its stored title, if any.
+    pub chat: SavedChat,
+    /// First undeleted user request to the root, subject to the requested length limit.
+    pub first_prompt: Option<String>,
+    /// One entry per unpaused waiting run, including children, in run ID order.
+    pub active_waits: Vec<WaitKind>,
+}
+
+impl SavedChatDetails {
+    // Preserve the original SDK list projection for existing callers.
+    fn into_legacy_summary(mut self) -> (SavedChat, Option<String>) {
+        if self.chat.title.is_none() {
+            self.chat.title = self.first_prompt;
+        }
+        let pending = self
+            .active_waits
+            .into_iter()
+            .filter(|kind| {
+                matches!(
+                    kind,
+                    WaitKind::Approval | WaitKind::ToolApproval | WaitKind::Message
+                )
+            })
+            .min_by_key(|kind| *kind == WaitKind::Message);
+        (self.chat, pending.map(|kind| kind.as_str().to_owned()))
+    }
 }
 
 /// A chat with a visible request and no written title.
@@ -134,6 +166,9 @@ pub struct UntitledChat {
 
 impl WorkspaceStore {
     /// Read a page of chat roots in descending creation order.
+    ///
+    /// # Errors
+    /// Returns an error if the page cannot be read from the workspace.
     pub fn saved_chats(
         &self,
         before: Option<AgentId>,
@@ -158,34 +193,66 @@ impl WorkspaceStore {
         before: Option<AgentId>,
         limit: std::num::NonZeroUsize,
     ) -> Result<Vec<(SavedChat, Option<String>)>, WorkspaceError> {
-        let mut query = self.connection.prepare(
-            "SELECT s.chat_id, s.agent_id, COALESCE(s.title,
-                (SELECT substr(json_extract(e.event_json, '$.data'), 1, 96)
+        Ok(self
+            .saved_chat_details(before, limit, Some(96))?
+            .into_iter()
+            .map(SavedChatDetails::into_legacy_summary)
+            .collect())
+    }
+
+    /// Read a page of chat roots and all their active waits in one snapshot.
+    ///
+    /// Roots are newest first. Pass the last root agent ID as the exclusive
+    /// cursor for the next page. Pass `None` for the full first prompt or a
+    /// character limit to bound how much text is loaded for each chat.
+    ///
+    /// # Errors
+    /// Returns an error if the workspace cannot be read or decoded.
+    pub fn saved_chat_details(
+        &self,
+        before: Option<AgentId>,
+        limit: std::num::NonZeroUsize,
+        prompt_chars: Option<usize>,
+    ) -> Result<Vec<SavedChatDetails>, WorkspaceError> {
+        let mut query = self.connection.prepare_cached(
+            "SELECT s.chat_id, s.agent_id, s.title,
+                (SELECT CASE WHEN ?3 IS NULL THEN json_extract(e.event_json, '$.data')
+                             ELSE substr(json_extract(e.event_json, '$.data'), 1, ?3) END
                  FROM run_events e JOIN agent_runs r USING(run_id)
                  WHERE e.agent_id=s.agent_id AND r.prompt_deleted=0
                  AND json_extract(e.event_json, '$.kind')='run_started'
-                 ORDER BY e.sequence LIMIT 1)),
+                 ORDER BY e.sequence LIMIT 1),
                 latest.run_id, CASE WHEN latest.paused AND latest.status IN ('runnable','waiting')
                     THEN 'paused' ELSE COALESCE(latest.wait_kind, latest.status) END,
-                (SELECT w.wait_kind FROM agent_runs w
-                 WHERE w.chat_id=s.chat_id AND w.status='waiting' AND w.paused=0
-                   AND w.wait_kind IN ('approval','tool_approval','message')
-                 ORDER BY w.wait_kind='message', w.run_id LIMIT 1)
+                (SELECT json_group_array(w.wait_kind ORDER BY w.run_id) FROM agent_runs w
+                 WHERE w.chat_id=s.chat_id AND w.status='waiting' AND w.paused=0)
              FROM agent_sessions s
              LEFT JOIN agent_runs latest ON latest.run_id=(
                  SELECT MAX(r.run_id) FROM agent_runs r WHERE r.agent_id=s.agent_id)
              WHERE s.is_chat_root=1 AND (?1 IS NULL OR s.agent_id < ?1)
              ORDER BY s.agent_id DESC LIMIT ?2",
         )?;
-        let rows = query.query_map(params![before, limit.get()], |r| {
+        let rows = query.query_map(params![before, limit.get(), prompt_chars], |r| {
             let chat = SavedChat {
                 chat_id: r.get(0)?,
                 root_agent_id: r.get(1)?,
                 title: r.get(2)?,
-                latest_run_id: r.get(3)?,
-                latest_status: r.get(4)?,
+                latest_run_id: r.get(4)?,
+                latest_status: r.get(5)?,
             };
-            Ok((chat, r.get(5)?))
+            let waits: String = r.get(6)?;
+            let active_waits = serde_json::from_str(&waits).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    6,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
+            Ok(SavedChatDetails {
+                chat,
+                first_prompt: r.get(3)?,
+                active_waits,
+            })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }

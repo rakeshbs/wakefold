@@ -42,16 +42,49 @@ pub enum WaitOn {
     },
 }
 
+/// The stored source of a wait, without its payload or tool arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum WaitKind {
+    /// A deadline.
+    Timer,
+    /// A message from the host.
+    Message,
+    /// A mailbox message or child outcome.
+    MailboxMessage,
+    /// An external webhook.
+    Webhook,
+    /// An approval decision.
+    Approval,
+    /// Approval for a specific tool call.
+    ToolApproval,
+}
+
+impl WaitKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Timer => "timer",
+            Self::Message => "message",
+            Self::MailboxMessage => "mailbox_message",
+            Self::Webhook => "webhook",
+            Self::Approval => "approval",
+            Self::ToolApproval => "tool_approval",
+        }
+    }
+}
+
 impl WaitOn {
     pub(crate) fn source(&self) -> &'static str {
         match self {
-            Self::Timer { .. } => "timer",
-            Self::Message => "message",
-            Self::MailboxMessage { .. } | Self::ChildOutcome { .. } => "mailbox_message",
-            Self::Webhook => "webhook",
-            Self::Approval => "approval",
-            Self::ToolApproval { .. } => "tool_approval",
+            Self::Timer { .. } => WaitKind::Timer,
+            Self::Message => WaitKind::Message,
+            Self::MailboxMessage { .. } | Self::ChildOutcome { .. } => WaitKind::MailboxMessage,
+            Self::Webhook => WaitKind::Webhook,
+            Self::Approval => WaitKind::Approval,
+            Self::ToolApproval { .. } => WaitKind::ToolApproval,
         }
+        .as_str()
     }
 }
 

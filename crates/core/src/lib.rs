@@ -66,11 +66,12 @@ pub use tool::{
 pub use typed_tool::{ToolInput, typed_tool, typed_tool_with_context};
 /// The UUID used to address a chat and its persistent workspace.
 pub use uuid::Uuid as ChatId;
-pub use wait::{PendingWait, TimerWait, WaitOn, WakeEvent};
+pub use wait::{PendingWait, TimerWait, WaitKind, WaitOn, WakeEvent};
 #[cfg(feature = "derive")]
 pub use wakefold_macros::ToolInput;
 pub use workspace::{
-    DeleteChatError, RunWorkspace, SavedChat, UntitledChat, WorkspaceError, WorkspaceStore,
+    DeleteChatError, RunWorkspace, SavedChat, SavedChatDetails, UntitledChat, WorkspaceError,
+    WorkspaceStore,
 };
 
 fn trace_resume(run_id: RunId, stage: &'static str) {

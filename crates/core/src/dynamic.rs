@@ -558,10 +558,21 @@ mod tests {
                 .unwrap()
                 .title
         };
+        let details = |store: &WorkspaceStore| {
+            store
+                .saved_chat_details(None, NonZeroUsize::MIN, None)
+                .unwrap()
+                .pop()
+                .unwrap()
+        };
         let prefix = "📘".repeat(96);
+        let prompt = format!("{prefix} extra");
         let (_, run) = store
-            .queue_chat_turn(chat, "first", &format!("{prefix} extra"), &settings, None)
+            .queue_chat_turn(chat, "first", &prompt, &settings, None)
             .unwrap();
+        let initial = details(&store);
+        assert!(initial.chat.title.is_none());
+        assert_eq!(initial.first_prompt.as_deref(), Some(prompt.as_str()));
         assert_eq!(title(&store).as_deref(), Some(prefix.as_str()));
 
         let tx = JournalTransaction::begin(&mut store.connection, &store.signals).unwrap();
@@ -576,18 +587,21 @@ mod tests {
             )
             .unwrap();
         assert_eq!(title(&store), None);
+        assert!(details(&store).first_prompt.is_none());
         store
             .queue_chat_turn(chat, "next", "Visible request", &settings, None)
             .unwrap();
         assert_eq!(title(&store).as_deref(), Some("Visible request"));
         store.set_chat_title(chat, "Stored title").unwrap();
         assert_eq!(title(&store).as_deref(), Some("Stored title"));
+        let named = details(&store);
+        assert_eq!(named.first_prompt.as_deref(), Some("Visible request"));
+        assert_eq!(named.chat.title.as_deref(), Some("Stored title"));
     }
 
     #[test]
     fn saved_chat_input_combines_active_waits_only_within_each_chat() {
-        use crate::{PendingWait, WaitOn, WakeEvent};
-        use std::num::NonZeroUsize;
+        use crate::{PendingWait, WaitKind, WaitOn, WakeEvent};
 
         let dir = tempfile::tempdir().unwrap();
         let mut store = WorkspaceStore::open(dir.path()).unwrap();
@@ -626,17 +640,32 @@ mod tests {
         assert_eq!(newest.chat_id, other);
         assert!(input.is_none());
         let cursor = Some(newest.root_agent_id);
+        let waits = |store: &WorkspaceStore, before| {
+            store
+                .saved_chat_details(before, NonZeroUsize::MIN, None)
+                .unwrap()
+                .pop()
+                .unwrap()
+                .active_waits
+        };
+        assert!(waits(&store, None).is_empty());
+        assert_eq!(
+            waits(&store, cursor),
+            [WaitKind::Message, WaitKind::Approval]
+        );
         let (saved, input) = page(&store, cursor);
         assert_eq!(saved.chat_id, chat);
         assert_eq!(saved.latest_status.as_deref(), Some("message"));
         assert_eq!(input.as_deref(), Some("approval"));
         store.set_chat_turn_paused(chat, root, true).unwrap();
         assert!(page(&store, cursor).1.is_none());
+        assert!(waits(&store, cursor).is_empty());
         store.set_chat_turn_paused(chat, root, false).unwrap();
         store
             .resolve_wait("approve", WakeEvent::Approval { approved: true })
             .unwrap();
         assert_eq!(page(&store, cursor).1.as_deref(), Some("message"));
+        assert_eq!(waits(&store, cursor), [WaitKind::Message]);
     }
 
     #[test]
