@@ -8,7 +8,7 @@ mod artifact;
 mod context;
 mod dynamic;
 pub use chrono_tz::Tz as ChatTimeZone;
-pub use dynamic::{AgentSettings, ChatTurnOptions, QueueRunError, SpawnAgent};
+pub use dynamic::{AgentSettings, ChatTurn, ChatTurnOptions, QueueRunError, SpawnAgent};
 pub use execution::WorkspaceExecution;
 mod execution;
 mod identity;

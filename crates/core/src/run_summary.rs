@@ -81,6 +81,9 @@ pub struct RunSummary {
     pub can_pause: bool,
     /// Initial prompt, empty after deletion.
     pub task: String,
+    /// Host-supplied context for the visible prompt, absent after deletion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_context: Option<JsonValue>,
     /// Stored kind of the latest journal event.
     pub latest_event: String,
     /// Visible terminal answer or error.
@@ -125,6 +128,11 @@ impl WorkspaceStore {
                         RunStatus::Runnable | RunStatus::Waiting | RunStatus::Paused
                     ),
                 task: row.get("task")?,
+                turn_context: row
+                    .get::<_, Option<String>>("turn_context")?
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()?,
                 latest_event: row.get("latest_event")?,
                 outcome: row.get("outcome")?,
                 prompt_deleted: row.get("prompt_deleted")?,

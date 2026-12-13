@@ -49,6 +49,27 @@ impl Transcript {
         self.messages.push(Message::User(prompt));
     }
 
+    // Keep the request and its inputs together when compacting earlier turns.
+    pub(crate) fn extend_user(&mut self, context: &JsonValue) -> Result<(), RunError> {
+        let prompt = match self.messages.as_mut_slice() {
+            [.., Message::User(prompt)]
+            | [
+                Message::Developer(_),
+                Message::User(prompt),
+                Message::Developer(_),
+            ] => prompt,
+            _ => {
+                return Err(RunError::InvalidJournal(
+                    "turn context without a user request",
+                ));
+            }
+        };
+        prompt.push_str("\n\n");
+        prompt.push_str(&context.to_string());
+        self.sizes = ContextSizes::default();
+        Ok(())
+    }
+
     pub(crate) fn assistant(&mut self, response: ModelResponse, replay: Option<JsonValue>) {
         self.messages.push(Message::Assistant(response));
         self.assistant_replay_data.push(replay);

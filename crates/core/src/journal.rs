@@ -26,7 +26,7 @@ mod runtime;
 mod worker;
 mod write;
 use conversation::ConversationStore;
-pub(crate) use conversation::{run_prompt, tail};
+pub(crate) use conversation::{run_prompt, tail, turn_context};
 pub(crate) use driver::{DriverJournal, WorkspaceReader};
 use runtime::RuntimeStore;
 pub(crate) const PAUSE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
@@ -40,6 +40,8 @@ pub(crate) use write::JournalTransaction;
 pub enum RunEvent {
     /// The initial user prompt.
     RunStarted(String),
+    /// Additional user-level context for this turn, after any startup context.
+    TurnContext(JsonValue),
     /// Saved instructions and agent identity for the first request.
     StartupContext {
         instructions: String,

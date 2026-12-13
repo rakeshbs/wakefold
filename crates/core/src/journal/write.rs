@@ -130,6 +130,7 @@ impl EventTrace {
         let kind = match event {
             RunEvent::StartupContext { .. } => "startup_context",
             RunEvent::RunStarted(_) => "run_started",
+            RunEvent::TurnContext(_) => "turn_context",
             RunEvent::ModelCallRequested => "model_call_requested",
             RunEvent::ModelCallCompleted(turn) => {
                 details.usage = turn.usage;

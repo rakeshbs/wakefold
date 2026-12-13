@@ -149,6 +149,23 @@ pub(crate) fn run_prompt(
     }
 }
 
+pub(crate) fn turn_context(
+    connection: &Connection,
+    run: RunId,
+) -> Result<Option<crate::JsonValue>, JournalError> {
+    // Context immediately follows RunStarted and the optional StartupContext.
+    let raw: Option<String> = connection
+        .query_row(
+            "SELECT event_json -> '$.data' FROM
+         (SELECT event_json FROM run_events WHERE run_id=?1 ORDER BY sequence LIMIT 2 OFFSET 1)
+         WHERE json_extract(event_json, '$.kind')='turn_context'",
+            [run],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(raw.as_deref().map(serde_json::from_str).transpose()?)
+}
+
 fn decode_entries(mut rows: rusqlite::Rows<'_>) -> Result<Vec<JournalEntry>, JournalError> {
     let mut entries = Vec::new();
     while let Some(row) = rows.next()? {

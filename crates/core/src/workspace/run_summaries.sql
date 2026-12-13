@@ -5,6 +5,10 @@ SELECT r.agent_id, s.parent_agent_id, r.run_key,
        CASE WHEN r.prompt_deleted=0 THEN
            (SELECT json_extract(event_json, '$.data') FROM run_events
             WHERE run_id=r.run_id ORDER BY sequence LIMIT 1) ELSE '' END AS task,
+       CASE WHEN r.prompt_deleted=0 THEN
+           (SELECT event_json -> '$.data' FROM
+            (SELECT event_json FROM run_events WHERE run_id=r.run_id ORDER BY sequence LIMIT 2 OFFSET 1)
+            WHERE json_extract(event_json, '$.kind')='turn_context') END AS turn_context,
        json_extract(last.event_json, '$.kind') AS latest_event, r.run_id, s.spawned_by_run_id,
        CASE WHEN r.reply_deleted=0 AND r.status IN ('completed','failed')
             THEN json_extract(last.event_json, '$.data') END AS outcome,

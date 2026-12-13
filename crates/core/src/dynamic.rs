@@ -19,6 +19,9 @@ use crate::{
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum QueueRunError {
+    /// The host could not prepare the new turn's inputs.
+    #[error("prepare turn inputs: {0}")]
+    Prepare(#[from] std::io::Error),
     /// The chat ID and run key belong to a different request.
     #[error("this chat ID and run key already belong to a different request")]
     Conflict,
@@ -49,6 +52,24 @@ pub struct ChatTurnOptions<'a> {
     pub model: Option<&'a str>,
     /// Identity of the paused root this new message is replacing.
     pub replace_paused: Option<RunId>,
+}
+
+/// A root request, including any host-supplied context for the user message.
+#[derive(Debug)]
+pub struct ChatTurn<'a> {
+    /// Conversation that owns the root agent.
+    pub chat_id: ChatId,
+    /// Stable identity of this request within the chat.
+    pub run_key: &'a str,
+    /// Original user text, retained separately from context in history.
+    pub prompt: &'a str,
+    /// Optional chat time zone, fixed by the first request.
+    pub time_zone: Option<chrono_tz::Tz>,
+    /// Model selection and paused turn replacement.
+    pub options: ChatTurnOptions<'a>,
+    /// Small, replayable input descriptions. Include content identities here
+    /// when changes to external inputs should invalidate a retry.
+    pub context: Option<JsonValue>,
 }
 
 /// Resolved configuration saved when admitting a root and inherited by its children.
@@ -134,6 +155,43 @@ impl WorkspaceStore {
         time_zone: Option<chrono_tz::Tz>,
         options: ChatTurnOptions<'_>,
     ) -> Result<(AgentId, RunId), QueueRunError> {
+        self.queue_prepared_chat_turn(
+            ChatTurn {
+                chat_id,
+                run_key,
+                prompt: task,
+                time_zone,
+                options,
+                context: None,
+            },
+            settings,
+            |_| Ok(()),
+        )
+    }
+
+    /// Prepare a new root turn's workspace before making it runnable.
+    ///
+    /// The callback runs under the writer transaction, after admission checks.
+    /// The directories may not exist yet. Keep the callback short and
+    /// retry-safe. Filesystem writes survive a failed commit.
+    /// Retrying an admitted turn checks its context and skips the callback.
+    ///
+    /// # Errors
+    /// Returns a queue error if admission, preparation or commit fails.
+    pub fn queue_prepared_chat_turn(
+        &mut self,
+        turn: ChatTurn<'_>,
+        settings: &AgentSettings,
+        prepare: impl FnOnce(&crate::RunWorkspace) -> std::io::Result<()>,
+    ) -> Result<(AgentId, RunId), QueueRunError> {
+        let ChatTurn {
+            chat_id,
+            run_key,
+            prompt: task,
+            time_zone,
+            options,
+            context,
+        } = turn;
         let model = options.model;
         let tx = JournalTransaction::begin(&mut self.connection, &self.signals)?;
         if crate::workspace::chat_deleted(tx.sql(), chat_id)? {
@@ -150,7 +208,11 @@ impl WorkspaceStore {
                 [run],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            if !was_root || saved.as_deref() != Some(task) || saved_model.as_deref() != model {
+            if !was_root
+                || saved.as_deref() != Some(task)
+                || saved_model.as_deref() != model
+                || crate::journal::turn_context(tx.sql(), run)? != context
+            {
                 return Err(QueueRunError::Conflict);
             }
             if let Some(requested) = time_zone
@@ -185,7 +247,11 @@ impl WorkspaceStore {
             return Err(QueueRunError::Conflict);
         }
         let run = crate::workspace::insert_run(tx.sql(), chat_id, root, run_key, model)?;
-        admit(&tx, run, root, None, task, settings)?;
+        let tail = admit(&tx, run, root, None, task, settings)?;
+        if let Some(context) = context {
+            tx.append(run, tail, &[RunEvent::TurnContext(context)])?;
+        }
+        prepare(&crate::RunWorkspace::new(&self.state, chat_id, root))?;
         tx.commit()?;
         Ok((root, run))
     }
@@ -298,11 +364,10 @@ fn admit(
     parent: Option<AgentId>,
     task: &str,
     settings: &AgentSettings,
-) -> Result<(), JournalError> {
+) -> Result<u64, JournalError> {
     let tail = crate::journal::tail(tx.sql(), agent)?.map_or(0, |(sequence, _)| sequence);
     if tail != 0 {
-        tx.append(run, tail, &[RunEvent::RunStarted(task.to_owned())])?;
-        return Ok(());
+        return tx.append(run, tail, &[RunEvent::RunStarted(task.to_owned())]);
     }
     let mut instructions = settings.instructions.clone();
     // Older roots saved part of their instructions only in the journal.
@@ -328,8 +393,7 @@ fn admit(
                 run_details,
             },
         ],
-    )?;
-    Ok(())
+    )
 }
 
 pub(crate) fn spawn(
@@ -442,6 +506,59 @@ impl Tool for SpawnAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepared_inputs_are_bound_to_a_turn_and_skipped_on_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = WorkspaceStore::open(directory.path()).unwrap();
+        let settings = serde_json::from_value(json!({
+            "model":"test", "max_model_turns":10, "token_budget":100
+        }))
+        .unwrap();
+        let chat_id = store.create_chat().unwrap();
+        let input = json!({"source":"v1"});
+        let turn = |context| ChatTurn {
+            chat_id,
+            run_key: "prepared",
+            prompt: "Read the file",
+            time_zone: None,
+            options: ChatTurnOptions::default(),
+            context,
+        };
+        let failed = store.queue_prepared_chat_turn(turn(Some(input.clone())), &settings, |_| {
+            Err(std::io::Error::other("failed to stage input"))
+        });
+        assert!(matches!(failed, Err(QueueRunError::Prepare(_))));
+        assert!(store.chat_run_summaries(chat_id).unwrap().is_empty());
+        let accepted = store
+            .queue_prepared_chat_turn(turn(Some(input.clone())), &settings, |workspace| {
+                assert!(workspace.chat_root().ends_with(chat_id.to_string()));
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        let mut store = WorkspaceStore::open(directory.path()).unwrap();
+        let runs = store.chat_run_summaries(chat_id).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].task, "Read the file");
+        assert_eq!(runs[0].turn_context.as_ref(), Some(&input));
+        assert_eq!(
+            store
+                .queue_prepared_chat_turn(turn(Some(input)), &settings, |_| panic!(
+                    "must not repeat workspace preparation"
+                ))
+                .unwrap(),
+            accepted
+        );
+        for changed in [None, Some(json!({"source":"v2"}))] {
+            assert!(matches!(
+                store.queue_prepared_chat_turn(turn(changed), &settings, |_| panic!(
+                    "must not prepare a conflicting retry"
+                )),
+                Err(QueueRunError::Conflict)
+            ));
+        }
+    }
 
     #[test]
     fn children_inherit_the_recorded_instructions_with_their_own_catalog_and_identity() {

@@ -5,6 +5,10 @@ changes belong in the [Paperwing changelog](apps/paperwing/CHANGELOG.md).
 
 ## Unreleased
 
+- Added `WorkspaceStore::queue_prepared_chat_turn` to prepare inputs before
+  dispatch. A turn with extra context records a `turn_context` event. Use
+  a runtime that understands this event to replay those conversations.
+
 - Added `wakefold::VERSION` so hosts can report the linked runtime version.
 - Added `WorkspaceStore::saved_chat_details` to read stored titles, first
   visible prompts and active wait kinds for a page of chats in one query.

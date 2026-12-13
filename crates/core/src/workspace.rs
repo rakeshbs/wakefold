@@ -55,6 +55,13 @@ pub struct RunWorkspace {
 }
 
 impl RunWorkspace {
+    pub(crate) fn new(state: &Path, chat_id: ChatId, agent_id: AgentId) -> Self {
+        Self {
+            chat_root: state.join("workspaces").join(chat_id.to_string()),
+            agent_id,
+        }
+    }
+
     /// The shared chat directory against which artifact paths are resolved.
     pub fn chat_root(&self) -> &Path {
         &self.chat_root
@@ -529,10 +536,7 @@ impl WorkspaceStore {
         chat_id: ChatId,
         agent_id: AgentId,
     ) -> Result<RunWorkspace, WorkspaceError> {
-        let workspace = RunWorkspace {
-            chat_root: state.join("workspaces").join(chat_id.to_string()),
-            agent_id,
-        };
+        let workspace = RunWorkspace::new(state, chat_id, agent_id);
         fs::create_dir_all(
             workspace
                 .chat_root

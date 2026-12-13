@@ -357,6 +357,10 @@ impl<'a, 'db, 'skills> RunDriver<'a, 'db, 'skills> {
                 self.state.transcript.startup(instructions, run_details);
                 RunPhase::Ready
             }
+            (RunPhase::Ready, RunEvent::TurnContext(context)) => {
+                self.state.transcript.extend_user(&context)?;
+                RunPhase::Ready
+            }
             (RunPhase::Ready, RunEvent::TranscriptCompacted(snapshot)) => {
                 for name in snapshot.loaded_skill_names {
                     self.restore_skill(&name, historical)?;
