@@ -18,6 +18,8 @@ jobs:
           test -n "$rust_version"
           rustup toolchain install "$rust_version" --profile minimal --component clippy --component rustfmt
           rustup override set "$rust_version"
+      - name: Check workspace release groups
+        run: python3 tools/check_workspace.py
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Lint
