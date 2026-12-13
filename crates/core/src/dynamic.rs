@@ -543,6 +543,48 @@ mod tests {
     }
 
     #[test]
+    fn saved_chat_title_uses_the_first_visible_prompt_until_named() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = WorkspaceStore::open(directory.path()).unwrap();
+        let settings =
+            serde_json::from_value(json!({"model":"m","max_model_turns":5,"token_budget":100}))
+                .unwrap();
+        let chat = ChatId::new_v4();
+        let title = |store: &WorkspaceStore| {
+            store
+                .saved_chats(None, NonZeroUsize::MIN)
+                .unwrap()
+                .pop()
+                .unwrap()
+                .title
+        };
+        let prefix = "📘".repeat(96);
+        let (_, run) = store
+            .queue_chat_turn(chat, "first", &format!("{prefix} extra"), &settings, None)
+            .unwrap();
+        assert_eq!(title(&store).as_deref(), Some(prefix.as_str()));
+
+        let tx = JournalTransaction::begin(&mut store.connection, &store.signals).unwrap();
+        tx.append(run, 2, &[RunEvent::RunFinished("done".into())])
+            .unwrap();
+        tx.commit().unwrap();
+        store
+            .connection
+            .execute(
+                "UPDATE agent_runs SET prompt_deleted=1 WHERE run_id=?1",
+                [run],
+            )
+            .unwrap();
+        assert_eq!(title(&store), None);
+        store
+            .queue_chat_turn(chat, "next", "Visible request", &settings, None)
+            .unwrap();
+        assert_eq!(title(&store).as_deref(), Some("Visible request"));
+        store.set_chat_title(chat, "Stored title").unwrap();
+        assert_eq!(title(&store).as_deref(), Some("Stored title"));
+    }
+
+    #[test]
     fn saved_chat_input_combines_active_waits_only_within_each_chat() {
         use crate::{PendingWait, WaitOn, WakeEvent};
         use std::num::NonZeroUsize;

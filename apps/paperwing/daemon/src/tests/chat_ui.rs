@@ -112,7 +112,9 @@ async fn exercise() -> Result<(), DaemonError> {
     let client = Client::builder().no_proxy().build()?;
     let chat = wakefold::ChatId::new_v4();
     let (daemon, addr) = launch(&config, TEST).await;
-    let prompt = json!({"chat_id": chat, "run_key": "forecast", "prompt": "Compare forecasts and let me choose."});
+    let title = "📈".repeat(96);
+    let prompt =
+        json!({"chat_id": chat, "run_key": "forecast", "prompt": format!("{title} extra")});
     let started = submit(&client, addr, &prompt).await;
     let run = started["run_id"].as_i64().unwrap();
     loop {
@@ -130,11 +132,17 @@ async fn exercise() -> Result<(), DaemonError> {
     assert_eq!(before[0]["comparison"]["rows"][0]["values"][1], "3%");
     let wait = before[1]["wait_id"].as_str().unwrap();
     let listing = chat_list(&client, addr).await;
-    assert_eq!(listing[0]["latest_status"], "message");
-    assert_eq!(listing[0]["pending_action"], "choice");
+    assert_eq!(
+        listing,
+        [json!({
+            "chat_id": chat, "root_agent_id": started["agent_id"], "title": title,
+            "latest_run_id": run, "latest_status": "message", "pending_action": "choice"
+        })]
+    );
     drop(daemon);
     let (daemon, addr) = launch(&config, TEST).await;
     assert_eq!(blocks(&client, addr, chat).await?, before);
+    assert_eq!(chat_list(&client, addr).await, listing);
     for paused in [true, false] {
         client
             .post(format!("http://{addr}/chats/{chat}/runs/{run}/pause"))
