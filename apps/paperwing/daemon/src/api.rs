@@ -1,6 +1,7 @@
 //! Local HTTP endpoints and resumable journal streams.
 
 pub(crate) mod connections;
+mod uploads;
 
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
@@ -31,6 +32,7 @@ const DRAFT_INTERVAL: Duration = Duration::from_millis(40);
 
 #[derive(Clone)]
 struct AppState {
+    uploads: uploads::Uploads,
     reader: Arc<Mutex<WorkspaceStore>>,
     writer: wakefold::WorkspaceWriter,
     workspace_root: std::path::PathBuf,
@@ -118,6 +120,7 @@ pub(crate) fn router(
     let reader = WorkspaceStore::open_read_only(&runtime.state_directory)?;
     Ok(Router::new()
         .merge(connections::routes())
+        .merge(uploads::routes())
         .route(
             "/models",
             get(|State(state): State<AppState>| async move {
@@ -170,6 +173,7 @@ pub(crate) fn router(
         )
         .layer(middleware::from_fn_with_state(bearer, authorize))
         .with_state(AppState {
+            uploads: uploads::Uploads::new(runtime),
             reader: Arc::new(Mutex::new(reader)),
             writer: runtime.writer.clone(),
             workspace_root: runtime.state_directory.join("workspaces"),
@@ -546,6 +550,8 @@ async fn authorize(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StartRun {
+    #[serde(default)]
+    attachments: Vec<wakefold_chat_ui::UploadFile>,
     chat_id: ChatId,
     run_key: String,
     time_zone: Option<String>,
@@ -576,21 +582,37 @@ async fn start_run(
         .map(str::parse::<wakefold::ChatTimeZone>)
         .transpose()
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "unknown time_zone"))?;
+    let batch = state.uploads.prepare(&request).await?;
     let (agent_id, run_id) = state
         .write(move |store| {
-            store
-                .queue_chat_turn_with_options(
-                    request.chat_id,
-                    &request.run_key,
-                    &request.prompt,
+            let accepted = store
+                .queue_prepared_chat_turn(
+                    wakefold::ChatTurn {
+                        chat_id: request.chat_id,
+                        run_key: &request.run_key,
+                        prompt: &request.prompt,
+                        time_zone: zone,
+                        options: wakefold::ChatTurnOptions {
+                            model: request.model.as_deref(),
+                            replace_paused: request.replace_paused,
+                        },
+                        context: batch.as_ref().map(uploads::Batch::context),
+                    },
                     &defaults,
-                    zone,
-                    wakefold::ChatTurnOptions {
-                        model: request.model.as_deref(),
-                        replace_paused: request.replace_paused,
+                    |workspace| match &batch {
+                        Some(batch) => batch.install(workspace),
+                        None => Ok(()),
                     },
                 )
                 .map_err(|error| match error {
+                    QueueRunError::Prepare(error)
+                        if error.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        ApiError(
+                            StatusCode::BAD_REQUEST,
+                            "Upload the attachments before sending.",
+                        )
+                    }
                     QueueRunError::Conflict => ApiError(
                         StatusCode::CONFLICT,
                         "chat ID and run key already identify a different request",
@@ -606,7 +628,11 @@ async fn start_run(
                         ApiError(StatusCode::GONE, "conversation was deleted")
                     }
                     _ => ApiError::internal(error),
-                })
+                })?;
+            if let Some(batch) = batch {
+                batch.discard();
+            }
+            Ok(accepted)
         })
         .await?;
     Ok((

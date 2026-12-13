@@ -30,6 +30,8 @@ pub(crate) struct Config {
     #[serde(default)]
     allow_mcp_configuration: bool,
     pub(crate) state_directory: PathBuf,
+    #[serde(default)]
+    attachment_limits: wakefold_chat_ui::AttachmentLimits,
     #[serde(default = "default_bind")]
     pub(crate) bind: SocketAddr,
     pub(crate) remote: Option<crate::remote::RemoteConfig>,
@@ -163,6 +165,7 @@ pub(crate) struct SharedProfile {
 }
 
 pub(crate) struct Runtime {
+    pub(crate) attachment_limits: wakefold_chat_ui::AttachmentLimits,
     pub(crate) chat_models: BTreeMap<&'static str, Arc<dyn Provider>>,
     pub(crate) remote: Option<crate::remote::Remote>,
     pub(crate) state_directory: PathBuf,
@@ -377,6 +380,7 @@ impl Runtime {
         }
         Ok(Self {
             chat_models: BTreeMap::new(),
+            attachment_limits: config.attachment_limits,
             management: Arc::new(management),
             remote,
             state_directory: config.state_directory,

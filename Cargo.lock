@@ -9788,6 +9788,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "mdns-sd",
+ "mime_guess",
  "percent-encoding",
  "reqwest",
  "rmcp",

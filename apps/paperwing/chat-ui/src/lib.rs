@@ -2,6 +2,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+mod attachments;
+pub use attachments::{Attachment, AttachmentLimits, UPLOAD_CHUNK, UploadFile};
 
 /// Current unsaved output for the model request at this journal sequence.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
