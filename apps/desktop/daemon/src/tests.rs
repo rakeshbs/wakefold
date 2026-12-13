@@ -452,17 +452,6 @@ async fn http_workflow_survives_daemon_restart() {
             .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
         assert!(chats.is_empty(), "the chat cursor excludes its own row");
         let (mut socket, _) = connect_async(format!("ws://{address}/runs/{run_id}/events")).await.unwrap();
-        let mut after = 0;
-        loop {
-            let event = next_event(&mut socket).await;
-            assert_eq!(event["sequence"], after + 1);
-            after += 1;
-            if event["event"]["kind"] == "wait_started"
-                && event["event"]["data"]["on"].get("ChildOutcome").is_some()
-            {
-                break;
-            }
-        }
         let pending = loop {
             let pending = approvals(&client, address).await;
             if !pending.is_empty() {
@@ -471,15 +460,28 @@ async fn http_workflow_survives_daemon_restart() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
         assert_eq!(pending.len(), 1);
+        let review_id = pending[0]["agent_id"].as_i64().unwrap();
+        let wait = pending[0]["wait"]["id"].as_str().unwrap();
+        assert_eq!(pending[0]["wait"]["on"]["ToolApproval"]["tool_name"], "orders.review");
+
+        // The first ChildOutcome wait may be for the catalog lookup.
+        let mut after = 0;
+        loop {
+            let event = next_event(&mut socket).await;
+            assert_eq!(event["sequence"], after + 1);
+            after += 1;
+            if event["event"]["kind"] == "wait_started"
+                && event["event"]["data"]["on"]["ChildOutcome"]["from_agent_id"] == review_id
+            {
+                break;
+            }
+        }
         let listing = chat_list(&client, address).await;
         assert_eq!(listing[0]["latest_status"], "mailbox_message");
         assert_eq!(listing[0]["pending_action"], "approval");
-        let wait = pending[0]["wait"]["id"].as_str().unwrap();
-        assert_eq!(pending[0]["wait"]["on"]["ToolApproval"]["tool_name"], "orders.review");
         assert!(directory.path().join("lookup").exists());
         assert!(!directory.path().join("review").exists());
         let state = directory.path().join("state");
-        let review_id = pending[0]["agent_id"].as_i64().unwrap();
         let waiting = saved_replay(&state, id);
         assert!(waiting.iter().any(|frame| frame["agent_id"] == review_id
             && frame["event"]["kind"] == "wait_started" && frame["event"]["data"]["id"] == wait));
