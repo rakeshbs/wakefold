@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use schemars::schema_for;
 use sha2::{Digest, Sha256};
 use wakefold::{ToolContext, ToolError, ToolSpec};
+use wakefold_chat_ui::live::Timing;
 
 use super::*;
 use crate::{config::RegisteredSkill, files};
@@ -19,15 +20,27 @@ struct Create {
     html_path: String,
     /// Agent-relative path of Python code reading JSON on stdin and printing one JSON object.
     script_path: String,
+    /// Only when requested. Omit to keep refreshes manual.
+    timing: Option<Timing>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    /// Dashboard ID from dashboard.list.
+    id: String,
+    /// Exact title from dashboard.list.
+    title: String,
+    change: Change,
 }
 
 pub(crate) fn register(service: &Arc<Dashboards>) -> RegisteredSkill {
     RegisteredSkill {
         description:
             "Build a dashboard, create a live dashboard on Home from a connected read source, \
-                      or refresh a live dashboard."
+                      refresh it or schedule automatic dashboard refreshes."
                 .into(),
-        tools: [Op::Sources, Op::List, Op::Create, Op::Refresh]
+        tools: [Op::Sources, Op::List, Op::Create, Op::Refresh, Op::Schedule]
             .into_iter()
             .map(|op| Box::new(Handler(service.clone(), op)) as Box<dyn Tool>)
             .collect(),
@@ -39,6 +52,7 @@ enum Op {
     List,
     Create,
     Refresh,
+    Schedule,
 }
 struct Handler(Arc<Dashboards>, Op);
 
@@ -56,7 +70,19 @@ impl Handler {
                     .as_str()
                     .and_then(|id| id.parse().ok())
                     .ok_or(bad)?;
-                Ok(json!(self.0.refresh(id).await?))
+                Ok(json!(self.0.refresh(id, Trigger::Manual).await?))
+            }
+            Op::Schedule => {
+                let edit = Edit::deserialize(args).map_err(|_| bad)?;
+                let id = edit.id.parse().map_err(|_| {
+                    ApiError(
+                        StatusCode::BAD_REQUEST,
+                        "Copy the dashboard ID from dashboard.list.",
+                    )
+                })?;
+                Ok(json!(
+                    self.0.schedule(id, Some(&edit.title), edit.change).await?
+                ))
             }
             Op::Create => {
                 let spec = Create::deserialize(args).map_err(|_| bad)?;
@@ -131,6 +157,11 @@ impl Handler {
                     updated: 0,
                     revision: 1,
                     error: None,
+                    schedule: spec
+                        .timing
+                        .map(|timing| RefreshSchedule::new(timing, now()))
+                        .transpose()
+                        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?,
                 };
                 let manifest = Manifest {
                     dashboard,
@@ -160,8 +191,13 @@ impl Tool for Handler {
             ),
             Op::Create => ToolSpec::new(
                 "create",
-                "Test a read and an offline Python transformation and save a live dashboard on Home. One-time approval covers this fixed source and script.",
+                "Save a live dashboard on Home after a test read and offline Python transformation. Include timing only for requested automatic refreshes. Requires approval.",
                 schema_for!(Create).to_value(),
+            ),
+            Op::Schedule => ToolSpec::new(
+                "schedule",
+                "Set, replace, pause, resume or remove automatic refreshes for one existing dashboard. Requires approval.",
+                schema_for!(Edit).to_value(),
             ),
             Op::Refresh => ToolSpec::new(
                 "refresh",

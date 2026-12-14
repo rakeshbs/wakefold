@@ -4,6 +4,8 @@ Use this skill for explicit user requests to run a prompt later, repeat it, or m
 
 ## Set up a report
 
+For live dashboard refreshes, load dashboard and use dashboard.schedule when available. These run the saved Python script directly. Do not create a private report as a substitute.
+
 1. Use the time zone the user specified, otherwise the chat's local time zone. If the intended zone, frequency, time or source is ambiguous, ask a focused question. Use schedules.sources with an IANA zone to check the current local time and available actions. Filter by query when looking for a particular service. Copy one returned source object exactly. Use {"kind":"prompt"} only for work that needs no external data.
 2. Resolve relative dates to the next future occurrence in that zone. Use once, daily or weekly. The first date sets the weekday for weekly runs. Explain the limit for unsupported patterns. Never approximate an unsupported recurrence or substitute a different account.
 3. Write a self-contained prompt with the relevant criteria and stable source identifiers. Future runs cannot see this conversation or its attachments. Never include credentials. Choose a short, recognizable title. Use schedules.list to check for an existing match before creating a repeat of the same task.

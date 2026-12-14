@@ -61,7 +61,18 @@ impl Provider for Author {
                         json!({"title":"Price","source":t.value["sources"][0]["source"],"input":{"sku":"WF-318"},"html_path":"dashboard.html","script_path":"refresh.py"}),
                     )
                 }
-                "create" => ModelResponse::Final(t.value.to_string()),
+                "create" => {
+                    assert!(t.value["schedule"].is_null());
+                    call(
+                        "timer",
+                        "dashboard.schedule",
+                        json!({
+                            "id":t.value["id"],"title":"Price",
+                            "change":{"action":"set","timing":{"kind":"interval","minutes":5}}
+                        }),
+                    )
+                }
+                "timer" => ModelResponse::Final(t.value.to_string()),
                 _ => panic!("{t:?}"),
             },
             msg => panic!("{msg:?}"),
@@ -107,8 +118,20 @@ async fn create_refresh_and_recover() {
         "defaults":{"model":"test","max_model_turns":10,"token_budget":100}});
     let client = Client::builder().no_proxy().build().unwrap();
     let chat = wakefold::ChatId::new_v4();
-    for restart in [false, true] {
-        if restart {
+    let mut manifest = PathBuf::new();
+    for restart in 0..3 {
+        // Exercise a future deadline and a missed batch after downtime
+        // without sleeping for multiple refresh periods.
+        if restart > 0 {
+            let mut saved: Value =
+                serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+            let offset = if restart == 1 { 3 } else { -615 };
+            saved["dashboard"]["schedule"]["next"] =
+                json!(wakefold_chat_ui::schedules::now() + offset);
+            std::fs::write(&manifest, saved.to_string()).unwrap();
+            std::fs::write(&price, "500").unwrap();
+        }
+        if restart == 2 {
             settings["defaults"]["tool_grants"] =
                 json!({"catalog.lookup_price":"require_approval"});
         }
@@ -123,8 +146,8 @@ async fn create_refresh_and_recover() {
         let root = format!("http://{address}/live-dashboards");
         let stop = CancellationToken::new();
         let exercise = async {
-            if !restart {
-                let run = submit(&client,address,&json!({"chat_id":chat,"run_key":"create","prompt":"Create a live price dashboard"})).await;
+            if restart == 0 {
+                let run = submit(&client,address,&json!({"chat_id":chat,"run_key":"create","prompt":"Create a live price dashboard and schedule it every five minutes"})).await;
                 let approval = next_approval(&client, address, "").await;
                 assert_eq!(
                     approval["wait"]["on"]["ToolApproval"]["tool_name"],
@@ -140,22 +163,84 @@ async fn create_refresh_and_recover() {
                     .unwrap()
                     .error_for_status()
                     .unwrap();
+                let timer = next_approval(&client, address, wait).await;
+                assert_eq!(
+                    timer["wait"]["on"]["ToolApproval"]["tool_name"],
+                    "dashboard.schedule"
+                );
+                assert!(get(&client, &root).await[0]["schedule"].is_null());
+                let timer_id = timer["wait"]["id"].as_str().unwrap();
+                client
+                    .post(format!("http://{address}/approvals/{timer_id}"))
+                    .json(&json!({"approved":true}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
                 let event =
                     until_event(address, run["run_id"].as_i64().unwrap(), "run_finished").await;
                 let result: Value =
                     serde_json::from_str(event["event"]["data"].as_str().unwrap()).unwrap();
                 assert_eq!(result["revision"], 1, "{result}");
+                assert_eq!(result["schedule"]["timing"]["minutes"], 5);
             }
             let board = &get(&client, &root).await[0];
             assert_eq!(board["chat"], chat.to_string());
             let url = format!("{root}/{}", board["id"].as_str().unwrap());
             let refresh = format!("{url}/refresh");
-            if restart {
+            let schedule = format!("{url}/schedule");
+            let change = |action| client.post(&schedule).json(&json!({"action":action}));
+            if restart > 0 {
+                let current = loop {
+                    let current = get(&client, &root).await;
+                    if current[0]["schedule"]["last_attempt"].is_number()
+                        && current[0]["schedule"]["next"].as_i64().unwrap()
+                            > wakefold_chat_ui::schedules::now() + 60
+                    {
+                        break current;
+                    }
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                };
+                assert!(current[0]["schedule"]["last_attempt"].is_number());
+                assert_eq!(current[0]["error"].is_string(), restart == 2);
+                assert_eq!(get(&client, &url).await["input"], r#"{"total":1000}"#);
+                assert_eq!(current[0]["revision"], 3);
                 assert_eq!(
-                    client.post(&refresh).send().await.unwrap().status(),
-                    StatusCode::FORBIDDEN
+                    std::fs::read_to_string(dir.path().join("catalog-calls.jsonl"))
+                        .unwrap()
+                        .lines()
+                        .count(),
+                    4
                 );
+                if restart == 2 {
+                    change("remove")
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap();
+                    assert!(get(&client, &root).await[0]["schedule"].is_null());
+                    assert_eq!(
+                        client.post(&refresh).send().await.unwrap().status(),
+                        StatusCode::FORBIDDEN
+                    );
+                }
+                stop.cancel();
+                return;
             } else {
+                manifest = dir
+                    .path()
+                    .join("state/live-dashboards")
+                    .join(board["id"].as_str().unwrap())
+                    .join("dashboard.json");
+                change("pause")
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+                assert_eq!(get(&client, &root).await[0]["schedule"]["paused"], true);
                 std::fs::write(&price, "425").unwrap();
                 client
                     .post(&refresh)
@@ -169,6 +254,14 @@ async fn create_refresh_and_recover() {
                     client.post(&refresh).send().await.unwrap().status(),
                     StatusCode::UNPROCESSABLE_ENTITY
                 );
+                change("resume")
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+                let resumed = get(&client, &root).await;
+                assert_eq!(resumed[0]["schedule"], board["schedule"]);
             }
             let latest = get(&client, &url).await;
             assert_eq!(latest["input"], r#"{"total":850}"#);

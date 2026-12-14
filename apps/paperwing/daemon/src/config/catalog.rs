@@ -92,7 +92,11 @@ impl Catalog {
             (live, skills.entry("dashboard".into()))
         {
             slot.insert(crate::api::live::register(service));
-            for name in ["dashboard.create", "dashboard.refresh"] {
+            for name in [
+                "dashboard.create",
+                "dashboard.refresh",
+                "dashboard.schedule",
+            ] {
                 defaults
                     .tool_grants
                     .insert(name.into(), ToolGrant::RequireApproval);

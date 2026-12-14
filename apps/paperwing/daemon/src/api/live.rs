@@ -1,5 +1,6 @@
 //! Server-owned live dashboards. The manifest is the commit point for each
 //! refresh. Readers can keep using the previous revision during a refresh.
+mod schedule;
 mod skill;
 
 use std::collections::BTreeMap;
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::fs;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use wakefold::{ChatId, Tool};
-use wakefold_chat_ui::live::{Dashboard, Snapshot};
+use wakefold_chat_ui::live::{Change, Dashboard, RefreshSchedule, Snapshot};
 use wakefold_chat_ui::schedules::{Source, now};
 
 use super::{ApiError, AppState, connections::Manager};
@@ -40,6 +41,11 @@ const OUTPUT: ApiError = ApiError(
 const MANIFEST: &str = "dashboard.json";
 const HTML: &str = "dashboard.html";
 const SCRIPT: &str = "refresh.py";
+
+enum Trigger {
+    Manual,
+    Scheduled,
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -73,6 +79,7 @@ pub(crate) struct Dashboards {
     sandbox: Arc<Sandbox>,
     manager: Option<Arc<Manager>>,
     reads: BTreeMap<String, (Binding, Box<dyn Tool>)>,
+    changed: tokio::sync::Notify,
     // A concurrent retry gets a conflict instead of queuing another read.
     locks: std::sync::Mutex<BTreeMap<ChatId, std::sync::Weak<Mutex<()>>>>,
 }
@@ -88,6 +95,7 @@ impl Dashboards {
             sandbox,
             manager,
             reads: BTreeMap::new(),
+            changed: Default::default(),
             locks: Default::default(),
         }
     }
@@ -219,8 +227,12 @@ impl Dashboards {
             {
                 continue;
             }
-            let manifest: Manifest = read(&entry.path().join(MANIFEST)).await?;
-            list.push(manifest.dashboard);
+            match read::<Manifest>(&entry.path().join(MANIFEST)).await {
+                Ok(manifest) => list.push(manifest.dashboard),
+                Err(error) => {
+                    tracing::warn!(?error, path = ?entry.path(), "skipping unreadable dashboard")
+                }
+            }
         }
         list.sort_by_key(|d| (std::cmp::Reverse(d.updated), d.id));
         Ok(list)
@@ -240,7 +252,7 @@ impl Dashboards {
         }
         let first = self.run(&manifest, &script).await?;
         manifest.dashboard.updated = first.updated;
-        tokio::task::spawn_blocking(move || {
+        let dashboard = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let parent = dir.parent().ok_or(MISSING)?;
             std::fs::create_dir_all(parent).map_err(ApiError::internal)?;
@@ -251,16 +263,33 @@ impl Dashboards {
             save(path, "1.json", &first)?;
             save(path, MANIFEST, &manifest)?;
             std::fs::rename(path, dir).map_err(ApiError::internal)?;
-            Ok(manifest.dashboard)
+            Ok::<_, ApiError>(manifest.dashboard)
         })
         .await
-        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)??;
+        if dashboard.schedule.is_some() {
+            self.changed.notify_one();
+        }
+        Ok(dashboard)
     }
 
-    async fn refresh(&self, id: ChatId) -> Result<Dashboard> {
+    async fn refresh(&self, id: ChatId, trigger: Trigger) -> Result<Dashboard> {
         let guard = self.acquire(id)?;
         let path = self.root.join(id.to_string());
         let mut manifest: Manifest = read(&path.join(MANIFEST)).await?;
+        // A pause, replacement or another refresh may have won the lock
+        // since the clock listed this dashboard.
+        let started = now();
+        if matches!(trigger, Trigger::Scheduled)
+            && manifest
+                .dashboard
+                .schedule
+                .as_ref()
+                .and_then(RefreshSchedule::due)
+                .is_none_or(|due| due > started)
+        {
+            return Ok(manifest.dashboard);
+        }
         let result = async {
             let script = fs::read_to_string(path.join(SCRIPT))
                 .await
@@ -277,6 +306,14 @@ impl Dashboards {
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let dashboard = &mut manifest.dashboard;
+            // Record the attempt and the next due time in the same commit
+            // as the data or error. Manual refreshes leave the timer intact.
+            if matches!(trigger, Trigger::Scheduled)
+                && let Some(schedule) = &mut dashboard.schedule
+            {
+                schedule.last_attempt = Some(started);
+                schedule.advance(now().max(started));
+            }
             match result {
                 Ok(next) => {
                     dashboard.revision += 1;
@@ -357,6 +394,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/live-dashboards", get(list))
         .route("/live-dashboards/{id}", get(snapshot))
         .route("/live-dashboards/{id}/refresh", post(refresh))
+        .route("/live-dashboards/{id}/schedule", post(schedule::update))
 }
 
 async fn list(State(state): State<AppState>) -> Result<Json<Vec<Dashboard>>> {
@@ -378,7 +416,13 @@ async fn snapshot(
 }
 
 async fn refresh(State(state): State<AppState>, Path(id): Path<ChatId>) -> Result<Json<Dashboard>> {
-    Ok(Json(state.live.ok_or(MISSING)?.refresh(id).await?))
+    Ok(Json(
+        state
+            .live
+            .ok_or(MISSING)?
+            .refresh(id, Trigger::Manual)
+            .await?,
+    ))
 }
 
 #[test]

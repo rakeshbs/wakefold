@@ -440,6 +440,20 @@ async fn tick(runtime: &Runtime) -> Result<(), ApiError> {
 }
 
 pub(crate) async fn clock(runtime: &Runtime, stop: &CancellationToken) {
+    // The report clock queues model runs. Dashboard reads and Python run
+    // independently so a slow connection cannot hold up that queue.
+    #[cfg(feature = "sandbox")]
+    if let Some(boards) = &runtime.live {
+        tokio::join!(
+            report_clock(runtime, stop),
+            boards.clock(stop, runtime.max_concurrent.get())
+        );
+        return;
+    }
+    report_clock(runtime, stop).await;
+}
+
+async fn report_clock(runtime: &Runtime, stop: &CancellationToken) {
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {

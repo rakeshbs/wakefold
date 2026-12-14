@@ -37,6 +37,7 @@ fn home_follows_refresh_and_respects_history(cx: &mut TestAppContext) {
                     updated: 100,
                     revision: list.load(Ordering::SeqCst),
                     error: None,
+                    schedule: None,
                 }])
             }),
         )
