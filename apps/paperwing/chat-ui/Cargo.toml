@@ -8,3 +8,4 @@ publish = false
 [dependencies]
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
+uuid = { version = "1", features = ["serde"] }

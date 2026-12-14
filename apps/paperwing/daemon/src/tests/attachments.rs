@@ -268,6 +268,29 @@ async fn exercise() {
         std::fs::read(folder.join(attachments[index]["path"].as_str().unwrap())).unwrap()
     };
     assert_eq!(read(0), b"SECRET");
+    for (query, kind, snippet) in [
+        ("READ IT", "prompt", "Read it"),
+        ("one OF 3", "reply", "Read one of 3 files"),
+        (".xyzq", "attachment", "other.xyzq"),
+    ] {
+        let hits = search_chat(&client, address, chat, query).await;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["run_id"], run);
+        assert_eq!(hits[0]["source"]["kind"], kind);
+        assert_eq!(hits[0]["snippet"], snippet);
+    }
+    for private in [
+        "SECRET",
+        "attachments/",
+        "text/plain",
+        "artifacts.read_file",
+    ] {
+        assert!(
+            search_chat(&client, address, chat, private)
+                .await
+                .is_empty()
+        );
+    }
     assert_eq!(read(1), [0, 255, 1, 3]);
     assert!(read(2).is_empty());
     assert_eq!(

@@ -388,6 +388,27 @@ async fn next_event(socket: &mut EventSocket) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
+async fn search_chat(
+    client: &Client,
+    address: SocketAddr,
+    chat: wakefold::ChatId,
+    query: &str,
+) -> Vec<Value> {
+    let page = client
+        .post(format!("http://{address}/chats/search"))
+        .json(&json!({"query":query,"chats":[chat]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(page["resume"].is_null());
+    page["matches"].as_array().unwrap().clone()
+}
+
 async fn chat_list(client: &Client, address: SocketAddr) -> Vec<Value> {
     client
         .get(format!("http://{address}/chats"))

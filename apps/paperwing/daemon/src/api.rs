@@ -1,6 +1,7 @@
 //! Local HTTP endpoints and resumable journal streams.
 
 pub(crate) mod connections;
+mod search;
 mod uploads;
 
 use std::num::NonZeroUsize;
@@ -34,6 +35,7 @@ const DRAFT_INTERVAL: Duration = Duration::from_millis(40);
 struct AppState {
     uploads: uploads::Uploads,
     reader: Arc<Mutex<WorkspaceStore>>,
+    search_reader: Arc<Mutex<WorkspaceStore>>,
     writer: wakefold::WorkspaceWriter,
     workspace_root: std::path::PathBuf,
     defaults: Arc<wakefold::AgentSettings>,
@@ -135,6 +137,7 @@ pub(crate) fn router(
             get(|| async { Json(json!({ "service": "wakefold", "status": "ok" })) }),
         )
         .route("/chats", post(create_chat).get(saved_chats))
+        .route("/chats/search", post(search::search))
         .route("/runs", post(start_run))
         .route("/runs/{run_id}/events", get(events))
         .route("/runs/{run_id}/messages", post(post_message).get(messages))
@@ -175,6 +178,9 @@ pub(crate) fn router(
         .with_state(AppState {
             uploads: uploads::Uploads::new(runtime),
             reader: Arc::new(Mutex::new(reader)),
+            search_reader: Arc::new(Mutex::new(WorkspaceStore::open_read_only(
+                &runtime.state_directory,
+            )?)),
             writer: runtime.writer.clone(),
             workspace_root: runtime.state_directory.join("workspaces"),
             defaults: Arc::new(runtime.defaults.clone()),

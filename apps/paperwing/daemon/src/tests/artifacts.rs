@@ -484,6 +484,15 @@ async fn artifact_publication_survives_daemon_crash() {
         assert_eq!(revisions[1]["artifact_id"], artifact_id);
         assert_eq!(revisions[1]["revision"], 2);
         assert_eq!(catalog(&client, address, chat_id).await, revisions[1..]);
+        for query in ["weekly inventory", "report.csv", "inventory"] {
+            let hits = super::search_chat(&client, address, chat_id, query).await;
+            let files = hits.iter().filter(|hit| hit["source"]["kind"] == "artifact")
+                .map(|hit| &hit["source"]).collect::<Vec<_>>();
+            assert_eq!(files.len(), 2);
+            assert_eq!(files[0]["revision"], 2);
+            assert_eq!(files[1]["revision"], 1);
+            assert!(files.iter().all(|file| file["artifact_id"] == artifact_id));
+        }
         for (chat, expected_count) in [(chat_id, 2), (other_chat, 0)] {
             let versions: Vec<Value> = client
                 .get(format!("http://{address}/chats/{chat}/artifact-revisions"))
@@ -515,6 +524,8 @@ async fn artifact_publication_survives_daemon_crash() {
             .await
             .unwrap();
         assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        assert!(super::search_chat(&client, address, chat_id, "inventory").await.is_empty());
+        assert!(super::search_chat(&client, address, chat_id, "Published both").await.is_empty());
         assert!(catalog(&client, address, chat_id).await.is_empty());
         assert_eq!(
             download(&client, address, chat_id, artifact_id, 2).await.status(),
