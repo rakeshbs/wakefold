@@ -85,12 +85,14 @@ Forget the definition and verify it leaves future prompts.
 
 ### 4. Refresh dashboards on Home
 
-- [ ] Use the scheduler from milestone 2 to refresh a dashboard from a
-  connected source. Publish each successful update as a new revision of
-  the same artifact. Keep the last good snapshot visible on failure.
-- [ ] Show data freshness, changes since the previous refresh and a link
-  to the source run. Update pins that follow the latest revision and leave
-  fixed pins untouched. Send user-defined threshold alerts to the inbox.
+- [x] Create a [live dashboard](README.md#live-dashboards) in chat with
+  one connected read and an agent-generated Python refresh script.
+  Refresh from Home or chat, show freshness and the source chat, browse
+  older revisions and keep the last good snapshot visible on failure.
+- [ ] Use the scheduler from milestone 2 for automatic refreshes. Support
+  pins that follow the latest revision or stay on a fixed revision.
+- [ ] Show changes since the previous refresh, link to the source run
+  and send user-defined threshold alerts to the inbox.
 
 **Demo** — Pin the ticket dashboard, change the source and refresh. Verify
 the new total and the increase against the source rows. Revoke access and

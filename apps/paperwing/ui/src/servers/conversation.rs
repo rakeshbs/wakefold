@@ -952,6 +952,24 @@ impl Servers {
         let arguments = tool.get("arguments")?;
         let (heading, args, accept) = match self.schedule_approval(name, arguments) {
             Some(preview) => preview,
+            None if name == "dashboard.create" => (
+                "Create a live dashboard on Home".to_owned(),
+                format!(
+                    "Read this source and run the Python script offline. {} will save the query, script, view and snapshots for future manual refreshes.\n\n{}",
+                    self.active.name,
+                    serde_json::to_string_pretty(arguments).ok()?
+                ),
+                "Create dashboard",
+            ),
+            None if name == "dashboard.refresh" => (
+                "Refresh a live dashboard".to_owned(),
+                format!(
+                    "Run the saved query and Python script once on {}. Keep earlier snapshots.\n\n{}",
+                    self.active.name,
+                    serde_json::to_string_pretty(arguments).ok()?
+                ),
+                "Refresh now",
+            ),
             None => (
                 name.to_owned(),
                 serde_json::to_string_pretty(arguments).ok()?,

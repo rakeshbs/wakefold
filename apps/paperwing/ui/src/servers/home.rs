@@ -1,5 +1,6 @@
 //! A desktop-local collection of files and links to live and published work.
 
+mod live;
 mod pins;
 mod preview;
 mod thumbnail;
@@ -18,6 +19,7 @@ pub(super) struct Home {
     pins: Vec<Pin>,
     options: Option<Uuid>,
     preview: Option<OpenPreview>,
+    live: live::Live,
     thumbnails: std::collections::HashMap<Uuid, thumbnail::TilePreview>,
 }
 
@@ -39,6 +41,7 @@ impl Home {
             pins: Vec::new(),
             options: None,
             preview: None,
+            live: Default::default(),
             thumbnails: Default::default(),
         };
         home.reload();
@@ -59,12 +62,16 @@ impl Home {
 
     pub(super) fn leave(&mut self) {
         self.visible = false;
+        self.live = Default::default();
         self.options = None;
         self.preview = None;
         self.thumbnails.clear();
     }
 
     pub(super) fn document(&self) -> Option<Arc<HtmlDocument>> {
+        if let Some(document) = self.live.document() {
+            return Some(document);
+        }
         match self.preview.as_ref()?.result.as_ref()? {
             Ok(Preview::Html(document, _)) => Some(document.clone()),
             _ => None,
@@ -106,6 +113,7 @@ impl Servers {
         self.home.reload();
         self.home.thumbnails.clear();
         self.home.visible = true;
+        self.watch_live(cx);
         self.mcp = None;
         self.connections = None;
         self.form = None;
@@ -362,6 +370,7 @@ impl Servers {
         let Some(pin) = self.home.pins.iter().find(|pin| pin.id == id) else {
             return;
         };
+        self.home.live.close();
         let source = pin.source.clone();
         let server = source.origin().map(|origin| origin.server.as_str());
         let profile = server.and_then(|server| self.profile_for_pin(server));

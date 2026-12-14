@@ -137,6 +137,36 @@ completed reports. **Enable notifications** opts in for this server on
 this desktop. Delivery depends on operating system permissions. Reconnect
 to catch up in the inbox.
 
+## Live dashboards
+
+Ask in chat, for example, “Create a live dashboard from the Tickets tab
+of this connected Google Sheet. Show open tickets by priority and the
+oldest unresolved ticket.” Include the sheet URL and range. Review the
+source, query and workspace file paths before choosing **Create dashboard**.
+
+On the selected server, go to **Home → Live dashboards**. Select a title
+to open or collapse it. **Refresh now** reads the source once and runs
+the saved Python script without a model call. You can also ask for a
+refresh in chat and approve it there. **Previous** lets you inspect older
+data. **Latest** follows new revisions again. Home checks for new versions
+while open. Source refreshes are manual.
+
+The [dashboard skill](daemon/skills/dashboard/live.md) needs a sandbox
+and one eligible connected read. The daemon accepts supported read actions
+granted in Connections, such as `googlesheets.get_values`, and configured
+MCP tools marked `readOnlyHint`. Actions requiring separate approval on
+every read are excluded. An uploaded spreadsheet is a static copy.
+
+The daemon saves the fixed read arguments, HTML, Python and successful
+data snapshots under `live-dashboards/` in its state directory, independently
+of the source chat and desktop pins. It checks access before each read.
+The offline Python process receives up to 4 MiB of source JSON on stdin
+and returns one JSON object up to 1 MiB on stdout. It has no chat workspace
+or connection credentials. A failed read, Python error or change in top-level
+output keys or types leaves the last good revision on Home with an error.
+Revoking source access prevents future reads. Existing snapshots remain
+available to clients with access to the daemon.
+
 ## Where changes belong
 
 - [UI](ui) handles rendering, interaction, connection settings and local

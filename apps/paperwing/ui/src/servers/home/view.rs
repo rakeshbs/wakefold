@@ -78,6 +78,7 @@ impl Servers {
             .w_full()
             .p(px(space::XL))
             .gap(px(space::LG))
+            .children(self.live_section(cx))
             .child(recent)
             .child(heading(colors, "Pinned files", text::TITLE).mt_2())
             .when_some(self.home.error.clone(), |page, error| {

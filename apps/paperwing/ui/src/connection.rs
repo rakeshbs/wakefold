@@ -479,6 +479,12 @@ impl Daemon {
         }
         Ok(response)
     }
+    pub(crate) async fn refresh_dashboard(&self, id: Uuid) -> Result<()> {
+        let url = self.url.join(&format!("live-dashboards/{id}/refresh"))?;
+        self.mutate(self.http.post(url).timeout(Duration::from_secs(180)))
+            .await?;
+        Ok(())
+    }
     pub(crate) async fn create_schedule(
         &self,
         spec: &wakefold_chat_ui::schedules::Spec,

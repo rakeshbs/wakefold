@@ -96,6 +96,9 @@ impl Servers {
             );
         }
         if changes.reconnected {
+            if self.home.visible {
+                self.watch_live(cx);
+            }
             if self.mcp.as_ref().is_some_and(|m| m.editor.is_none()) {
                 self.reload_mcp(cx);
             }
