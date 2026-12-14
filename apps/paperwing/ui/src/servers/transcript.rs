@@ -2,40 +2,66 @@
 use super::Run;
 use gpui::{ListAlignment, ListOffset, ListState, Pixels, px};
 use std::{cell::Cell, collections::BTreeMap};
+use wakefold_chat_ui::search::Source;
 
 pub(super) struct Turn {
     pub root: usize,
     pub children: Vec<usize>,
 }
+#[derive(Clone, Copy)]
+enum ScrollTo {
+    Latest,
+    Turn(usize),
+}
+
 pub(super) struct Transcript {
     pub list: ListState,
     pub turns: Vec<Turn>,
-    follow: Cell<bool>,
+    pub pending_hit: Option<(i64, Source)>,
+    pub matched_turn: Option<i64>,
+    scroll_to: Cell<Option<ScrollTo>>,
 }
 impl Default for Transcript {
     fn default() -> Self {
         Self {
             list: ListState::new(0, ListAlignment::Top, px(200.)).measure_all(),
             turns: Vec::new(),
-            follow: Cell::new(true),
+            pending_hit: None,
+            matched_turn: None,
+            scroll_to: Cell::new(Some(ScrollTo::Latest)),
         }
     }
 }
 impl Transcript {
+    pub fn reveal(&mut self, runs: &[Run], id: i64) {
+        // A file can be published by a child agent within the matching turn.
+        if let Some((item_ix, turn)) = self.turns.iter().enumerate().find(|(_, turn)| {
+            runs[turn.root].run_id == id || turn.children.iter().any(|&i| runs[i].run_id == id)
+        }) {
+            self.matched_turn = Some(runs[turn.root].run_id);
+            self.scroll_to.set(Some(ScrollTo::Turn(item_ix)));
+        }
+    }
+
     pub fn follow_latest(&self) {
-        self.follow.set(true);
+        self.scroll_to.set(Some(ScrollTo::Latest));
     }
     pub fn follow_if_near_bottom(&self) {
         let remaining =
             self.list.max_offset_for_scrollbar().y + self.list.scroll_px_offset_for_scrollbar().y;
-        if remaining < px(100.) {
+        // An unmeasured list also looks close to the bottom. Preserve a
+        // pending search jump until the first layout has consumed it.
+        if remaining < px(100.) && self.scroll_to.get().is_none() {
             self.follow_latest();
         }
     }
     pub fn apply_follow(&self) {
-        if self.follow.replace(false) {
+        if let Some(target) = self.scroll_to.take() {
             self.list.scroll_to(ListOffset {
-                item_ix: self.turns.len(),
+                item_ix: match target {
+                    ScrollTo::Latest => self.turns.len(),
+                    ScrollTo::Turn(index) => index,
+                },
                 offset_in_item: Pixels::ZERO,
             });
         }

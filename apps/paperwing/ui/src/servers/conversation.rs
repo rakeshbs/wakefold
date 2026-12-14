@@ -1824,6 +1824,25 @@ impl Servers {
                             .w_full()
                             .min_w_0()
                             .max_w(px(CHAT_WIDTH))
+                            .when(
+                                server.conversation.transcript.matched_turn == Some(root.run_id),
+                                |turn| {
+                                    let id = root.run_id;
+                                    let colors = crate::theme::palette(cx);
+                                    turn.debug_selector(move || format!("matched-turn-{id}"))
+                                        .relative()
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .left(-px(8.))
+                                                .top_0()
+                                                .bottom_0()
+                                                .w(px(3.))
+                                                .rounded_full()
+                                                .bg(rgb(colors.accent)),
+                                        )
+                                },
+                            )
                             .child(server.turn(
                                 root,
                                 &children,
@@ -3943,6 +3962,47 @@ mod tests {
             second.iter().map(|child| child.run_id).collect::<Vec<_>>(),
             [4]
         );
+    }
+
+    #[gpui::test]
+    fn a_search_hit_overrides_bottom_follow_on_open_and_in_the_current_chat(
+        cx: &mut TestAppContext,
+    ) {
+        use wakefold_chat_ui::search::Source;
+        let dir = tempfile::tempdir().unwrap();
+        let chat = Uuid::new_v4();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let path = dir.path().join("settings.json");
+            let mut server = Servers::with_settings(Runtime::new().unwrap(), Some(path), cx);
+            server.load = None;
+            server.open_search_hit(chat, 8, Source::Reply, cx);
+            assert!(server.conversation.transcript.pending_hit.is_some());
+            server.apply(snapshot((1..=50).map(run).collect()), cx);
+            server
+        });
+        cx.simulate_resize(size(px(1180.), px(745.)));
+        cx.run_until_parked();
+        let list = cx.update(|_, app| view.read(app).conversation.transcript.list.clone());
+        assert_eq!(list.logical_scroll_top().item_ix, 7);
+        assert!(cx.debug_bounds("matched-turn-8").is_some());
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                s.open_panel(Panel::Artifacts, cx);
+                s.open_search_hit(chat, 21, Source::Prompt, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|_, app| view.read(app).dock.active.is_none()));
+        assert_eq!(list.logical_scroll_top().item_ix, 20);
+        assert!(cx.debug_bounds("matched-turn-21").is_some());
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                s.apply(snapshot((1..=51).map(run).collect()), cx);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(list.logical_scroll_top().item_ix, 20);
     }
 
     #[gpui::test]

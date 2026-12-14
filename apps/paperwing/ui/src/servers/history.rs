@@ -2,6 +2,7 @@
 use super::conversation::ChatDeletionFrame;
 use super::*;
 use crate::theme::Palette;
+mod search;
 
 pub(super) struct History {
     query: Entity<TextInput>,
@@ -9,6 +10,7 @@ pub(super) struct History {
     pub(super) searching: bool,
     filter: Filter,
     limit: usize,
+    results: search::Results,
 }
 
 const PAGE: usize = 50;
@@ -19,6 +21,16 @@ enum Filter {
     All,
     Attention,
     Completed,
+}
+
+impl Filter {
+    fn includes(self, chat: &SavedChat) -> bool {
+        match self {
+            Self::All => true,
+            Self::Attention => chat.group() == Group::Attention,
+            Self::Completed => chat.is_completed(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -133,13 +145,21 @@ impl Servers {
         self.connections = None;
         self.form = None;
         self.save = None;
-        let query = cx.new(|cx| TextInput::with_placeholder("Search chats…", cx));
-        cx.observe(&query, |s, _, cx| {
-            if let Some(history) = &mut s.history {
+        let query =
+            cx.new(|cx| TextInput::with_placeholder("Search titles, messages and file names…", cx));
+        let mut previous = String::new();
+        cx.observe(&query, move |s, input, cx| {
+            let text = input.read(cx).text().trim();
+            if let Some(history) = &mut s.history
+                && history.query == input
+                && text != previous
+            {
+                previous = text.to_owned();
                 history.scroll.set_offset(Default::default());
                 history.limit = PAGE;
+                s.refresh_search(cx);
+                cx.notify();
             }
-            cx.notify();
         })
         .detach();
         self.history = Some(History {
@@ -148,6 +168,7 @@ impl Servers {
             searching: false,
             filter: Filter::All,
             limit: PAGE,
+            results: Default::default(),
         });
         cx.notify();
     }
@@ -189,24 +210,29 @@ impl Servers {
                                 history.filter = filter;
                                 history.limit = PAGE;
                                 history.scroll.set_offset(Default::default());
+                                s.refresh_search(cx);
                                 cx.notify();
                             }
                         }))
                     })))
                 },
             );
-        let mut matches = self.chats_with_deletions(cx).into_iter().filter(|chat| {
+        let matches = self.chats_with_deletions(cx).into_iter().filter(|chat| {
             let title = chat.title.as_deref().unwrap_or("Empty chat");
-            (query.is_empty() || title.to_lowercase().contains(&query))
-                && match history.filter {
-                    Filter::All => true,
-                    Filter::Attention => chat.group() == Group::Attention,
-                    Filter::Completed => chat.is_completed(),
-                }
+            history.filter.includes(chat)
+                && (query.is_empty()
+                    || (!self.chat_deleting(chat.chat_id)
+                        && (title.to_lowercase().contains(&query)
+                            || history.results.hits.contains_key(&chat.chat_id))))
         });
         let mut rows = column().w_full().max_w(px(1040.)).px_6().pb_6();
         let mut shown = 0;
-        for chat in matches.by_ref().take(history.limit) {
+        let mut more = false;
+        for chat in matches {
+            if shown >= history.limit {
+                more = true;
+                break;
+            }
             let deletion = self.chat_deletion_frame(chat.chat_id, window, cx);
             let remaining = deletion.as_ref().map_or(1., |frame| frame.remaining);
             rows = rows.child(
@@ -234,9 +260,22 @@ impl Servers {
                         },
                     ),
             );
-            shown += 1;
+            if let Some(hits) = history.results.hits.get(&chat.chat_id) {
+                for hit in hits {
+                    if shown >= history.limit {
+                        more = true;
+                        break;
+                    }
+                    rows = rows.child(search::result_row(hit, colors, cx));
+                    shown += 1;
+                }
+            } else {
+                shown += 1;
+            }
         }
-        if shown == 0 {
+        if let Some(message) = history.results.message() {
+            rows = rows.child(label(message, text::UI, colors.muted).py_4());
+        } else if shown == 0 {
             rows = rows.child(
                 chat_label(
                     "empty-history",
@@ -250,7 +289,8 @@ impl Servers {
                 )
                 .py_4(),
             );
-        } else if matches.next().is_some() {
+        }
+        if more || history.results.has_more() {
             rows = rows.child(
                 action(colors, "more-chats", "Show more", false)
                     .mt_3()
@@ -258,6 +298,7 @@ impl Servers {
                     .on_click(cx.listener(|s, _, _, cx| {
                         if let Some(history) = &mut s.history {
                             history.limit += PAGE;
+                            s.load_search_page(false, cx);
                             cx.notify();
                         }
                     })),

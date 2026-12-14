@@ -103,6 +103,51 @@ pub(crate) fn unconfirmed_runs(
 }
 
 #[tokio::test]
+async fn chat_search_handles_older_servers_and_rejects_invalid_pages() -> Result<()> {
+    use axum::{Json, Router, http::StatusCode, routing::post};
+    use wakefold_chat_ui::search::SearchRequest;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let client = http_fixture(listener.local_addr()?)?;
+    let chat = Uuid::new_v4();
+    let router = Router::new().route(
+        "/chats/search",
+        post(move |Json(q): Json<SearchRequest>| async move {
+            let mut hit = json!({"chat_id":chat,"run_id":1,"source":{"kind":"reply"},
+            "snippet":"📘","highlight":{"start":0,"end":4}});
+            let mut cursor = Value::Null;
+            match q.query.as_str() {
+                "legacy" => return (StatusCode::METHOD_NOT_ALLOWED, Json(Value::Null)),
+                "forbidden" => return (StatusCode::FORBIDDEN, Json(Value::Null)),
+                "foreign" => hit["chat_id"] = json!(Uuid::new_v4()),
+                "utf8" => hit["highlight"]["end"] = json!(2),
+                "stuck" => cursor = json!({"chat_id":chat,"before_run":q.before_run}),
+                _ => {}
+            }
+            (
+                StatusCode::OK,
+                Json(json!({"matches":[hit],"resume":cursor})),
+            )
+        }),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let search = |query: &str| {
+        client.search_chats(SearchRequest {
+            query: query.into(),
+            chats: vec![chat],
+            before_run: Some(5),
+        })
+    };
+    assert!(search("legacy").await?.is_none());
+    for query in ["foreign", "forbidden", "utf8", "stuck"] {
+        assert!(search(query).await.is_err(), "{query}");
+    }
+    assert_eq!(search("📘").await?.unwrap().matches[0].snippet, "📘");
+    task.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn dashboard_refresh_reports_recovery_and_propagates_watcher_errors() -> Result<()> {
     use axum::{Router, http::StatusCode, routing::get};
 

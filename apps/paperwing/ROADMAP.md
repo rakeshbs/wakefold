@@ -27,9 +27,10 @@ Reusable agents build on the instructions and permissions saved in projects.
 - [x] **Recover interrupted sends.** Keep the draft on failure, resume from
   confirmed offsets, verify SHA-256 and bind retries to one turn. Require
   a new request for changed files. See the [restart test](daemon/src/tests/attachments.rs).
-- [ ] **Search beyond titles.** Search visible prompts, replies, attachment
-  names and artifact names on the selected server. Show matching snippets
-  and jump to the exact turn or revision. Exclude deleted chats.
+- [x] **[Search beyond titles](README.md#search-chats).** Search visible
+  prompts, replies, attachment names and artifact names on the selected
+  server. Open a highlighted snippet to jump to its turn or revision.
+  Exclude deleted chats.
 
 **Demo** — Drop a CSV into a remote chat and ask for a breakdown by issue.
 Disconnect after the server accepts the send, then retry. Verify one

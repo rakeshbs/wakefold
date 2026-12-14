@@ -10,6 +10,7 @@ struct SnapshotChanges {
     cards_changed: bool,
     published: BTreeMap<i64, u64>,
     reconnected: bool,
+    search_changed: bool,
 }
 
 impl Servers {
@@ -53,6 +54,8 @@ impl Servers {
         };
         let reconnected = !matches!(self.status, Status::Connected);
         chats.sort_by_key(|chat| std::cmp::Reverse(chat.latest_run_id));
+        let search_changed =
+            self.history.is_some() && (reconnected || chats != self.chats || artifacts_changed);
         self.chats = chats;
         let previous_runs = std::mem::replace(&mut self.runs, runs);
         self.conversation.prune_live_reply(&self.runs);
@@ -65,6 +68,7 @@ impl Servers {
             cards_changed: approvals_changed || artifacts_changed,
             published,
             reconnected,
+            search_changed,
         }
     }
 
@@ -120,6 +124,10 @@ impl Servers {
         }
         self.sync_google_docs(cx);
         self.sync_artifact_review(cx);
+        self.reveal_search_hit(cx);
+        if changes.search_changed {
+            self.refresh_search(cx);
+        }
         if changes.runs_changed {
             self.sync_children(cx);
         }

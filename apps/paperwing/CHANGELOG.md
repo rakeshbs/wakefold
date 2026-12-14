@@ -5,6 +5,10 @@ This log covers the app, daemon and shared chat types. The
 
 ## Unreleased
 
+- [Search chats](README.md#search-chats) on the selected server by
+  message, reply, attachment name or artifact name. Follow a highlighted
+  result to its turn or open a specific artifact revision.
+
 - Attach multiple files of any format to a message, inspect the destination
   and transfer progress, and resume interrupted uploads. The agent gets
   workspace file metadata with each turn. See [attachment limits and

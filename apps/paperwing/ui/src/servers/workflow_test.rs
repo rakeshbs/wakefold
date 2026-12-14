@@ -166,6 +166,14 @@ fn send_in_new_chat(view: &Entity<Servers>, cx: &mut VisualTestContext, prompt: 
     cx.simulate_input(prompt);
     cx.simulate_keystrokes("enter");
 }
+
+fn search(cx: &mut VisualTestContext, query: &str, expected: &'static str) {
+    click(cx, "search-chats");
+    cx.simulate_input(query);
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(250));
+    wait_control(cx, expected);
+}
 fn ids(s: &Servers) -> Value {
     json!({"chat":s.chat,"tree":s.runs.iter().take(3).map(|r|(r.agent_id,r.run_id,r.spawned_by_run_id)).collect::<Vec<_>>()})
 }
@@ -555,6 +563,15 @@ fn manage_mcp_and_download_revisions(cx: &mut TestAppContext) {
             format!("item,quantity\nnotebook,{quantity}\n")
         );
     }
+    click(cx, "new-chat");
+    wait(&view, cx, "blank chat", Servers::can_send);
+    search(cx, "REPORT.csv", "search-artifact-1-1");
+    assert!(cx.debug_bounds("search-artifact-1-2").is_some());
+    click(cx, "search-artifact-1-1");
+    wait(&view, cx, "searched revision", |s| {
+        s.dock.active == Some(Panel::File(1, 1))
+            && s.dock.preview_text(1, 1) == Some("item,quantity\nnotebook,4\n")
+    });
 }
 
 #[gpui::test]
@@ -787,6 +804,31 @@ fn send_binary_attachments(cx: &mut TestAppContext) {
     until_file(&d.join("listen"), &mut restarted).unwrap();
     wait(&servers, cx, "daemon returned", Servers::can_send);
     cx.update(|_, app| check(servers.read(app)));
+    click(cx, "new-chat");
+    wait(&servers, cx, "blank chat", Servers::can_send);
+    search(cx, "ONE of 2", "search-reply-1");
+    click(cx, "search-reply-1");
+    wait_control(cx, "matched-turn-1");
+    cx.update(|_, app| check(servers.read(app)));
+    search(cx, "sales.xlsx", "search-attachment-1-1");
+    click(cx, "search-attachment-1-1");
+    wait_control(cx, "sent-attachment-1-1");
+    search(cx, "Read the", "search-prompt-1");
+    click(cx, "clear-history-search");
+    assert!(cx.debug_bounds("search-prompt-1").is_none());
+    search(cx, "one of 2", "search-reply-1");
+    cx.update(|_, app| {
+        servers.update(app, |s, cx| {
+            s.connect(
+                Profile::remote("Other server", "https://other.example:8700").unwrap(),
+                cx,
+            );
+            assert!(s.history.is_none() && s.chats.is_empty());
+            assert!(s.conversation.transcript.matched_turn.is_none());
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("search-reply-1").is_none());
 }
 
 #[gpui::test]

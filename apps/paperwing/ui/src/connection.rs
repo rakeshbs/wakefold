@@ -564,6 +564,45 @@ impl Daemon {
         }
         Ok(all)
     }
+    pub(crate) async fn search_chats(
+        &self,
+        request: wakefold_chat_ui::search::SearchRequest,
+    ) -> Result<Option<wakefold_chat_ui::search::SearchPage>> {
+        let response = self
+            .post(self.url.join("chats/search")?, json!(request))
+            .await;
+        // An older daemon may match the chat deletion route and return 405.
+        let response = match response {
+            Err(e)
+                if e.downcast_ref::<reqwest::Error>()
+                    .and_then(|e| e.status())
+                    .is_some_and(|status| matches!(status.as_u16(), 404 | 405)) =>
+            {
+                return Ok(None);
+            }
+            other => other?,
+        };
+        let page: wakefold_chat_ui::search::SearchPage = response.json().await?;
+        for hit in &page.matches {
+            ensure!(
+                request.chats.contains(&hit.chat_id)
+                    && hit.snippet.get(hit.highlight.clone()).is_some(),
+                "Invalid chat search result"
+            );
+        }
+        if let Some(cursor) = &page.resume {
+            ensure!(
+                request.chats.contains(&cursor.chat_id)
+                    && cursor.before_run > 0
+                    && (request.chats.first() != Some(&cursor.chat_id)
+                        || request
+                            .before_run
+                            .is_none_or(|before| cursor.before_run < before)),
+                "Invalid chat search cursor"
+            );
+        }
+        Ok(Some(page))
+    }
     async fn snapshot(&self, chat: Option<Uuid>) -> Result<Update> {
         let (chats, approvals, (runs, artifacts)) =
             tokio::try_join!(self.chats(), self.get("approvals"), async {

@@ -66,6 +66,24 @@ after 24 hours of inactivity. Update both the desktop and daemon before
 using attachments. Older runtimes cannot replay the new `turn_context`
 event in chats that contain attachments.
 
+## Search chats
+
+Choose **Search** or type in **History**. Paperwing checks chat titles
+immediately and asks the selected daemon to find matching messages,
+attachment names, and the titles and file names of published artifact
+revisions. The **Needs attention** and **Completed** filters apply to
+both titles and content.
+
+Click a highlighted excerpt to jump to its turn. Click an artifact match
+to open the listed revision, even if a newer version exists. **Show more**
+continues the search. Switching servers clears the query and results.
+
+Message and file name searches accept up to 256 characters. They ignore
+case and treat repeated spaces and line breaks as a single space. Search
+uses saved chat messages and file labels. It skips deleted chats, hidden
+messages, child-agent conversations, tool logs and file contents. Older
+daemons still support title search.
+
 ## Where changes belong
 
 - [UI](ui) handles rendering, interaction, connection settings and local
