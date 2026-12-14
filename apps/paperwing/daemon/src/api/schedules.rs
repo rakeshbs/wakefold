@@ -518,6 +518,13 @@ mod tests {
             StatusCode::CONFLICT
         );
         book.control(id, Command::Pause, first + 3 * day).unwrap();
+        let mut store = WorkspaceStore::open(root.path()).unwrap();
+        let settings: AgentSettings =
+            serde_json::from_value(json!({"model":"test","max_model_turns":3,"token_budget":100}))
+                .unwrap();
+        book.tick(&mut store, &settings, None, first + 5 * day)
+            .unwrap();
+        assert_eq!(book.entries.lock().unwrap()[0].history.len(), 4);
         book.control(id, Command::Resume, first + 5 * day).unwrap();
         assert_eq!(book.entries.lock().unwrap()[0].next, Some(first + 6 * day));
         book.control(id, Command::Cancel, first + 5 * day).unwrap();

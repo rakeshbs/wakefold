@@ -869,6 +869,10 @@ mod tests {
         let reads = Arc::new(AtomicUsize::new(0));
         let connector = Router::new()
             .route("/mcp", post(mcp))
+            .route("/v1/connections", get(async || Json(json!({
+                "data":[{"id":"account","alias":"work","service":"googledocs","authType":"oauth2",
+                    "status":"active","displayName":"Work"}],
+            }))))
             .route("/v1/connections/by-id/account", get(async || Json(json!({
                 "data":{"id":"account","alias":"work","service":"googledocs","authType":"oauth2",
                         "status":"active","displayName":"Work"},
@@ -964,6 +968,39 @@ mod tests {
                 "account":"account", "action":action, "input":{"title":"Notes"},
             })
         };
+        let report = Execute(
+            manager.clone(),
+            Some(Scope {
+                account: "account".into(),
+                action: crate::google_docs::READ_ACTION.into(),
+            }),
+        );
+        let sources = manager.report_sources().await.unwrap();
+        assert_eq!(
+            sources,
+            [Source::Connection {
+                account: "account".into(),
+                action: crate::google_docs::READ_ACTION.into(),
+                label: "Work".into()
+            }]
+        );
+        assert!(sources[0].known_read());
+        assert!(
+            report
+                .call(&args("googledocs.create_document"))
+                .await
+                .is_err()
+        );
+        let mut other = args(crate::google_docs::READ_ACTION);
+        other["account"] = json!("other");
+        assert!(
+            report
+                .call(&other)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("outside")
+        );
         let created = execute.call(&args("create_document")).await.unwrap();
         assert_eq!(created["data"]["documentId"], "doc-1");
         for action in ["update_document_batch", "arxiv.create_document"] {
@@ -972,6 +1009,16 @@ mod tests {
                 "This account action has not been granted in Paperwing Connections."
             );
         }
+        manager.grants.records.lock().await.clear();
+        assert!(manager.report_sources().await.unwrap().is_empty());
+        assert!(
+            report
+                .call(&args(crate::google_docs::READ_ACTION))
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("not been granted")
+        );
         server.abort();
         connector_task.abort();
     }

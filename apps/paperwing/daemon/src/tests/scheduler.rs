@@ -191,6 +191,15 @@ async fn a_failed_run_does_not_interrupt_another_agents_tool() {
 
 #[tokio::test]
 async fn scheduled_report_survives_approval_restart_and_runs_once() {
+    exercise_report(false).await;
+}
+
+#[tokio::test]
+async fn weekly_report_runs_without_the_desktop_and_resumes_after_restart() {
+    exercise_report(true).await;
+}
+
+async fn exercise_report(automatic: bool) {
     use wakefold_chat_ui::schedules::{local_time, now};
     let directory = tempfile::tempdir().unwrap();
     let config = directory.path().join("wakefold.json");
@@ -205,6 +214,23 @@ async fn scheduled_report_survives_approval_restart_and_runs_once() {
     let client = Client::builder().no_proxy().build().unwrap();
     let id = ChatId::new_v4();
     let manual = json!({"action":"run", "request":ChatId::new_v4()});
+    let first = if automatic { now() - 120 } else { now() + 3600 };
+    let spec = json!({"id":id, "title":"Weekly report", "prompt":"Read the fixture",
+        "calendar":{"cadence":"weekly", "start":local_time(first,"UTC"), "zone":"UTC"},
+        "source":{"kind":"tool", "name":"fixture.work"}});
+    if automatic {
+        // Restore a calendar due two minutes ago. No client submits a run.
+        let state = directory.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("schedules.json"),
+            json!([{
+                "spec":spec, "history":[], "status":"active", "next":first-first%60,
+            }])
+            .to_string(),
+        )
+        .unwrap();
+    }
     let mut approval = None;
     for restart in [false, true] {
         let skills = BTreeMap::from([(
@@ -226,10 +252,7 @@ async fn scheduled_report_survives_approval_restart_and_runs_once() {
         let control = format!("{url}/{id}");
         let daemon = server::serve(listener, runtime, stop.clone());
         let exercise = async {
-            if !restart {
-                let spec = json!({"id":id, "title":"Weekly report", "prompt":"Read the fixture",
-                    "calendar":{"cadence":"weekly", "start":local_time(now()+3600,"UTC"), "zone":"UTC"},
-                    "source":{"kind":"tool", "name":"fixture.work"}});
+            if !restart && !automatic {
                 let mut denied = spec.clone();
                 denied["source"]["name"] = json!("agents.spawn");
                 assert_eq!(
@@ -260,6 +283,8 @@ async fn scheduled_report_survives_approval_restart_and_runs_once() {
                         .error_for_status()
                         .unwrap();
                 }
+            }
+            if !restart {
                 approval = Some(next_approval(&client, address, "").await);
                 assert_eq!(tool.calls.load(Ordering::Relaxed), 0);
             } else {
@@ -303,6 +328,10 @@ async fn scheduled_report_survives_approval_restart_and_runs_once() {
                     assert_eq!(data[0]["status"], "paused");
                     let history = data[0]["history"].as_array().unwrap();
                     assert_eq!(history.len(), 1);
+                    assert_eq!(history[0]["manual"].is_null(), automatic);
+                    if automatic {
+                        assert_eq!(data[0]["next"], first - first % 60 + 7 * 86400);
+                    }
                     if history[0]["state"] == "completed" {
                         assert!(history[0]["run_id"].is_number());
                         break;
