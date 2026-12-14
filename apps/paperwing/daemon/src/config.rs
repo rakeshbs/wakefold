@@ -369,19 +369,25 @@ impl Runtime {
         )
         .await?;
         let mut defaults = config.defaults;
+        // The workspace lock is held. Chat tools, HTTP and the calendar clock
+        // must serialize schedule changes on this same registered writer.
+        let writer = wakefold::WorkspaceWriter::open(&config.state_directory)?;
+        let schedule_skill = crate::api::schedules::skill::skill(
+            schedules.clone(),
+            writer.clone(),
+            connections.clone(),
+        );
         let catalog = Catalog::build(
             skills,
             &mut defaults,
             publish,
             connections.as_ref(),
+            schedule_skill,
             #[cfg(feature = "sandbox")]
             sandbox.as_ref(),
         )?;
         management.capture_catalog(&mcp_servers, catalog.reserved_names(&configured));
 
-        // Initialize and migrate only after acquiring daemon.lock. All runtime
-        // writers, including the scheduler, share this registered owner.
-        let writer = wakefold::WorkspaceWriter::open(&config.state_directory)?;
         let saved = wakefold::WorkspaceStore::open_read_only(&config.state_directory)?
             .active_agent_settings()?;
         let mut profiles = BTreeMap::new();

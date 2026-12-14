@@ -9,6 +9,7 @@ use wakefold::{
 
 use super::{RegisteredSkill, SharedProfile};
 use crate::api::connections::{Manager, tools};
+use crate::api::schedules::skill as schedules;
 use crate::chat_ui::{OPENUI_INSTRUCTIONS, OPENUI_LEGACY_TOOL, OPENUI_SKILL, OPENUI_TOOL};
 #[cfg(feature = "sandbox")]
 use crate::sandbox::{self, Sandbox};
@@ -54,6 +55,7 @@ pub(super) struct Catalog {
     skills: BTreeMap<String, SharedSkill>,
     built_in_workspace: bool,
     built_in_openui: bool,
+    built_in_schedules: bool,
     managed_openconnector: bool,
 }
 
@@ -63,6 +65,7 @@ impl Catalog {
         defaults: &mut AgentSettings,
         publish: Publish,
         connections: Option<&Arc<Manager>>,
+        schedule_skill: RegisteredSkill,
         #[cfg(feature = "sandbox")] sandbox: Option<&Arc<Sandbox>>,
     ) -> Result<Self, DaemonError> {
         skills
@@ -71,6 +74,17 @@ impl Catalog {
         skills
             .entry("artifacts".into())
             .or_insert_with(|| crate::files::skill(publish));
+        let built_in_schedules = if let Entry::Vacant(slot) = skills.entry(schedules::NAME.into()) {
+            slot.insert(schedule_skill);
+            for name in ["schedules.create", "schedules.manage"] {
+                defaults
+                    .tool_grants
+                    .insert(name.into(), ToolGrant::RequireApproval);
+            }
+            true
+        } else {
+            false
+        };
         let built_in_openui = if let Entry::Vacant(slot) = skills.entry(OPENUI_SKILL.into()) {
             slot.insert(crate::chat_ui::openui_skill());
             true
@@ -109,6 +123,7 @@ impl Catalog {
             skills,
             built_in_workspace,
             built_in_openui,
+            built_in_schedules,
             managed_openconnector,
         })
     }
@@ -140,7 +155,10 @@ impl Catalog {
         let root_skills = self.root_skills(settings);
         let child_skills = root_skills
             .iter()
-            .filter(|skill| skill.name() != "agents")
+            .filter(|skill| {
+                skill.name() != "agents"
+                    && !(self.built_in_schedules && skill.name() == schedules::NAME)
+            })
             .cloned()
             .collect();
         SharedProfile {
@@ -154,8 +172,9 @@ impl Catalog {
     fn root_skills(&self, settings: &AgentSettings) -> Vec<SharedSkill> {
         let mut root = Vec::new();
         for (name, description) in &settings.catalog {
-            // These two built-ins always use the current descriptions, even on resume.
+            // These built-ins always use the current descriptions, even on resume.
             if (self.built_in_openui && name == OPENUI_SKILL)
+                || (self.built_in_schedules && name == schedules::NAME)
                 || (self.built_in_workspace && name == download::SKILL)
             {
                 continue;
@@ -169,6 +188,13 @@ impl Catalog {
         }
         if self.built_in_workspace {
             root.push(self.skills[download::SKILL].clone());
+        }
+        if self.built_in_schedules {
+            root.push(
+                self.skills[schedules::NAME]
+                    .clone()
+                    .with_instructions(schedules::INSTRUCTIONS),
+            );
         }
         if self.built_in_openui {
             root.push(
@@ -199,6 +225,9 @@ impl Catalog {
                         .copied()
                         .unwrap_or(current),
                     (download::TOOL, None) if self.built_in_workspace => current,
+                    (tool, None) if self.built_in_schedules && tool.starts_with("schedules.") => {
+                        current
+                    }
                     (tool, None)
                         if self.managed_openconnector && tools::tool_names().contains(&tool) =>
                     {
@@ -315,6 +344,7 @@ mod tests {
         let mut catalog = Catalog {
             skills: BTreeMap::new(),
             built_in_openui: true,
+            built_in_schedules: true,
             built_in_workspace: true,
             managed_openconnector: true,
         };
@@ -328,6 +358,8 @@ mod tests {
             ("a.local".into(), RequireApproval),
             ("b.local".into(), Allow),
             ("new.local".into(), Allow),
+            ("schedules.create".into(), RequireApproval),
+            ("schedules.list".into(), Allow),
             ("workspace.run_command".into(), Allow),
             (download::TOOL.into(), Allow),
             (OPENUI_TOOL.into(), Allow),
@@ -347,6 +379,8 @@ mod tests {
             BTreeMap::from([
                 ("a.local", RequireApproval),
                 ("b.local", RequireApproval),
+                ("schedules.create", RequireApproval),
+                ("schedules.list", Allow),
                 (download::TOOL, Allow),
                 (OPENUI_TOOL, RequireApproval),
                 (list, Allow),
@@ -356,6 +390,7 @@ mod tests {
 
         // Explicit replacements with the same names do not inherit the automatic grants.
         catalog.built_in_openui = false;
+        catalog.built_in_schedules = false;
         catalog.built_in_workspace = false;
         catalog.managed_openconnector = false;
         assert_eq!(

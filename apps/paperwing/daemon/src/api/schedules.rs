@@ -1,5 +1,6 @@
 //! The daemon clock reserves occurrences before queueing chat turns. If it
 //! stops between those two writes, the same chat and run key are replayed.
+pub(crate) mod skill;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path as FilePath, PathBuf};
 
@@ -95,6 +96,60 @@ impl Schedules {
             Source::Tool { name } => self.tools.contains(name),
             Source::Connection { .. } => false,
         }
+    }
+
+    async fn sources(
+        &self,
+        manager: Option<&connections::Manager>,
+    ) -> (Vec<Source>, Option<&'static str>) {
+        let mut sources = vec![Source::Prompt];
+        sources.extend(self.tools.iter().cloned().map(|name| Source::Tool { name }));
+        if let Some(manager) = manager {
+            match manager.report_sources().await {
+                Ok(connected) => sources.extend(connected),
+                Err(error) => return (sources, Some(error.1)),
+            }
+        }
+        (sources, None)
+    }
+
+    async fn save(
+        &self,
+        writer: &wakefold::WorkspaceWriter,
+        manager: Option<&connections::Manager>,
+        spec: Spec,
+    ) -> Result<(), ApiError> {
+        // A replay of an accepted creation stays successful even if its first
+        // run has passed or the source has since been disconnected.
+        if self
+            .entries
+            .lock()
+            .map_err(ApiError::internal)?
+            .iter()
+            .any(|s| s.spec == spec)
+        {
+            return Ok(());
+        }
+        if !self.installed(&spec.source) {
+            let manager = manager.ok_or(ApiError(StatusCode::BAD_REQUEST, UNAVAILABLE))?;
+            if !manager.report_sources().await?.contains(&spec.source) {
+                return Err(ApiError(StatusCode::BAD_REQUEST, UNAVAILABLE));
+            }
+        }
+        let schedules = self.clone();
+        writer.submit(move |_| schedules.create(spec, now())).await
+    }
+
+    async fn apply(
+        &self,
+        writer: &wakefold::WorkspaceWriter,
+        id: ChatId,
+        command: Command,
+    ) -> Result<(), ApiError> {
+        let schedules = self.clone();
+        writer
+            .submit(move |_| schedules.control(id, command, now()))
+            .await
     }
 
     // Match the reserved turn on every dispatch, including after approval or a
@@ -417,37 +472,20 @@ async fn list(State(state): State<AppState>) -> Result<Json<Vec<Schedule>>, ApiE
     ))
 }
 
-async fn sources(State(state): State<AppState>) -> Result<Json<Vec<Source>>, ApiError> {
-    let mut sources = vec![Source::Prompt];
-    sources.extend(
-        state
-            .schedules
-            .tools
-            .iter()
-            .cloned()
-            .map(|name| Source::Tool { name }),
-    );
-    if let Some(manager) = &state.connections {
-        sources.extend(manager.report_sources().await.unwrap_or_default());
-    }
-    Ok(Json(sources))
+async fn sources(State(state): State<AppState>) -> Json<Vec<Source>> {
+    // Keep prompt-only and standalone tools available if the companion is offline.
+    let (sources, _) = state.schedules.sources(state.connections.as_deref()).await;
+    Json(sources)
 }
 
 async fn create(
     State(state): State<AppState>,
     Json(spec): Json<Spec>,
 ) -> Result<StatusCode, ApiError> {
-    if !state.schedules.installed(&spec.source) {
-        let manager = state
-            .connections
-            .as_ref()
-            .ok_or(ApiError(StatusCode::BAD_REQUEST, UNAVAILABLE))?;
-        if !manager.report_sources().await?.contains(&spec.source) {
-            return Err(ApiError(StatusCode::BAD_REQUEST, UNAVAILABLE));
-        }
-    }
-    let schedules = state.schedules.clone();
-    state.write(move |_| schedules.create(spec, now())).await?;
+    state
+        .schedules
+        .save(&state.writer, state.connections.as_deref(), spec)
+        .await?;
     Ok(StatusCode::CREATED)
 }
 
@@ -456,10 +494,7 @@ async fn control(
     Path(id): Path<ChatId>,
     Json(command): Json<Command>,
 ) -> Result<StatusCode, ApiError> {
-    let schedules = state.schedules.clone();
-    state
-        .write(move |_| schedules.control(id, command, now()))
-        .await?;
+    state.schedules.apply(&state.writer, id, command).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

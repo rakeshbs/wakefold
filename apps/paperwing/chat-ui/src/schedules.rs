@@ -1,6 +1,7 @@
 //! Calendar calculations shared by the desktop preview and the daemon clock.
 use chrono::{DateTime, Days, Duration, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -27,7 +28,7 @@ pub fn local_time(timestamp: i64, zone: &str) -> String {
         .to_string()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Cadence {
     Once,
@@ -45,11 +46,13 @@ impl Cadence {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Calendar {
     pub cadence: Cadence,
     /// Local wall time. Weekly runs use the weekday of this date.
     pub start: String,
+    /// IANA time zone, for example Asia/Kolkata.
     pub zone: String,
 }
 
@@ -94,8 +97,8 @@ impl Calendar {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
     Prompt,
     Tool {
@@ -136,6 +139,37 @@ impl Source {
             }
         }
     }
+}
+
+/// Arguments shown in the chat approval before the daemon assigns a schedule ID.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateSchedule {
+    pub title: String,
+    /// Standalone instructions for a fresh chat, up to 64 KiB.
+    pub prompt: String,
+    pub calendar: Calendar,
+    /// Copy one source from schedules.sources exactly.
+    pub source: Source,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    RunNow,
+    Pause,
+    Resume,
+    Cancel,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ManageSchedule {
+    #[schemars(with = "String")]
+    pub id: Uuid,
+    /// Exact title from schedules.list, checked against the selected ID.
+    pub title: String,
+    pub action: Action,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

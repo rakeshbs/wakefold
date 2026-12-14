@@ -7,6 +7,7 @@ mod dynamic;
 mod openui;
 mod pdf;
 mod reply_stream;
+mod schedule_chat;
 mod scheduler;
 mod tool_results;
 mod web_app;
