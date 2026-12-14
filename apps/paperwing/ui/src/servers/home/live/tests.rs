@@ -7,7 +7,7 @@ use axum::{
 use gpui::{TestAppContext, VisualTestContext};
 use std::sync::atomic::{AtomicU64, Ordering};
 use wakefold_chat_ui::{
-    live::{Change, RefreshSchedule, Timing},
+    live::{Change, Comparison, DashboardAlert, Metric, RefreshSchedule, Rule, RuleChange, Timing},
     schedules::{Cadence, now},
 };
 
@@ -26,6 +26,24 @@ fn home_follows_refresh_and_respects_history(cx: &mut TestAppContext) {
     let schedule = Arc::new(std::sync::Mutex::new(None::<RefreshSchedule>));
     let saved = schedule.clone();
     let id = Uuid::new_v4();
+    let rules = Arc::new(std::sync::Mutex::new(Vec::<Rule>::new()));
+    let listed = rules.clone();
+    let alert_id = Uuid::new_v4();
+    let inbox = Arc::new(std::sync::Mutex::new(vec![DashboardAlert {
+        id: alert_id,
+        dashboard: id,
+        title: "Visits".into(),
+        updated: 100,
+        revision: 5,
+        rule: Rule {
+            field: "visits".into(),
+            comparison: Comparison::Above,
+            threshold: 4.0,
+        },
+        previous: 4.0,
+        current: 5.0,
+    }]));
+    let notices = inbox.clone();
     let chat = Uuid::new_v4();
     #[derive(serde::Deserialize)]
     struct Version {
@@ -44,7 +62,7 @@ fn home_follows_refresh_and_respects_history(cx: &mut TestAppContext) {
                     revision: list.load(Ordering::SeqCst),
                     error: None,
                     schedule: saved.lock().unwrap().clone(),
-                    rules: Vec::new(),
+                    rules: listed.lock().unwrap().clone(),
                 }])
             }),
         )
@@ -52,13 +70,40 @@ fn home_follows_refresh_and_respects_history(cx: &mut TestAppContext) {
             &format!("/live-dashboards/{id}"),
             get(|Query(Version { revision }): Query<Version>| async move {
                 Json(Snapshot {
-                    summary: None,
+                    summary: Some(Summary {
+                        changed_fields: usize::from(revision > 1),
+                        metrics: vec![Metric {
+                            field: "visits".into(),
+                            count: false,
+                            current: revision as f64,
+                            previous: (revision > 1).then_some((revision - 1) as f64),
+                        }],
+                    }),
                     source_run: None,
                     revision,
                     updated: 100,
                     html: "<script>fetch('./input.json')</script>".into(),
                     input: format!(r#"{{"visits":{revision}}}"#),
                 })
+            }),
+        )
+        .route("/schedules", get(|| async { Json(serde_json::json!([])) }))
+        .route(
+            "/dashboard-alerts",
+            get(move || async move { Json(notices.lock().unwrap().clone()) }),
+        )
+        .route(
+            &format!("/live-dashboards/{id}/alerts/{alert_id}/dismiss"),
+            post(move || async move { inbox.lock().unwrap().clear() }),
+        )
+        .route(
+            &format!("/live-dashboards/{id}/alerts"),
+            post(move |Json(change): Json<RuleChange>| async move {
+                let mut rules = rules.lock().unwrap();
+                match change {
+                    RuleChange::Add { rule } => rules.push(rule),
+                    RuleChange::Remove { rule } => rules.retain(|r| r != &rule),
+                }
             }),
         )
         .route(
@@ -115,6 +160,25 @@ fn home_follows_refresh_and_respects_history(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     wait(cx, 1, 1);
+    let await_button = |cx: &mut VisualTestContext, button: &'static str, present: bool| {
+        for _ in 0..300 {
+            cx.run_until_parked();
+            if cx.debug_bounds(button).is_some() == present {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("Expected {button} visibility {present}");
+    };
+    click(cx, "live-alerts");
+    click(cx, "live-threshold");
+    cx.simulate_input("4");
+    cx.run_until_parked();
+    click(cx, "live-add-rule");
+    await_button(cx, "live-rule-remove-0", true);
+    click(cx, "live-rule-remove-0");
+    await_button(cx, "live-add-rule", true);
+    click(cx, "live-alerts");
     let expect_schedule =
         |cx: &mut VisualTestContext, expected: fn(Option<&RefreshSchedule>) -> bool| {
             for _ in 0..300 {
@@ -195,4 +259,21 @@ fn home_follows_refresh_and_respects_history(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds(following).is_none());
     click(cx, format!("live-tab-{id}").leak());
     cx.update(|_, app| assert!(view.read(app).home.document().is_none()));
+    let open_inbox = |cx: &mut VisualTestContext| {
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                s.update_inbox(false, cx);
+                s.show_reports(reports::Page::Inbox, cx);
+            })
+        })
+    };
+    open_inbox(cx);
+    let link = format!("open-dashboard-alert-{alert_id}").leak();
+    await_button(cx, link, true);
+    click(cx, link);
+    wait(cx, 5, 6);
+    open_inbox(cx);
+    await_button(cx, link, true);
+    click(cx, format!("dismiss-dashboard-alert-{alert_id}").leak());
+    await_button(cx, link, false);
 }

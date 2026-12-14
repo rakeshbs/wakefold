@@ -1,5 +1,6 @@
 //! Schedules and the inbox belong to the selected daemon. Dropping Reports
 //! on a server change also drops all pending GPUI response handlers.
+mod alerts;
 use super::*;
 use crate::theme::Palette;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
@@ -54,6 +55,7 @@ impl Draft {
 
 #[derive(Default)]
 pub(super) struct Reports {
+    alerts: alerts::Inbox,
     pub(super) schedules: Vec<Schedule>,
     sources: Vec<Source>,
     draft: Option<Draft>,
@@ -199,15 +201,24 @@ impl Servers {
             let mut baseline = true;
             loop {
                 let client = client.clone();
-                let response = runtime
-                    .spawn(async move { client.get::<Vec<Schedule>>("schedules").await })
-                    .await;
-                let ok = response.as_ref().is_ok_and(|result| result.is_ok());
+                let Ok((response, alerts)) = runtime
+                    .spawn(async move {
+                        tokio::join!(
+                            client.get::<Vec<Schedule>>("schedules"),
+                            client.dashboard_alerts()
+                        )
+                    })
+                    .await
+                else {
+                    return;
+                };
+                let ok = response.is_ok();
                 let updated = view.update(cx, |s, cx| {
+                    s.receive_alerts(alerts, baseline, cx);
                     let changed = !s.reports.loaded || s.reports.unavailable == ok;
                     s.reports.loaded = true;
                     s.reports.unavailable = !ok;
-                    if let Ok(Ok(data)) = response {
+                    if let Ok(data) = response {
                         if !baseline && s.notifications() && matches!(s.status, Status::Connected) {
                             s.notify_reports(&data, cx);
                         }
@@ -800,7 +811,11 @@ impl Servers {
                 c.muted,
             ));
         }
-        inbox = inbox.child(heading(c, "Completed reports", text::TITLE));
+        inbox = inbox.children(self.dashboard_inbox(c, cx)).child(heading(
+            c,
+            "Completed reports",
+            text::TITLE,
+        ));
         reports.retain(|(_, r)| r.state == Phase::Completed);
         if reports.is_empty() {
             inbox = inbox.child(label(
@@ -812,7 +827,9 @@ impl Servers {
         for &(spec, run) in reports.iter().take(self.reports.limit) {
             inbox = inbox.child(self.report_row(spec, run, true, c, cx));
         }
-        if reports.len() > self.reports.limit {
+        if reports.len() > self.reports.limit
+            || self.reports.alerts.entries.len() > self.reports.limit
+        {
             inbox = inbox.child(more(c, cx));
         }
         inbox

@@ -186,6 +186,35 @@ times that passed during the pause. **Remove schedule** stops automatic
 refreshes and keeps the dashboard and its history. Every successful refresh
 saves a revision, so frequent schedules use more disk space.
 
+### Dashboard changes and alerts
+
+Home compares the displayed revision with the previous successful one,
+including when you open a fixed pin. It counts changed top-level fields
+and shows before and after values for numbers and array lengths. A change
+to a row can change a field without changing the row count. **Source run**
+opens the chat run that requested the refresh. Manual refreshes from Home
+and scheduled refreshes link to the run that created the dashboard.
+Older dashboards may only have a **Source chat** link.
+
+In **Home → Live dashboards**, open a dashboard and choose **Alerts**.
+Select a numeric field or array count, choose **above** or **below**, enter
+a threshold and choose **Add alert**. You can also ask in chat, “Alert me
+when open_tickets on the Tickets dashboard rises above 50.” Review and
+approve the rule. A rule uses future successful refreshes, even if you
+are looking at a fixed pin. It adds no schedule or extra source reads.
+
+For an **above 50** rule, a move from 50 to 51 sends one alert. A move
+from 51 to 52 sends none. The value must return to 50 or lower before
+another increase above 50 triggers an alert. Failed refreshes leave the
+last successful value in place.
+
+Open **Schedules → Inbox → Dashboard alerts** and choose the revision
+button (for example, **Open r5**) to see the snapshot that triggered an
+alert. **Dismiss** clears that entry. To stop future alerts, use **Remove**
+under **Alerts** on Home. Each dashboard supports 16 rules and keeps the
+100 most recent undismissed alerts on the server. **Enable notifications**
+also turns on desktop notifications for new alerts while connected.
+
 ### Data access and storage
 
 The [dashboard skill](daemon/skills/dashboard/live.md) needs a sandbox

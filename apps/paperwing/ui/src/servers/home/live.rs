@@ -1,12 +1,13 @@
 //! Home follows metadata on the selected daemon. The daemon runs scheduled
 //! refreshes independently. A historical selection stays put.
+mod alerts;
 mod bookmarks;
 mod schedule;
 use super::*;
 use std::time::Duration;
 use tokio::sync::Notify;
 use wakefold_chat_ui::{
-    live::{Dashboard, Snapshot},
+    live::{Dashboard, Snapshot, SourceRun, Summary},
     schedules::{local_time, local_zone},
 };
 
@@ -27,10 +28,13 @@ struct Open {
     shown: Option<Shown>,
     refresh: Option<Task<()>>,
     schedule: schedule::Editor,
+    alerts: alerts::Editor,
     error: Option<String>,
 }
 
 struct Shown {
+    summary: Option<Summary>,
+    source_run: Option<SourceRun>,
     revision: u64,
     updated: i64,
     document: Arc<HtmlDocument>,
@@ -57,6 +61,7 @@ impl Live {
             shown: None,
             refresh: None,
             schedule: Default::default(),
+            alerts: Default::default(),
             error: None,
         });
     }
@@ -77,6 +82,7 @@ impl Live {
 
     fn update_list(&mut self, boards: Vec<Dashboard>, auto_open: bool) {
         if auto_open
+            && self.open.is_none()
             && self.boards.is_empty()
             && let Some(first) = boards.first()
         {
@@ -94,6 +100,19 @@ impl Live {
 }
 
 impl Servers {
+    pub(in crate::servers) fn open_dashboard_revision(
+        &mut self,
+        id: Uuid,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_home(cx);
+        self.home.preview = None;
+        self.home.live.choose(id, Some(revision));
+        self.home.live.wake.notify_one();
+        cx.notify();
+    }
+
     pub(in crate::servers) fn watch_live(&mut self, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;
@@ -152,6 +171,8 @@ impl Servers {
                         match result {
                             Ok(Ok(snapshot)) if snapshot.revision == revision => {
                                 open.shown = Some(Shown {
+                                    summary: snapshot.summary,
+                                    source_run: snapshot.source_run,
                                     revision,
                                     updated: snapshot.updated,
                                     document: Arc::new(HtmlDocument {
@@ -320,7 +341,22 @@ impl Servers {
                     .on_click(cx.listener(|s, _, _, cx| s.refresh_live(cx))),
             );
         }
-        if self.chats.iter().any(|c| c.chat_id == chat) {
+        if let Some(run) = open.shown.as_ref().and_then(|s| s.source_run)
+            && self.chats.iter().any(|c| c.chat_id == run.chat)
+        {
+            controls = controls.child(
+                action(colors, "live-source-run", "Source run", false).on_click(cx.listener(
+                    move |s, _, _, cx| {
+                        s.open_search_hit(
+                            run.chat,
+                            run.run,
+                            wakefold_chat_ui::search::Source::Reply,
+                            cx,
+                        )
+                    },
+                )),
+            );
+        } else if self.chats.iter().any(|c| c.chat_id == chat) {
             controls = controls.child(
                 action(colors, "live-chat", "Source chat", false)
                     .on_click(cx.listener(move |s, _, _, cx| s.select_chat(chat, cx))),
@@ -340,7 +376,8 @@ impl Servers {
             .gap_2()
             .child(label(board.source.clone(), text::SMALL, colors.muted).truncate())
             .child(controls)
-            .child(self.live_schedule(board, open, cx));
+            .child(self.live_schedule(board, open, cx))
+            .children(self.live_changes(board, open, cx));
         if let Some(error) = open.error.as_ref().or(board.error.as_ref()) {
             card = card.child(label(error.clone(), text::UI, colors.warning));
         }

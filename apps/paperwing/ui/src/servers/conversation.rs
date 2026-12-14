@@ -999,6 +999,16 @@ impl Servers {
                     button,
                 )
             }
+            None if name == "dashboard.alert" => (
+                "Change dashboard alerts".into(),
+                format!(
+                    "{} · {}\nAlerts appear in the Inbox when a successful refresh crosses the threshold.\n\n{}",
+                    self.active.name,
+                    self.active.url,
+                    serde_json::to_string_pretty(arguments).ok()?
+                ),
+                "Apply alert change",
+            ),
             None if name == "dashboard.refresh" => (
                 "Refresh a live dashboard".to_owned(),
                 format!(

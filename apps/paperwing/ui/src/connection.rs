@@ -479,6 +479,40 @@ impl Daemon {
         }
         Ok(response)
     }
+
+    pub(crate) async fn dashboard_alerts(
+        &self,
+    ) -> Result<Vec<wakefold_chat_ui::live::DashboardAlert>> {
+        let response = self.request("dashboard-alerts")?.send().await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        Ok(response.error_for_status()?.json().await?)
+    }
+
+    pub(crate) async fn dashboard_rule(
+        &self,
+        id: Uuid,
+        change: wakefold_chat_ui::live::RuleChange,
+    ) -> Result<()> {
+        self.post(
+            self.url.join(&format!("live-dashboards/{id}/alerts"))?,
+            json!(change),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn dismiss_alert(&self, id: Uuid, alert: Uuid) -> Result<()> {
+        self.post(
+            self.url
+                .join(&format!("live-dashboards/{id}/alerts/{alert}/dismiss"))?,
+            json!({}),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(crate) async fn schedule_dashboard(
         &self,
         id: Uuid,

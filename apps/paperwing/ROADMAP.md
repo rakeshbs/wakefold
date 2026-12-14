@@ -95,12 +95,14 @@ Forget the definition and verify it leaves future prompts.
 - [x] [Pin a dashboard](README.md#pin-a-dashboard-revision) to follow
   successful refreshes or stay on a fixed revision. Keep both views on
   Home for comparison.
-- [ ] Show changes since the previous refresh, link to the source run
-  and send user-defined threshold alerts to the inbox.
+- [x] [Show changes since the previous refresh](README.md#dashboard-changes-and-alerts),
+  link to the source run and send user-defined threshold alerts to the inbox.
 
-**Demo** — Pin the ticket dashboard, change the source and refresh. Verify
-the new total and the increase against the source rows. Revoke access and
-refresh again. Home should show the last good total and explain the failure.
+**Demo** — Pin the ticket dashboard and set an alert above the current
+ticket count. Add enough tickets to cross the threshold and refresh. Check
+the increase on Home, then open the triggering revision from the inbox.
+Revoke access and refresh again. Home should show the last good total
+and explain the failure.
 
 ## Later
 
