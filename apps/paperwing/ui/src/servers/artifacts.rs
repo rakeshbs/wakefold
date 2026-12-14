@@ -634,6 +634,7 @@ async fn package_document(
     Ok(HtmlDocument {
         source,
         input: Some(input),
+        offline: false,
         app: None,
     })
 }
@@ -755,6 +756,7 @@ pub(super) async fn preview_revision(
             Arc::new(HtmlDocument {
                 source: String::from_utf8(bytes)?,
                 input: None,
+                offline: false,
                 app: None,
             }),
             HtmlMode::Page,

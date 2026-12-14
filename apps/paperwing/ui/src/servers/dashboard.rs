@@ -44,6 +44,7 @@ pub(super) fn draft_document(snapshot: &Value) -> Arc<HtmlDocument> {
         HtmlDocument {
             source: html.into(),
             input: snapshot["input_text"].as_str().map(str::to_owned),
+            offline: false,
             app: None,
         }
     } else {
@@ -55,6 +56,7 @@ pub(super) fn draft_document(snapshot: &Value) -> Arc<HtmlDocument> {
                 1,
             ),
             input: None,
+            offline: false,
             app: None,
         }
     };

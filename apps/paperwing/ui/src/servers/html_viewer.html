@@ -40,11 +40,13 @@ function bootstrap(input, installPicker) {
   };
 }
 
-function showDocument([source, input], preserveScroll = false) {
+function showDocument([source, input, offline = false], preserveScroll = false) {
   const doc = new DOMParser().parseFromString(source, 'text/html');
   const policy = doc.createElement('meta');
   policy.httpEquiv = 'Content-Security-Policy';
-  policy.content = "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; connect-src https:; img-src data: blob: https:; font-src data: https:; media-src blob: data: https:; object-src 'none'; base-uri 'none'; form-action 'none'";
+  policy.content = offline
+    ? "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src blob: data:; base-uri 'none'; form-action 'none'"
+    : "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; connect-src https:; img-src data: blob: https:; font-src data: https:; media-src blob: data: https:; object-src 'none'; base-uri 'none'; form-action 'none'";
   const bridge = doc.createElement('script');
   bridge.textContent = '(' + bootstrap.toString() + ')(' +
     JSON.stringify(input).replace(/</g, '\\u003c') + ', ' + installPicker.toString() + ');';

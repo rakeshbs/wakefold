@@ -226,3 +226,22 @@ test("the editor leaves a nearby numbered pin readable and clickable", async t =
   await page.waitForFunction(() => window.messages.at(-1).selection === 2);
   assert.equal((await last(page)).target.selector, "#first");
 });
+
+test("live dashboards read local JSON and block remote resources", async t => {
+  const page = await open(t);
+  const requests = [];
+  await page.route("https://example.invalid/**", route => {
+    requests.push(route.request().url());
+    return route.abort();
+  });
+  const source = '<output></output><script>(async () => {' +
+    'const {total} = await (await fetch("./input.json")).json();' +
+    'try { await fetch("https://example.invalid/data"); } catch {' +
+    'document.querySelector("output").textContent = total; }' +
+    '})();</script>';
+  const payload = JSON.stringify([source, '{"total":850}', true]).replaceAll("<", "\\u003c");
+  await page.setContent(read("html_viewer.html").replace("__PICKER__", () => picker)
+    .replace("__DOCUMENT__", () => payload));
+  await page.frameLocator("iframe").getByText("850").waitFor();
+  assert.deepEqual(requests, []);
+});

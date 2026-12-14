@@ -57,6 +57,8 @@ enum PickerMessage {
 pub(super) struct HtmlDocument {
     pub(super) source: String,
     pub(super) input: Option<String>,
+    /// Live snapshots contain connected data. Keep all resources inline.
+    pub(super) offline: bool,
     pub(super) app: Option<Arc<WebApp>>,
 }
 
@@ -65,13 +67,14 @@ impl HtmlDocument {
         Self {
             source: String::new(),
             input: None,
+            offline: false,
             app: Some(app),
         }
     }
 
     fn payload(&self) -> String {
         // Escape '<' in JSON so neither file can end the host's script element.
-        serde_json::json!([self.source, self.input])
+        serde_json::json!([self.source, self.input, self.offline])
             .to_string()
             .replace('<', "\\u003c")
     }

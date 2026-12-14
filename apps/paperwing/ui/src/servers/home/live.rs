@@ -141,6 +141,7 @@ impl Servers {
                                     document: Arc::new(HtmlDocument {
                                         source: snapshot.html,
                                         input: Some(snapshot.input),
+                                        offline: true,
                                         app: None,
                                     }),
                                 });

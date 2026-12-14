@@ -136,6 +136,7 @@ impl Servers {
                         doc.html = Some(Arc::new(HtmlDocument {
                             source: preview.html,
                             input: None,
+                            offline: false,
                             app: None,
                         }));
                     }
