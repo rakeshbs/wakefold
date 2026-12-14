@@ -86,6 +86,28 @@ daemons still support title search.
 
 ## Schedule a private report
 
+### From chat
+
+Ask the agent in a normal Paperwing chat on the server that should run the
+report. The [schedules skill](daemon/skills/schedules/SKILL.md) can find a
+connected source, create reports and manage schedules made in either chat
+or the desktop form. Try these requests.
+
+- “Every Monday at 9 AM in Asia/Kolkata, give me three writing prompts.”
+- “Show my schedules and the last run of my Monday writing practice.”
+- “Pause my Monday writing practice.”
+
+Review the first run, time zone, server, source, tools and prompt in chat.
+Choose **Create schedule** to save it or **Decline** to leave things as
+they are. Running, pausing, resuming and cancelling also require approval.
+New desktop chats use the computer's time zone. Existing chats keep their
+original zone, which may be UTC. You can specify another zone in your request.
+
+Each report starts in a fresh chat. Include the relevant source and criteria
+in the scheduled prompt. Files attached to the original chat stay there.
+
+### From the Schedules screen
+
 Select a server, then open **Schedules** and choose **New schedule**. Enter
 a title and prompt. Choose **Run once**, **Daily** or **Weekly**, then set a
 future start date, 24-hour time and IANA time zone such as `Asia/Kolkata`.

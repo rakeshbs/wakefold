@@ -44,6 +44,8 @@ A [scheduled prompt](README.md#schedule-a-private-report) can read one
 connected source and produce a private report. The selected daemon owns
 the schedule and must be running to execute it. The desktop can be closed.
 
+- [x] [Set up and manage schedules in chat](README.md#from-chat). Preview
+  changes and approve them before they take effect.
 - [x] Offer **Run once**, **Daily** and **Weekly**. Show the time zone,
   next run, server, source and allowed tools before saving. Support a
   manual run, pause, resume and cancellation of future runs.
