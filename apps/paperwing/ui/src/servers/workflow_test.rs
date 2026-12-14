@@ -919,3 +919,96 @@ fn compare_and_choose_with_the_keyboard(cx: &mut TestAppContext) {
         assert!(matches!(run.ui_blocks.as_slice(),[Block::Comparison {comparison},Block::Choice{selected:Some(id),..}] if comparison.rows.len()==1 && id=="low"));
     });
 }
+
+#[gpui::test]
+#[ignore = "uses a separate TLS daemon; run remote.py"]
+fn schedule_and_open_private_report(cx: &mut TestAppContext) {
+    use wakefold_chat_ui::schedules::{Cadence, State as ReportState, Status as ScheduleStatus};
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    crate::connection::tests::certificates(d).unwrap();
+    fs::write(d.join("token"), TOKEN).unwrap();
+    fs::write(d.join("daemon.json"), json!({"state_directory":"state","bind":"127.0.0.1:0",
+        "remote":{"certificate_chain":"leaf.pem","private_key":"server.key","token_file":"token"},
+        "chat_titles":false,"defaults":{"model":"scripted-workflow-provider","max_model_turns":8,"token_budget":100}}).to_string()).unwrap();
+    let mut process = daemon_for(d, "tests::http_workflow_survives_daemon_restart").unwrap();
+    let address = until_file(&d.join("listen"), &mut process).unwrap();
+    let (v, cx) = connected_window(d, &address, cx);
+    cx.simulate_resize(size(px(1280.), px(900.)));
+    wait(&v, cx, "server", |s| matches!(s.status, Status::Connected));
+    click(cx, "show-schedules");
+    click(cx, "new-schedule");
+    click(cx, "schedule-title");
+    cx.simulate_input("Weekly prices");
+    click(cx, "schedule-prompt");
+    cx.simulate_input("Weekly price check");
+    click(cx, "schedule-Weekly");
+    click(cx, "choose-source");
+    wait_control(cx, "schedule-source-1");
+    click(cx, "schedule-source-1");
+    click(cx, "save-schedule");
+    wait(&v, cx, "scheduled report", |s| {
+        s.reports.schedules.len() == 1
+    });
+    let id = cx.update(|_, app| {
+        let s = &v.read(app).reports.schedules[0].spec;
+        assert_eq!(s.title, "Weekly prices");
+        assert_eq!(s.prompt, "Weekly price check");
+        assert_eq!(s.calendar.cadence, Cadence::Weekly);
+        assert_eq!(s.source.label(), "orders.lookup");
+        s.id
+    });
+    click(cx, &format!("Pause-{id}"));
+    wait(&v, cx, "paused schedule", |s| {
+        s.reports.schedules[0].status == ScheduleStatus::Paused
+    });
+    click(cx, &format!("Resume-{id}"));
+    wait(&v, cx, "resumed schedule", |s| {
+        s.reports.schedules[0].status == ScheduleStatus::Active
+    });
+    click(cx, &format!("Run now-{id}"));
+    click(cx, "reports-Inbox");
+    wait(&v, cx, "inbox item", |s| {
+        s.chats
+            .iter()
+            .any(|c| c.group() == history::Group::Attention)
+    });
+    let chat = cx.update(|_, app| v.read(app).chats[0].chat_id);
+    click(cx, &format!("inbox-{chat}"));
+    wait(&v, cx, "approval", |s| {
+        s.approvals.len() == 1 && s.conversation.is_loaded()
+    });
+    let approval = cx.update(|_, app| {
+        v.read(app).approvals[0].wait["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    click(cx, &format!("approve-{approval}"));
+    wait(&v, cx, "tool result", |s| {
+        s.runs
+            .first()
+            .is_some_and(|r| r.outcome.as_deref() == Some("350 cents"))
+    });
+    click(cx, "show-schedules");
+    click(cx, "reports-Inbox");
+    wait(&v, cx, "report in inbox", |s| {
+        s.reports.schedules[0]
+            .history
+            .first()
+            .is_some_and(|r| r.state == ReportState::Completed)
+    });
+    click(cx, &format!("open-report-{chat}"));
+    wait(&v, cx, "opened report", |s| {
+        s.chat_visible() && s.chat == Some(chat)
+    });
+    click(cx, "show-schedules");
+    click(cx, &format!("cancel-schedule-{id}"));
+    click(cx, &format!("Confirm cancellation-{id}"));
+    wait(&v, cx, "cancelled", |s| {
+        s.reports.schedules[0].status == ScheduleStatus::Cancelled
+    });
+    assert!(d.join("lookup").exists());
+    assert!(!d.join("review").exists());
+}

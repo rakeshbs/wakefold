@@ -20,6 +20,7 @@ pub enum Icon {
     More,
     Library,
     History,
+    Calendar,
     Folder,
     File,
     Pdf,
@@ -72,6 +73,9 @@ impl Icon {
             Self::More => "M4 12 L6 12 M11 12 L13 12 M18 12 L20 12",
             Self::Library => {
                 "M3 5 L7 5 L7 20 L3 20 Z M10 5 L13.5 5 L13.5 20 L10 20 Z M16 6 L19.2 5 L23 19.2 L19.6 20 Z"
+            }
+            Self::Calendar => {
+                "M5 5 L19 5 Q21 5 21 7 L21 19 Q21 21 19 21 L5 21 Q3 21 3 19 L3 7 Q3 5 5 5 Z M7 3 L7 7 M17 3 L17 7 M3 10 L21 10 M8 15 L11 18 L16 13"
             }
             Self::History => {
                 "M3 11 C3.5 6 7 3 12 3 C17 3 21 7 21 12 C21 17 17 21 12 21 C8.5 21 5.5 19 4 16.5 M2 6 L2.8 11.4 L8 10.5 M12 7 L12 12 L15.6 14.5"

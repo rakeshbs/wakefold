@@ -34,7 +34,7 @@ struct ToolAccess {
 fn input(placeholder: &'static str, value: String, cx: &mut Context<Servers>) -> Entity<TextInput> {
     cx.new(|cx| TextInput::prefilled(placeholder, value, cx))
 }
-fn field(
+pub(super) fn field(
     colors: crate::theme::Palette,
     id: String,
     title: &str,

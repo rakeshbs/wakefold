@@ -15,6 +15,7 @@ mod mcp;
 #[cfg(target_os = "macos")]
 mod openui;
 mod pdf;
+mod reports;
 mod review;
 mod subagents;
 mod transcript;
@@ -120,6 +121,7 @@ pub(crate) struct Servers {
     viewport: Option<gpui::Size<gpui::Pixels>>,
     sidebar_expanded: Option<bool>,
     history: Option<history::History>,
+    reports: reports::Reports,
     sidebar_chats_scroll: ScrollHandle,
     watch_version: u64,
     snapshot_watch: u64,
@@ -198,6 +200,7 @@ impl Servers {
             viewport: None,
             sidebar_expanded: None,
             history: None,
+            reports: Default::default(),
             sidebar_chats_scroll: ScrollHandle::new(),
             watch_version: 0,
             snapshot_watch: 0,
@@ -258,6 +261,7 @@ impl Servers {
         }
     }
     fn connect(&mut self, profile: Profile, cx: &mut Context<Self>) {
+        self.reports = Default::default();
         let chat = self.profiles.locations.get(&profile.url).map(|l| l.chat_id);
         self.reset_chat_view(chat, cx);
         self.chat_models.clear();
@@ -753,6 +757,17 @@ impl Servers {
                     2.,
                     Glow::clear(colors.tint),
                 ))
+                .child(
+                    icon_button(
+                        "show-schedules",
+                        Icon::Calendar,
+                        "Schedules and inbox",
+                        colors,
+                    )
+                    .on_click(
+                        cx.listener(|s, _, _, cx| s.show_reports(reports::Page::Schedules, cx)),
+                    ),
+                )
                 .child(crate::motion::glowing(
                     icon_button(
                         "mcp-servers",
@@ -850,12 +865,32 @@ impl Servers {
                     "show-history",
                     Icon::History,
                     "History",
-                    self.history.as_ref().is_some_and(|h| !h.searching),
+                    self.history
+                        .as_ref()
+                        .is_some_and(|h| !h.searching && h.page.is_none()),
                 )
                 .on_click(cx.listener(|s, _, _, cx| s.show_chat_history(cx))),
                 "show-history",
                 0.,
-                nav_glow(colors, self.history.as_ref().is_some_and(|h| !h.searching)),
+                nav_glow(
+                    colors,
+                    self.history
+                        .as_ref()
+                        .is_some_and(|h| !h.searching && h.page.is_none()),
+                ),
+            ))
+            .child(crate::motion::glowing(
+                nav(
+                    colors,
+                    "show-schedules",
+                    Icon::Calendar,
+                    "Schedules",
+                    self.report_page().is_some(),
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.show_reports(reports::Page::Schedules, cx))),
+                "show-schedules",
+                0.,
+                nav_glow(colors, self.report_page().is_some()),
             ));
         if self.chat_available() {
             let selected = self.chat_visible() && self.dock.active == Some(Panel::Artifacts);
@@ -948,18 +983,34 @@ impl Servers {
             }
             if group != Some(section) {
                 group = Some(section);
-                chats = chats.child(
-                    chat_label(
-                        section.heading(),
-                        section.heading(),
-                        text::CAPTION,
-                        colors.muted,
-                    )
-                    .px(px(ROW_INSET))
-                    .mt_3()
-                    .mb_1()
-                    .flex_none(),
-                );
+                if section == history::Group::Attention {
+                    chats = chats.child(
+                        hit("show-inbox")
+                            .px(px(ROW_INSET))
+                            .mt_3()
+                            .mb_1()
+                            .gap_1()
+                            .flex_none()
+                            .child(label("Needs you", text::CAPTION, colors.muted))
+                            .child(Icon::Right.draw(12., colors.muted))
+                            .on_click(
+                                cx.listener(|s, _, _, cx| s.show_reports(reports::Page::Inbox, cx)),
+                            ),
+                    );
+                } else {
+                    chats = chats.child(
+                        chat_label(
+                            section.heading(),
+                            section.heading(),
+                            text::CAPTION,
+                            colors.muted,
+                        )
+                        .px(px(ROW_INSET))
+                        .mt_3()
+                        .mb_1()
+                        .flex_none(),
+                    );
+                }
             }
             // The checkmark is enough for a completed chat in the sidebar.
             let status = c.state_label().filter(|_| !c.is_completed());
@@ -1382,6 +1433,8 @@ impl Render for Servers {
             "Connections".into()
         } else if self.home.visible {
             "Home".into()
+        } else if let Some(page) = self.report_page() {
+            page.title().into()
         } else if self.history.is_some() {
             "History".into()
         } else if chat_visible {

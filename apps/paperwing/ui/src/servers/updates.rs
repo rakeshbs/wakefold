@@ -73,6 +73,7 @@ impl Servers {
     }
 
     fn present_snapshot(&mut self, changes: SnapshotChanges, cx: &mut Context<Self>) {
+        self.update_inbox(changes.reconnected, cx);
         let previous_watch = std::mem::replace(&mut self.snapshot_watch, self.watch_version);
         if changes.runs_changed || changes.cards_changed {
             self.conversation.follow_if_near_bottom();

@@ -472,6 +472,22 @@ impl Daemon {
         }
         Ok(response)
     }
+    pub(crate) async fn create_schedule(
+        &self,
+        spec: &wakefold_chat_ui::schedules::Spec,
+    ) -> Result<()> {
+        self.post(self.url.join("schedules")?, json!(spec)).await?;
+        Ok(())
+    }
+    pub(crate) async fn control_schedule(
+        &self,
+        id: Uuid,
+        command: wakefold_chat_ui::schedules::Command,
+    ) -> Result<()> {
+        self.post(self.url.join(&format!("schedules/{id}"))?, json!(command))
+            .await?;
+        Ok(())
+    }
     pub(crate) async fn delete_chat(&self, chat: Uuid) -> Result<()> {
         let path = format!("chats/{chat}");
         self.mutate(self.http.delete(self.url.join(&path)?)).await?;

@@ -40,6 +40,7 @@ fn main() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     let app = gpui::application().with_assets(gpui::assets::Assets);
     app.run(move |cx: &mut App| {
+        cx.set_app_identity("app.wakefold.desktop.dev", brand::NAME);
         theme::initialize(cx);
         input::bind(cx);
         cx.bind_keys([

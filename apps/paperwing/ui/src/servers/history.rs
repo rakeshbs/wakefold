@@ -5,6 +5,7 @@ use crate::theme::Palette;
 mod search;
 
 pub(super) struct History {
+    pub(super) page: Option<reports::Page>,
     query: Entity<TextInput>,
     scroll: ScrollHandle,
     pub(super) searching: bool,
@@ -129,7 +130,7 @@ impl SavedChat {
 
 impl Servers {
     pub(super) fn search_chats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.history.is_none() {
+        if self.history.is_none() || self.report_page().is_some() {
             self.show_chat_history(cx);
         }
         if let Some(history) = self.history.as_mut() {
@@ -163,6 +164,7 @@ impl Servers {
         })
         .detach();
         self.history = Some(History {
+            page: None,
             query,
             scroll: ScrollHandle::new(),
             searching: false,
@@ -179,6 +181,9 @@ impl Servers {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        if let Some(page) = history.page {
+            return self.report_view(page, &history.scroll, cx);
+        }
         let colors = crate::theme::palette(cx);
         let query = history.query.read(cx).text().trim().to_lowercase();
         let filters = [

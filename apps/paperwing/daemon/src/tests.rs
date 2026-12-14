@@ -135,6 +135,12 @@ impl Provider for WorkflowProvider {
                         ),
                     ],
                 },
+                report if report.ends_with("\n\nWeekly price check") => {
+                    let tools = result.value["tools"].as_array().unwrap();
+                    assert_eq!(tools.len(), 1, "sibling tools must be hidden");
+                    assert_eq!(tools[0]["name"], "orders.lookup");
+                    dispatch("work", "orders.lookup", json!({ "sku": "WF-318" })).into()
+                }
                 "Read the price." => {
                     dispatch("work", "orders.lookup", json!({ "sku": "WF-318" })).into()
                 }
