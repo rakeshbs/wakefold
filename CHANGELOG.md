@@ -5,6 +5,9 @@ changes belong in the [Paperwing changelog](apps/paperwing/CHANGELOG.md).
 
 ## Unreleased
 
+- Added `WorkspaceStore::chat_transcript` to page through visible root
+  messages and their context without loading activity or child runs.
+
 - Added `WorkspaceStore::queue_prepared_chat_turn` to prepare inputs before
   dispatch. A turn with extra context records a `turn_context` event. Use
   a runtime that understands this event to replay those conversations.

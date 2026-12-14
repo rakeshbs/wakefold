@@ -561,6 +561,80 @@ mod tests {
     }
 
     #[test]
+    fn transcript_pages_only_visible_root_messages() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = WorkspaceStore::open(directory.path()).unwrap();
+        let settings = serde_json::from_value(json!({
+            "model":"test", "max_model_turns":10, "token_budget":100
+        }))
+        .unwrap();
+        let chat = store.create_chat().unwrap();
+        let (agent, first) = store
+            .queue_chat_turn(chat, "a", "hidden", &settings, None)
+            .unwrap();
+        let tx = JournalTransaction::begin(&mut store.connection, &store.signals).unwrap();
+        let child = spawn(&tx, agent, "child", "internal task").unwrap();
+        let child = serde_json::from_value(child["run_id"].clone()).unwrap();
+        tx.append(child, 2, &[RunEvent::RunFinished("internal reply".into())])
+            .unwrap();
+        tx.append(
+            first,
+            2,
+            &[
+                RunEvent::TurnContext(json!({"input":"private"})),
+                RunEvent::RunFinished("visible answer".into()),
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let (_, second) = store
+            .queue_chat_turn(chat, "b", "visible prompt", &settings, None)
+            .unwrap();
+        let input = json!({"input":"visible"});
+        store
+            .open_journal(chat, "b")
+            .unwrap()
+            .append(
+                5, // Agent sequences continue across root turns.
+                &[
+                    RunEvent::TurnContext(input.clone()),
+                    RunEvent::RunFinished("hidden reply".into()),
+                ],
+            )
+            .unwrap();
+        store
+            .connection
+            .execute(
+                "UPDATE agent_runs SET prompt_deleted=(run_id=?1), reply_deleted=(run_id=?2)",
+                params![first, second],
+            )
+            .unwrap();
+        let page = |before| {
+            store
+                .chat_transcript(chat, before, NonZeroUsize::MIN)
+                .unwrap()
+        };
+        let newer = page(None);
+        assert_eq!(newer.len(), 1);
+        assert_eq!(newer[0].run_id, second);
+        assert_eq!(newer[0].prompt.as_deref(), Some("visible prompt"));
+        assert_eq!(newer[0].turn_context.as_ref(), Some(&input));
+        assert!(newer[0].outcome.is_none());
+        let older = page(Some(second));
+        assert_eq!(older[0].run_id, first);
+        assert!(older[0].prompt.is_none() && older[0].turn_context.is_none());
+        assert_eq!(older[0].outcome.as_deref(), Some("visible answer"));
+        assert!(page(Some(first)).is_empty());
+        store.delete_chat(chat).unwrap();
+        assert!(
+            store
+                .chat_transcript(chat, None, NonZeroUsize::MIN)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn children_inherit_the_recorded_instructions_with_their_own_catalog_and_identity() {
         let directory = tempfile::tempdir().unwrap();
         let mut store = WorkspaceStore::open(directory.path()).unwrap();

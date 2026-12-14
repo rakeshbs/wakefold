@@ -53,7 +53,7 @@ pub use provider::{
 #[cfg(feature = "openai")]
 pub use providers::openai::{OpenAiProvider, ReasoningEffort};
 pub use retry::ModelRetryPolicy;
-pub use run_summary::{RunActivity, RunStatus, RunSummary};
+pub use run_summary::{RunActivity, RunStatus, RunSummary, TranscriptTurn};
 pub use scheduler::{ScheduledRun, ScheduledRunConfig, ScheduledTaskConfig, SchedulerError};
 pub use serde_json::Value as JsonValue;
 pub use skill::{SharedSkill, Skill};

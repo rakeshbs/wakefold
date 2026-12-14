@@ -1,4 +1,4 @@
-SELECT r.agent_id, s.parent_agent_id, r.run_key,
+SELECT r.agent_id, s.parent_agent_id, s.is_chat_root, r.run_key,
        CASE WHEN r.paused AND r.status IN ('runnable','waiting') THEN 'paused'
             WHEN json_extract(last.event_json,'$.kind')='run_stopped' THEN 'stopped'
             ELSE r.status END AS status,
@@ -39,4 +39,4 @@ SELECT r.agent_id, s.parent_agent_id, r.run_key,
 FROM agent_runs r JOIN agent_sessions s USING(agent_id)
 JOIN run_events last ON last.run_id=r.run_id AND last.sequence=(
     SELECT MAX(sequence) FROM run_events WHERE run_id=r.run_id)
-WHERE r.chat_id=?1 AND r.status<>'reserved' ORDER BY r.run_id
+WHERE s.chat_id=?1 AND r.status<>'reserved'

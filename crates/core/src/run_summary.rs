@@ -100,15 +100,70 @@ pub struct RunSummary {
     pub model: Option<String>,
 }
 
+/// The visible messages of one root turn, without activity or tool results.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TranscriptTurn {
+    /// Identity of the turn.
+    pub run_id: RunId,
+    /// User message, absent after prompt deletion.
+    pub prompt: Option<String>,
+    /// Host-supplied context, absent after prompt deletion.
+    pub turn_context: Option<JsonValue>,
+    /// Terminal answer or error, absent while running or after reply deletion.
+    pub outcome: Option<String>,
+}
+
+fn turn_context(row: &rusqlite::Row<'_>) -> Result<Option<JsonValue>, JournalError> {
+    Ok(row
+        .get::<_, Option<String>>("turn_context")?
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?)
+}
+
 impl WorkspaceStore {
+    /// Read a page of root turns, newest first. Use the last run ID as the
+    /// exclusive cursor for the next page. Deleted chats return no turns.
+    ///
+    /// # Errors
+    /// Returns a journal error if reading messages or decoding context fails.
+    pub fn chat_transcript(
+        &self,
+        chat: ChatId,
+        before: Option<RunId>,
+        limit: std::num::NonZeroUsize,
+    ) -> Result<Vec<TranscriptTurn>, JournalError> {
+        // Share the visibility rules with run summaries. SQLite flattens this
+        // projection, skipping the unused activity aggregation and model data.
+        let mut query = self.connection.prepare_cached(concat!(
+            "SELECT run_id, CASE WHEN NOT prompt_deleted THEN task END, turn_context, outcome FROM (",
+            include_str!("workspace/run_summaries.sql"),
+            ") WHERE is_chat_root=1 AND run_id <= ?2 ORDER BY run_id DESC LIMIT ?3"
+        ))?;
+        let through = before.map_or(i64::MAX, |id| id.get().saturating_sub(1));
+        let mut rows = query.query(rusqlite::params![chat, through, limit.get()])?;
+        let mut turns = Vec::new();
+        while let Some(row) = rows.next()? {
+            turns.push(TranscriptTurn {
+                run_id: row.get(0)?,
+                prompt: row.get(1)?,
+                turn_context: turn_context(row)?,
+                outcome: row.get(3)?,
+            });
+        }
+        Ok(turns)
+    }
+
     /// Read each visible run in a chat, ordered by run ID.
     ///
     /// # Errors
     /// Returns a journal error if SQLite cannot read the runs or decode their activity.
     pub fn chat_run_summaries(&self, chat: ChatId) -> Result<Vec<RunSummary>, JournalError> {
-        let mut query = self
-            .connection
-            .prepare_cached(include_str!("workspace/run_summaries.sql"))?;
+        let mut query = self.connection.prepare_cached(concat!(
+            include_str!("workspace/run_summaries.sql"),
+            " ORDER BY r.run_id"
+        ))?;
         let mut rows = query.query([chat])?;
         let mut summaries = Vec::new();
         while let Some(row) = rows.next()? {
@@ -128,11 +183,7 @@ impl WorkspaceStore {
                         RunStatus::Runnable | RunStatus::Waiting | RunStatus::Paused
                     ),
                 task: row.get("task")?,
-                turn_context: row
-                    .get::<_, Option<String>>("turn_context")?
-                    .as_deref()
-                    .map(serde_json::from_str)
-                    .transpose()?,
+                turn_context: turn_context(row)?,
                 latest_event: row.get("latest_event")?,
                 outcome: row.get("outcome")?,
                 prompt_deleted: row.get("prompt_deleted")?,
