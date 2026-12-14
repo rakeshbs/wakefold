@@ -154,6 +154,42 @@ fn home_follows_refresh_and_respects_history(cx: &mut TestAppContext) {
     wait(cx, 1, 3);
     click(cx, "live-latest");
     wait(cx, 3, 3);
+    // Pin the same board twice. A fixed link to today's newest revision
+    // must not silently turn into a following link on the next refresh.
+    click(cx, "live-pin-latest");
+    click(cx, "live-pin-r3");
+    let fixed = format!("live-bookmark-{id}-r3").leak();
+    let following = format!("live-bookmark-{id}-latest").leak();
+    let reopen = |cx: &mut VisualTestContext| {
+        cx.update(|_, app| {
+            view.update(app, |s, cx| {
+                s.home.leave();
+                s.show_home(cx);
+            })
+        });
+    };
+    latest.store(4, Ordering::SeqCst);
+    cx.update(|_, app| view.read(app).home.live.wake.notify_one());
+    wait(cx, 3, 4);
+    reopen(cx);
+    wait(cx, 3, 4);
+    click(cx, following);
+    wait(cx, 4, 4);
+    latest.store(5, Ordering::SeqCst);
+    cx.update(|_, app| view.read(app).home.live.wake.notify_one());
+    wait(cx, 5, 5);
+    click(cx, fixed);
+    wait(cx, 3, 5);
+    latest.store(6, Ordering::SeqCst);
+    cx.update(|_, app| view.read(app).home.live.wake.notify_one());
+    wait(cx, 3, 6);
+    click(cx, format!("live-unpin-{id}-r3").leak());
+    reopen(cx);
+    wait(cx, 6, 6);
+    assert!(cx.debug_bounds(fixed).is_none());
+    assert!(cx.debug_bounds(following).is_some());
+    click(cx, "live-pin-latest");
+    assert!(cx.debug_bounds(following).is_none());
     click(cx, format!("live-tab-{id}").leak());
     cx.update(|_, app| assert!(view.read(app).home.document().is_none()));
 }

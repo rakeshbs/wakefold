@@ -1,7 +1,7 @@
 //! Saved pins and their placement on Home.
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, OpenOptions},
     io::ErrorKind,
@@ -136,7 +136,7 @@ impl Pin {
     }
 }
 
-pub(super) fn read(path: &Path) -> Result<Vec<Pin>> {
+pub(super) fn read<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).context("Read saved pins"),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
@@ -144,10 +144,10 @@ pub(super) fn read(path: &Path) -> Result<Vec<Pin>> {
     }
 }
 
-pub(super) fn edit(
+pub(super) fn edit<T: DeserializeOwned + Serialize>(
     path: &Path,
-    edit: impl FnOnce(&mut Vec<Pin>) -> Result<()>,
-) -> Result<Vec<Pin>> {
+    edit: impl FnOnce(&mut Vec<T>) -> Result<()>,
+) -> Result<Vec<T>> {
     let parent = path.parent().context("Missing Home settings directory")?;
     fs::create_dir_all(parent)?;
     let lock = OpenOptions::new()
@@ -241,7 +241,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(read(&path).unwrap(), vec![b, a]);
+        assert_eq!(read::<Pin>(&path).unwrap(), vec![b, a]);
     }
 
     #[test]

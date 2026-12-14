@@ -111,6 +111,7 @@ impl Servers {
     fn enter_home(&mut self, preferred: Option<Uuid>, cx: &mut Context<Self>) {
         self.history = None;
         self.home.reload();
+        self.home.reload_dashboard_pins(&self.active.url);
         self.home.thumbnails.clear();
         self.home.visible = true;
         self.watch_live(cx);

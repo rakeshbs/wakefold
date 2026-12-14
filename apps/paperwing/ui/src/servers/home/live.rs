@@ -1,5 +1,6 @@
 //! Home follows metadata on the selected daemon. The daemon runs scheduled
 //! refreshes independently. A historical selection stays put.
+mod bookmarks;
 mod schedule;
 use super::*;
 use std::time::Duration;
@@ -11,10 +12,12 @@ use wakefold_chat_ui::{
 
 #[derive(Default)]
 pub(super) struct Live {
+    bookmarks: bookmarks::Bookmarks,
     boards: Vec<Dashboard>,
     open: Option<Open>,
     poll: Option<Task<()>>,
     wake: Arc<Notify>,
+    loaded: bool,
     unavailable: bool,
 }
 
@@ -42,10 +45,15 @@ impl Live {
         Some(self.open.as_ref()?.shown.as_ref()?.document.clone())
     }
 
-    fn choose(&mut self, id: Uuid) {
+    fn choose(&mut self, id: Uuid, fixed: Option<u64>) {
+        if let Some(open) = self.open.as_mut().filter(|open| open.id == id) {
+            open.fixed = fixed;
+            open.error = None;
+            return;
+        }
         self.open = Some(Open {
             id,
-            fixed: None,
+            fixed,
             shown: None,
             refresh: None,
             schedule: Default::default(),
@@ -72,7 +80,11 @@ impl Live {
             && self.boards.is_empty()
             && let Some(first) = boards.first()
         {
-            self.choose(first.id);
+            let (id, revision) = self
+                .bookmarks
+                .preferred(&boards)
+                .unwrap_or((first.id, None));
+            self.choose(id, revision);
         }
         self.boards = boards;
         if self.selected().is_none() {
@@ -108,7 +120,8 @@ impl Servers {
                         }
                         return None;
                     };
-                    if live.unavailable || boards != live.boards {
+                    if !live.loaded || live.unavailable || boards != live.boards {
+                        live.loaded = true;
                         live.unavailable = false;
                         live.update_list(boards, s.home.preview.is_none());
                         cx.notify();
@@ -219,19 +232,22 @@ impl Servers {
 
     pub(super) fn live_section(&self, cx: &mut Context<Self>) -> Option<Div> {
         let live = &self.home.live;
-        if live.boards.is_empty() {
+        if live.boards.is_empty() && live.bookmarks.is_empty() {
             return None;
         }
         let colors = crate::theme::palette(cx);
-        let mut section =
-            column()
-                .gap_2()
-                .flex_none()
-                .child(heading(colors, "Live dashboards", text::TITLE));
+        let mut section = column()
+            .gap_2()
+            .flex_none()
+            .child(heading(colors, "Live dashboards", text::TITLE))
+            .children(self.dashboard_bookmarks(cx));
         let mut tabs = row().flex_wrap().gap_2();
         for board in &live.boards {
             let id = board.id;
-            let selected = live.open.as_ref().is_some_and(|o| o.id == id);
+            let selected = live
+                .open
+                .as_ref()
+                .is_some_and(|o| o.id == id && o.fixed.is_none());
             tabs = tabs.child(
                 hit(format!("live-tab-{id}"))
                     .max_w(px(285.))
@@ -251,7 +267,7 @@ impl Servers {
                             s.home.live.close();
                         } else {
                             s.home.preview = None;
-                            s.home.live.choose(id);
+                            s.home.live.choose(id, None);
                             s.home.live.wake.notify_one();
                         }
                         cx.notify();
@@ -309,6 +325,11 @@ impl Servers {
                 action(colors, "live-chat", "Source chat", false)
                     .on_click(cx.listener(move |s, _, _, cx| s.select_chat(chat, cx))),
             );
+        }
+        controls = controls.child(self.dashboard_pin_button(board.id, None, cx));
+        if let Some(shown) = &open.shown {
+            controls =
+                controls.child(self.dashboard_pin_button(board.id, Some(shown.revision), cx));
         }
         let mut card = column()
             .rounded_lg()

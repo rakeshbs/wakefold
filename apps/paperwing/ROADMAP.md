@@ -92,7 +92,9 @@ Forget the definition and verify it leaves future prompts.
 - [x] [Schedule refreshes](README.md#schedule-dashboard-refreshes) from
   Home or chat. Support minute intervals, one-time, daily and weekly runs,
   pause, resume, removal and a single catch-up after downtime.
-- [ ] Support pins that follow the latest revision or stay on a fixed revision.
+- [x] [Pin a dashboard](README.md#pin-a-dashboard-revision) to follow
+  successful refreshes or stay on a fixed revision. Keep both views on
+  Home for comparison.
 - [ ] Show changes since the previous refresh, link to the source run
   and send user-defined threshold alerts to the inbox.
 

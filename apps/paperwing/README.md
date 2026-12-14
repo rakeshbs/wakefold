@@ -152,6 +152,19 @@ data. **Latest** follows new revisions again. Home checks for new versions
 while open. Dashboards start with manual refreshes unless you explicitly
 request a schedule.
 
+### Pin a dashboard revision
+
+In **Home → Live dashboards**, choose **Pin latest** to follow successful
+refreshes. Choose **Pin r3** to hold the displayed revision, for example
+revision 3. Use **Previous** to find an earlier snapshot to pin. You can
+keep both types of pin for the same dashboard and switch between them at
+the top of Home. A failed refresh leaves the last successful data visible.
+
+Home opens the most recently pinned available view for the selected
+server. Pins are local to this desktop. Only the server address, dashboard
+ID and revision choice are saved. Use the **×** on a pin to remove it.
+Removing a pin leaves the dashboard, history and schedule intact.
+
 ### Schedule dashboard refreshes
 
 Open a dashboard on Home and choose **Schedule**. Set an interval in
