@@ -188,3 +188,136 @@ async fn a_failed_run_does_not_interrupt_another_agents_tool() {
         );
     }
 }
+
+#[tokio::test]
+async fn scheduled_report_survives_approval_restart_and_runs_once() {
+    use wakefold_chat_ui::schedules::{local_time, now};
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("wakefold.json");
+    std::fs::write(
+        &config,
+        json!({"state_directory":"state","bind":"127.0.0.1:0","chat_titles":false,
+        "defaults":{"model":"scripted","max_model_turns":4,"token_budget":40}})
+        .to_string(),
+    )
+    .unwrap();
+    let tool = Arc::new(ToolProgress::default());
+    let client = Client::builder().no_proxy().build().unwrap();
+    let id = ChatId::new_v4();
+    let manual = json!({"action":"run", "request":ChatId::new_v4()});
+    let mut approval = None;
+    for restart in [false, true] {
+        let skills = BTreeMap::from([(
+            "fixture".into(),
+            RegisteredSkill {
+                description: "Test tools".into(),
+                tools: vec![Box::new(InFlightTool(tool.clone())) as Box<dyn Tool>],
+            },
+        )]);
+        let runtime = Runtime::build(Config::load(&config).unwrap(), skills, |_| {
+            Ok(Box::new(SchedulerProvider))
+        })
+        .await
+        .unwrap();
+        let stop = CancellationToken::new();
+        let listener = TcpListener::bind(runtime.bind).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let url = format!("http://{address}/schedules");
+        let control = format!("{url}/{id}");
+        let daemon = server::serve(listener, runtime, stop.clone());
+        let exercise = async {
+            if !restart {
+                let spec = json!({"id":id, "title":"Weekly report", "prompt":"Read the fixture",
+                    "calendar":{"cadence":"weekly", "start":local_time(now()+3600,"UTC"), "zone":"UTC"},
+                    "source":{"kind":"tool", "name":"fixture.work"}});
+                let mut denied = spec.clone();
+                denied["source"]["name"] = json!("agents.spawn");
+                assert_eq!(
+                    client
+                        .post(&url)
+                        .json(&denied)
+                        .send()
+                        .await
+                        .unwrap()
+                        .status(),
+                    StatusCode::BAD_REQUEST
+                );
+                for _ in 0..2 {
+                    client
+                        .post(&url)
+                        .json(&spec)
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap();
+                    client
+                        .post(&control)
+                        .json(&manual)
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap();
+                }
+                approval = Some(next_approval(&client, address, "").await);
+                assert_eq!(tool.calls.load(Ordering::Relaxed), 0);
+            } else {
+                let wait = approval.as_ref().unwrap()["wait"]["id"].as_str().unwrap();
+                assert_eq!(
+                    approvals(&client, address).await,
+                    [approval.clone().unwrap()]
+                );
+                let other = json!({"action":"run","request":ChatId::new_v4()});
+                assert_eq!(
+                    client
+                        .post(&control)
+                        .json(&other)
+                        .send()
+                        .await
+                        .unwrap()
+                        .status(),
+                    StatusCode::CONFLICT
+                );
+                client
+                    .post(&control)
+                    .json(&json!({"action":"pause"}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+                client
+                    .post(format!("http://{address}/approvals/{wait}"))
+                    .json(&json!({"approved":true}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+                tool.release.notify_one();
+                loop {
+                    let data: Vec<Value> =
+                        client.get(&url).send().await.unwrap().json().await.unwrap();
+                    assert_eq!(data.len(), 1);
+                    assert_eq!(data[0]["status"], "paused");
+                    let history = data[0]["history"].as_array().unwrap();
+                    assert_eq!(history.len(), 1);
+                    if history[0]["state"] == "completed" {
+                        assert!(history[0]["run_id"].is_number());
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+            stop.cancel();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(daemon, exercise)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+    }
+    assert_eq!(tool.calls.load(Ordering::Relaxed), 1);
+}

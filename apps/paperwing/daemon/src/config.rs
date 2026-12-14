@@ -165,6 +165,7 @@ pub(crate) struct SharedProfile {
 }
 
 pub(crate) struct Runtime {
+    pub(crate) schedules: crate::api::schedules::Schedules,
     pub(crate) attachment_limits: wakefold_chat_ui::AttachmentLimits,
     pub(crate) chat_models: BTreeMap<&'static str, Arc<dyn Provider>>,
     pub(crate) remote: Option<crate::remote::Remote>,
@@ -327,6 +328,20 @@ impl Runtime {
     ) -> Result<Self, DaemonError> {
         let mut management = management::McpManagement::new(&config);
         let configured: BTreeSet<_> = config.skills.keys().cloned().collect();
+        let mut sources = BTreeSet::new();
+        for (name, skill) in &skills {
+            for tool in &skill.tools {
+                sources.insert(format!("{name}.{}", tool.spec().name));
+            }
+        }
+        for (name, skill) in &config.skills {
+            for tool in &skill.tools {
+                if matches!(tool, ToolConfig::Mcp { .. }) {
+                    sources.insert(format!("{name}.{}", tool.local_name()));
+                }
+            }
+        }
+        let schedules = crate::api::schedules::Schedules::open(&config.state_directory, sources)?;
         let publish = crate::package::Publish {
             #[cfg(feature = "sandbox")]
             read_peers: config
@@ -380,6 +395,7 @@ impl Runtime {
         }
         Ok(Self {
             chat_models: BTreeMap::new(),
+            schedules,
             attachment_limits: config.attachment_limits,
             management: Arc::new(management),
             remote,

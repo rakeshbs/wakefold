@@ -1,6 +1,7 @@
 //! Local HTTP endpoints and resumable journal streams.
 
 pub(crate) mod connections;
+pub(crate) mod schedules;
 mod search;
 mod uploads;
 
@@ -33,6 +34,7 @@ const DRAFT_INTERVAL: Duration = Duration::from_millis(40);
 
 #[derive(Clone)]
 struct AppState {
+    schedules: schedules::Schedules,
     uploads: uploads::Uploads,
     reader: Arc<Mutex<WorkspaceStore>>,
     search_reader: Arc<Mutex<WorkspaceStore>>,
@@ -122,6 +124,7 @@ pub(crate) fn router(
     let reader = WorkspaceStore::open_read_only(&runtime.state_directory)?;
     Ok(Router::new()
         .merge(connections::routes())
+        .merge(schedules::routes())
         .merge(uploads::routes())
         .route(
             "/models",
@@ -176,6 +179,7 @@ pub(crate) fn router(
         )
         .layer(middleware::from_fn_with_state(bearer, authorize))
         .with_state(AppState {
+            schedules: runtime.schedules.clone(),
             uploads: uploads::Uploads::new(runtime),
             reader: Arc::new(Mutex::new(reader)),
             search_reader: Arc::new(Mutex::new(WorkspaceStore::open_read_only(
@@ -570,6 +574,9 @@ async fn start_run(
     State(state): State<AppState>,
     Json(request): Json<StartRun>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    if request.run_key.starts_with(schedules::PREFIX) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "reserved run key"));
+    }
     if request.run_key.trim().is_empty() || request.prompt.trim().is_empty() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -800,6 +807,7 @@ async fn delete_chat(
     State(state): State<AppState>,
     Path(chat): Path<ChatId>,
 ) -> Result<StatusCode, ApiError> {
+    let schedules = state.schedules.clone();
     state
         .write(move |store| {
             store.delete_chat(chat).map_err(|error| match error {
@@ -809,7 +817,8 @@ async fn delete_chat(
                     "the conversation has an unfinished run",
                 ),
                 _ => ApiError::internal(error),
-            })
+            })?;
+            schedules.deleted(chat)
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)

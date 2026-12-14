@@ -9769,6 +9769,9 @@ dependencies = [
 name = "wakefold-chat-ui"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "chrono-tz",
+ "iana-time-zone",
  "schemars",
  "serde",
  "uuid",

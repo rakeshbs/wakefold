@@ -76,7 +76,9 @@ async fn serve_runtime(
             sandbox.maintain(&stop).await;
         }
     };
-    let (http, scheduler, titles, ()) = tokio::join!(http, scheduler, titles, sandbox_maintenance);
+    let clock = api::schedules::clock(runtime, &stop);
+    let (http, scheduler, titles, (), ()) =
+        tokio::join!(http, scheduler, titles, sandbox_maintenance, clock);
     // Titles are a convenience: a failure there leaves first requests as titles.
     if let Err(error) = titles {
         tracing::warn!(%error, "chat titles stopped");
@@ -112,8 +114,24 @@ async fn drive(
                 } else {
                     &profile.root_skills
                 };
+                let mut options = profile.options.clone();
+                let skills = if run.run_key.starts_with(api::schedules::PREFIX) {
+                    let (tools, grants) = runtime.schedules.restrict(
+                        &run.run_key,
+                        run.chat_id,
+                        runtime,
+                        settings,
+                        skills,
+                    );
+                    options = options.with_tool_grants(
+                        grants.iter().map(|(name, grant)| (name.as_str(), *grant)),
+                    );
+                    tools
+                } else {
+                    skills.clone()
+                };
                 Some(
-                    ScheduledTaskConfig::new(provider, skills.clone(), profile.options.clone())
+                    ScheduledTaskConfig::new(provider, skills, options)
                         .with_model_updates(replies.publish(run.run_id)),
                 )
             },

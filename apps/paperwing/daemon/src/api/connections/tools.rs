@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use tokio::sync::Mutex;
 use wakefold::{ChatId, Tool, ToolContext, ToolError, ToolSpec, WorkspaceStore};
+use wakefold_chat_ui::schedules::Source;
 
 use super::*;
 
@@ -335,8 +336,8 @@ pub(crate) fn skill(manager: Arc<Manager>) -> crate::config::RegisteredSkill {
     crate::config::RegisteredSkill {
         description: "Discover and use MCP services granted in Paperwing Connections.".into(),
         tools: vec![
-            Box::new(ListActions(manager.clone())),
-            Box::new(Execute(manager)),
+            Box::new(ListActions(manager.clone(), None)),
+            Box::new(Execute(manager, None)),
         ],
     }
 }
@@ -345,7 +346,66 @@ pub(crate) fn tool_names() -> [&'static str; 2] {
     ["openconnector.list_actions", "openconnector.execute_action"]
 }
 
-struct ListActions(Arc<Manager>);
+impl Manager {
+    // Only the same account names and granted actions exposed by list_actions.
+    pub(in crate::api) async fn report_sources(&self) -> Result<Vec<Source>, ApiError> {
+        let mut sources = Vec::new();
+        let records = self.grants.records.lock().await.clone();
+        if records.is_empty() {
+            return Ok(sources);
+        }
+        for account in self.accounts().await? {
+            if account.scope.is_some() || account.status != "active" {
+                continue;
+            }
+            if let Some(record) = records.get(&account.id) {
+                sources.extend(
+                    record
+                        .actions()
+                        .into_iter()
+                        .filter(|action| {
+                            action.split_once('.').is_some_and(|(service, name)| {
+                                service == account.service
+                                    && ["get_", "list_", "search_", "read_", "fetch_", "find_"]
+                                        .iter()
+                                        .any(|verb| name.starts_with(verb))
+                            })
+                        })
+                        .map(|action| Source::Connection {
+                            account: account.id.clone(),
+                            action: action.to_owned(),
+                            label: account.display_name.clone(),
+                        }),
+                );
+            }
+        }
+        Ok(sources)
+    }
+}
+
+#[derive(Clone)]
+struct Scope {
+    account: String,
+    action: String,
+}
+
+pub(crate) fn report_skill(
+    manager: Arc<Manager>,
+    account: String,
+    action: String,
+) -> wakefold::SharedSkill {
+    let scope = Scope { account, action };
+    wakefold::SharedSkill::new(
+        SKILL,
+        "List and use only the selected report action.",
+        vec![
+            Box::new(ListActions(manager.clone(), Some(scope.clone()))),
+            Box::new(Execute(manager, Some(scope))),
+        ],
+    )
+}
+
+struct ListActions(Arc<Manager>, Option<Scope>);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -356,6 +416,9 @@ struct ActionFilter {
 #[async_trait]
 impl Tool for ListActions {
     fn catalog_hint(&self) -> Option<String> {
+        if self.1.is_some() {
+            return None;
+        }
         let mut hint = String::from(
             "For questions about MCP access or tasks involving a granted service, load openconnector and call list_actions to check available actions before answering or choosing web search.",
         );
@@ -415,6 +478,9 @@ impl Tool for ListActions {
         let mut catalog = BTreeMap::new();
         let mut result = Vec::new();
         for account in accounts {
+            if self.1.as_ref().is_some_and(|s| s.account != account.id) {
+                continue;
+            }
             let Some(record) = records.get(&account.id) else {
                 continue;
             };
@@ -437,6 +503,7 @@ impl Tool for ListActions {
             let actions = catalog[&account.service]
                 .iter()
                 .filter(|action| allowed.contains(action.id.as_str()))
+                .filter(|action| self.1.as_ref().is_none_or(|s| s.action == action.id))
                 .map(|action| {
                     if service.is_some() {
                         json!(action)
@@ -451,7 +518,7 @@ impl Tool for ListActions {
     }
 }
 
-struct Execute(Arc<Manager>);
+struct Execute(Arc<Manager>, Option<Scope>);
 
 pub(super) async fn google_doc_preview(
     State(state): State<AppState>,
@@ -557,6 +624,15 @@ impl Tool for Execute {
                 json!({"error":"Enter the account, action and input from the Connections tool catalog."}),
             );
         };
+        if self
+            .1
+            .as_ref()
+            .is_some_and(|s| s.account != execution.account || s.action != execution.action)
+        {
+            return Err(ToolError::new(
+                "This action is outside the scheduled report.",
+            ));
+        }
         let manager = &self.0;
         let access = manager
             .action_access(&execution.account, execution.action)
@@ -874,10 +950,10 @@ mod tests {
                     .contains(&format!("<p>Draft {revision}</p>"))
             );
         }
-        let execute = Execute(manager.clone());
+        let execute = Execute(manager.clone(), None);
         assert!(execute.call(&json!({})).await.unwrap()["error"].is_string());
         assert!(
-            ListActions(manager.clone())
+            ListActions(manager.clone(), None)
                 .call(&json!({"service":1}))
                 .await
                 .unwrap()["error"]

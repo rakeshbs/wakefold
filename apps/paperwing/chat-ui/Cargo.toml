@@ -6,6 +6,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
+chrono = "0.4"
+chrono-tz = "0.10"
+iana-time-zone = "0.1"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 uuid = { version = "1", features = ["serde"] }
