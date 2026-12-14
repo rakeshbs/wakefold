@@ -84,6 +84,37 @@ uses saved chat messages and file labels. It skips deleted chats, hidden
 messages, child-agent conversations, tool logs and file contents. Older
 daemons still support title search.
 
+## Schedule a private report
+
+Select a server, then open **Schedules** and choose **New schedule**. Enter
+a title and prompt. Choose **Run once**, **Daily** or **Weekly**, then set a
+future start date, 24-hour time and IANA time zone such as `Asia/Kolkata`.
+The first date sets the weekday for weekly reports. Check the server, next
+run, source and allowed tools before choosing **Save schedule**.
+
+**Prompt only** gives the model no external tools. Use **Change** to pick
+one granted read action on a connected account or one configured MCP tool.
+Paperwing checks access again on each run. A small set of recognized read
+actions can run unattended when the daemon permits it. Other actions and
+configured MCP tools require approval. Check the tool arguments before
+approving. The result opens in its own chat on that server.
+
+The daemon must be running. You can close the desktop. After downtime,
+Paperwing runs the latest missed occurrence and lists older dates as skipped
+in **Run history**. If a report is still running, paused or waiting for an
+approval, the next occurrence is skipped. A repeated local hour runs once.
+If a clock change skips a recurring time, the report runs at the next
+valid minute.
+
+**Run now** adds a manual report without moving the scheduled time.
+**Pause** suspends automatic runs. **Resume** skips dates that passed while
+paused. **Cancel future runs** keeps the history and any work in progress.
+
+Open **Schedules → Inbox** to review approvals, choices, failures and
+completed reports. **Enable notifications** opts in for this server on
+this desktop. Delivery depends on operating system permissions. Reconnect
+to catch up in the inbox.
+
 ## Where changes belong
 
 - [UI](ui) handles rendering, interaction, connection settings and local
@@ -114,8 +145,8 @@ python3 apps/paperwing/ui/tests/remote.py
 ```
 
 The remote tests use temporary profiles and separate local daemon
-processes. They exercise reconnection, approvals, choices and artifact
-revisions across restarts.
+processes. They exercise reconnection, approvals, choices, report scheduling
+and artifact revisions across restarts.
 
 See the [Paperwing release process](CHANGELOG.md#release-process) and the
 [Wakefold release process](../../CHANGELOG.md#release-process) for the

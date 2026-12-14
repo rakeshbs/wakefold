@@ -38,31 +38,36 @@ attachment and one answer. Restart Paperwing and search for a phrase that
 appears only in the reply. Open the matching turn, then switch servers and
 verify the result disappears.
 
-## Next
-
 ### 2. Schedule tasks and review results
 
-Start with a scheduled prompt that reads one connected source and produces
-a private report. The selected daemon owns the schedule and must be running
-to execute it. The desktop can be closed.
+A [scheduled prompt](README.md#schedule-a-private-report) can read one
+connected source and produce a private report. The selected daemon owns
+the schedule and must be running to execute it. The desktop can be closed.
 
-- [ ] Offer **Run once**, **Daily** and **Weekly**. Show the time zone,
+- [x] Offer **Run once**, **Daily** and **Weekly**. Show the time zone,
   next run, server, source and allowed tools before saving. Support a
   manual run, pause, resume and cancellation of future runs.
-- [ ] Keep run history with a link to each result. Give each occurrence
+- [x] Keep run history with a link to each result. Give each occurrence
   a stable run key so a restart cannot queue the same turn twice. Prevent
   overlapping runs of the same schedule, including during approval.
-- [ ] Extend **Needs you** into an inbox for approvals, choices, failures
+- [x] Extend **Needs you** into an inbox for approvals, choices, failures
   and completed reports. Offer desktop notifications when connected and
   catch up in the inbox on reconnect. Recheck tool access on every run.
 
-**Proposed default** — After downtime, run only the most recent missed
+**Default** — After downtime, run only the most recent missed
 report and list the skipped dates. This avoids a burst of stale reports.
 
 **Demo** — Close the desktop before a weekly run. Restart the daemon with
 an approval pending. Reconnect, resolve it once and open one report for
 that occurrence. Pause the schedule and verify no run starts at the next
 scheduled time.
+
+The [daemon tests](daemon/src/tests/scheduler.rs) cover an automatic
+weekly run and restart during approval. The [desktop workflow](ui/src/servers/workflow_test.rs)
+creates a schedule, pauses and resumes it, approves a manual run in the
+inbox, opens the report and cancels future runs over TLS.
+
+## Next
 
 ### 3. Share context within a project
 
