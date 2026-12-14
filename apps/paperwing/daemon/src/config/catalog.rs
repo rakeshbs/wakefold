@@ -96,6 +96,7 @@ impl Catalog {
                 "dashboard.create",
                 "dashboard.refresh",
                 "dashboard.schedule",
+                "dashboard.alert",
             ] {
                 defaults
                     .tool_grants

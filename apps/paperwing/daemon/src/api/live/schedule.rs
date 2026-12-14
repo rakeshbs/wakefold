@@ -53,6 +53,15 @@ impl Dashboards {
             ));
         }
         apply(&mut manifest.dashboard, change, now())?;
+        self.persist_edit(guard, dir, manifest).await
+    }
+
+    pub(super) async fn persist_edit(
+        &self,
+        guard: OwnedMutexGuard<()>,
+        dir: PathBuf,
+        manifest: Manifest,
+    ) -> Result<Dashboard> {
         let board = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             save(&dir, MANIFEST, &manifest)?;

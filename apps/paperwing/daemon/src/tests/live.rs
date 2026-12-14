@@ -72,7 +72,15 @@ impl Provider for Author {
                         }),
                     )
                 }
-                "timer" => ModelResponse::Final(t.value.to_string()),
+                "timer" => call(
+                    "alert",
+                    "dashboard.alert",
+                    json!({
+                        "id":t.value["id"],"title":"Price",
+                        "change":{"action":"add","rule":{"field":"total","comparison":"above","threshold":800}}
+                    }),
+                ),
+                "alert" => ModelResponse::Final(t.value.to_string()),
                 _ => panic!("{t:?}"),
             },
             msg => panic!("{msg:?}"),
@@ -115,7 +123,7 @@ async fn create_refresh_and_recover() {
         "skills":{"catalog":{"description":"Inventory","tools":[
             {"kind":"mcp","server":"inventory","tool":"lookup.price","name":"lookup_price"},
             {"kind":"mcp","server":"inventory","tool":"private_notes","name":"notes"}]}},
-        "defaults":{"model":"test","max_model_turns":10,"token_budget":100}});
+        "defaults":{"model":"test","max_model_turns":14,"token_budget":100}});
     let client = Client::builder().no_proxy().build().unwrap();
     let chat = wakefold::ChatId::new_v4();
     let mut manifest = PathBuf::new();
@@ -144,6 +152,7 @@ async fn create_refresh_and_recover() {
         let listener = TcpListener::bind(runtime.bind).await.unwrap();
         let address = listener.local_addr().unwrap();
         let root = format!("http://{address}/live-dashboards");
+        let inbox = format!("http://{address}/dashboard-alerts");
         let stop = CancellationToken::new();
         let exercise = async {
             if restart == 0 {
@@ -178,12 +187,35 @@ async fn create_refresh_and_recover() {
                     .unwrap()
                     .error_for_status()
                     .unwrap();
+                let alert = next_approval(&client, address, timer_id).await;
+                assert_eq!(
+                    alert["wait"]["on"]["ToolApproval"]["tool_name"],
+                    "dashboard.alert"
+                );
+                assert_eq!(get(&client, &root).await[0]["rules"], json!([]));
+                let token = alert["wait"]["id"].as_str().unwrap();
+                client
+                    .post(format!("http://{address}/approvals/{token}"))
+                    .json(&json!({"approved":true}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
                 let event =
                     until_event(address, run["run_id"].as_i64().unwrap(), "run_finished").await;
                 let result: Value =
                     serde_json::from_str(event["event"]["data"].as_str().unwrap()).unwrap();
                 assert_eq!(result["revision"], 1, "{result}");
                 assert_eq!(result["schedule"]["timing"]["minutes"], 5);
+                assert_eq!(result["rules"][0]["field"], "total");
+                assert_eq!(get(&client, &inbox).await, json!([]));
+                let first = get(
+                    &client,
+                    &format!("{root}/{}", result["id"].as_str().unwrap()),
+                )
+                .await;
+                assert_eq!(first["source_run"]["run"], run["run_id"]);
             }
             let board = &get(&client, &root).await[0];
             assert_eq!(board["chat"], chat.to_string());
@@ -206,6 +238,9 @@ async fn create_refresh_and_recover() {
                 assert_eq!(current[0]["error"].is_string(), restart == 2);
                 assert_eq!(get(&client, &url).await["input"], r#"{"total":1000}"#);
                 assert_eq!(current[0]["revision"], 3);
+                let alerts = get(&client, &inbox).await;
+                assert_eq!(alerts.as_array().unwrap().len(), 1);
+                assert_eq!(alerts[0]["revision"], 2);
                 assert_eq!(
                     std::fs::read_to_string(dir.path().join("catalog-calls.jsonl"))
                         .unwrap()
@@ -214,6 +249,24 @@ async fn create_refresh_and_recover() {
                     4
                 );
                 if restart == 2 {
+                    let key = alerts[0]["id"].as_str().unwrap();
+                    client
+                        .post(format!("{url}/alerts/{key}/dismiss"))
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap();
+                    assert_eq!(get(&client, &inbox).await, json!([]));
+                    client
+                        .post(format!("{url}/alerts"))
+                        .json(&json!({"action":"remove","rule":board["rules"][0]}))
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap();
+                    assert_eq!(get(&client, &root).await[0]["rules"], json!([]));
                     change("remove")
                         .send()
                         .await
@@ -264,6 +317,9 @@ async fn create_refresh_and_recover() {
                 assert_eq!(resumed[0]["schedule"], board["schedule"]);
             }
             let latest = get(&client, &url).await;
+            assert_eq!(latest["summary"]["metrics"][0]["previous"], 700.0);
+            assert_eq!(latest["summary"]["metrics"][0]["current"], 850.0);
+            assert_eq!(get(&client, &inbox).await[0]["revision"], 2);
             assert_eq!(latest["input"], r#"{"total":850}"#);
             assert_eq!(latest["revision"], 2);
             assert_eq!(

@@ -1,5 +1,6 @@
 //! Server-owned live dashboards. The manifest is the commit point for each
 //! refresh. Readers can keep using the previous revision during a refresh.
+mod alerts;
 mod schedule;
 mod skill;
 
@@ -17,7 +18,9 @@ use serde_json::{Value, json};
 use tokio::fs;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use wakefold::{ChatId, Tool};
-use wakefold_chat_ui::live::{Change, Dashboard, RefreshSchedule, Snapshot};
+use wakefold_chat_ui::live::{
+    Change, Dashboard, DashboardAlert, RefreshSchedule, Snapshot, SourceRun,
+};
 use wakefold_chat_ui::schedules::{Source, now};
 
 use super::{ApiError, AppState, connections::Manager};
@@ -44,6 +47,7 @@ const SCRIPT: &str = "refresh.py";
 
 enum Trigger {
     Manual,
+    Chat(SourceRun),
     Scheduled,
 }
 
@@ -66,12 +70,18 @@ struct Manifest {
     dashboard: Dashboard,
     binding: Binding,
     input: Value,
+    #[serde(default)]
+    source_run: Option<SourceRun>,
+    #[serde(default)]
+    alerts: Vec<DashboardAlert>,
 }
 
 #[derive(Deserialize, Serialize)]
 struct Revision {
     updated: i64,
     data: Value,
+    #[serde(default)]
+    run: Option<SourceRun>,
 }
 
 pub(crate) struct Dashboards {
@@ -208,10 +218,11 @@ impl Dashboards {
         Ok(Revision {
             updated: now(),
             data,
+            run: None,
         })
     }
 
-    async fn list(&self) -> Result<Vec<Dashboard>> {
+    async fn manifests(&self) -> Result<Vec<Manifest>> {
         let mut entries = match fs::read_dir(&self.root).await {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -228,12 +239,22 @@ impl Dashboards {
                 continue;
             }
             match read::<Manifest>(&entry.path().join(MANIFEST)).await {
-                Ok(manifest) => list.push(manifest.dashboard),
+                Ok(manifest) => list.push(manifest),
                 Err(error) => {
                     tracing::warn!(?error, path = ?entry.path(), "skipping unreadable dashboard")
                 }
             }
         }
+        Ok(list)
+    }
+
+    async fn list(&self) -> Result<Vec<Dashboard>> {
+        let mut list: Vec<_> = self
+            .manifests()
+            .await?
+            .into_iter()
+            .map(|m| m.dashboard)
+            .collect();
         list.sort_by_key(|d| (std::cmp::Reverse(d.updated), d.id));
         Ok(list)
     }
@@ -294,13 +315,16 @@ impl Dashboards {
             let script = fs::read_to_string(path.join(SCRIPT))
                 .await
                 .map_err(ApiError::internal)?;
-            let next = self.run(&manifest, &script).await?;
+            let mut next = self.run(&manifest, &script).await?;
+            if let Trigger::Chat(run) = trigger {
+                next.run = Some(run);
+            }
             let prior: Revision =
                 read(&path.join(format!("{}.json", manifest.dashboard.revision))).await?;
             if !compatible(&prior.data, &next.data) {
                 return Err(OUTPUT);
             }
-            Ok(next)
+            Ok((next, prior))
         }
         .await;
         tokio::task::spawn_blocking(move || {
@@ -315,11 +339,12 @@ impl Dashboards {
                 schedule.advance(now().max(started));
             }
             match result {
-                Ok(next) => {
+                Ok((next, prior)) => {
                     dashboard.revision += 1;
                     dashboard.updated = next.updated;
                     dashboard.error = None;
                     save(&path, &format!("{}.json", dashboard.revision), &next)?;
+                    alerts::record(dashboard, &prior.data, &next.data, &mut manifest.alerts);
                 }
                 Err(error) => {
                     dashboard.error = Some(error.1.into());
@@ -343,7 +368,24 @@ impl Dashboards {
             return Err(MISSING);
         }
         let data: Revision = read(&dir.join(format!("{revision}.json"))).await?;
+        let previous = if revision > 1 {
+            read::<Revision>(&dir.join(format!("{}.json", revision - 1)))
+                .await
+                .ok()
+        } else {
+            None
+        };
+        let summary = if revision == 1 || previous.is_some() {
+            Some(alerts::summary(
+                &data.data,
+                previous.as_ref().map(|r| &r.data),
+            ))
+        } else {
+            None
+        };
         Ok(Snapshot {
+            source_run: data.run.or(manifest.source_run),
+            summary,
             revision,
             updated: data.updated,
             html: fs::read_to_string(dir.join(HTML))
@@ -392,6 +434,12 @@ struct Version {
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/live-dashboards", get(list))
+        .route("/dashboard-alerts", get(alerts::inbox))
+        .route("/live-dashboards/{id}/alerts", post(alerts::update))
+        .route(
+            "/live-dashboards/{id}/alerts/{alert}/dismiss",
+            post(alerts::dismiss),
+        )
         .route("/live-dashboards/{id}", get(snapshot))
         .route("/live-dashboards/{id}/refresh", post(refresh))
         .route("/live-dashboards/{id}/schedule", post(schedule::update))

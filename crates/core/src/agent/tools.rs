@@ -70,6 +70,7 @@ impl RunDriver<'_, '_, '_> {
             });
         }
         let context = ToolContext::new(
+            self.run_id(),
             cancellation.cloned(),
             self.options.workspace.clone(),
             Some(tool_call_key.clone()),

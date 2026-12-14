@@ -5,7 +5,7 @@ use std::fmt;
 use async_trait::async_trait;
 use thiserror::Error;
 
-use crate::{AgentId, CancellationToken, JsonValue, RunWorkspace, WaitOn};
+use crate::{AgentId, CancellationToken, JsonValue, RunId, RunWorkspace, WaitOn};
 
 /// Identifies a model-requested tool call within a run.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, Hash)]
@@ -160,6 +160,7 @@ impl ToolResult {
 /// Run information available to a tool handler.
 #[derive(Debug, Clone, Default)]
 pub struct ToolContext {
+    run_id: Option<RunId>,
     cancellation: Option<CancellationToken>,
     workspace: Option<RunWorkspace>,
     tool_call_key: Option<String>,
@@ -167,15 +168,22 @@ pub struct ToolContext {
 
 impl ToolContext {
     pub(crate) fn new(
+        run_id: Option<RunId>,
         cancellation: Option<CancellationToken>,
         workspace: Option<RunWorkspace>,
         tool_call_key: Option<String>,
     ) -> Self {
         Self {
+            run_id,
             cancellation,
             workspace,
             tool_call_key,
         }
+    }
+
+    /// The journaled turn that dispatched this call, when one exists.
+    pub fn run_id(&self) -> Option<RunId> {
+        self.run_id
     }
 
     /// The workspace supplied for this run, when configured.

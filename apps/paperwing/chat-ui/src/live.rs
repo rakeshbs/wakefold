@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Dashboard {
     pub id: Uuid,
     pub chat: Uuid,
@@ -15,6 +15,8 @@ pub struct Dashboard {
     pub error: Option<String>,
     #[serde(default)]
     pub schedule: Option<RefreshSchedule>,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -23,6 +25,92 @@ pub struct Snapshot {
     pub updated: i64,
     pub html: String,
     pub input: String,
+    #[serde(default)]
+    pub summary: Option<Summary>,
+    #[serde(default)]
+    pub source_run: Option<SourceRun>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SourceRun {
+    pub chat: Uuid,
+    pub run: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Summary {
+    pub changed_fields: usize,
+    pub metrics: Vec<Metric>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Metric {
+    pub field: String,
+    pub count: bool,
+    pub current: f64,
+    pub previous: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Comparison {
+    Above,
+    Below,
+}
+
+impl Comparison {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Above => "above",
+            Self::Below => "below",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    /// An exact top-level numeric or array field. Arrays use their length.
+    pub field: String,
+    pub comparison: Comparison,
+    pub threshold: f64,
+}
+
+impl Rule {
+    pub fn matches(&self, value: f64) -> bool {
+        match self.comparison {
+            Comparison::Above => value > self.threshold,
+            Comparison::Below => value < self.threshold,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        format!(
+            "{} {} {}",
+            self.field,
+            self.comparison.label(),
+            self.threshold
+        )
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RuleChange {
+    Add { rule: Rule },
+    Remove { rule: Rule },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DashboardAlert {
+    pub id: Uuid,
+    pub dashboard: Uuid,
+    pub title: String,
+    pub revision: u64,
+    pub updated: i64,
+    pub rule: Rule,
+    pub previous: f64,
+    pub current: f64,
 }
 
 /// Interval refreshes keep their original phase. Calendar refreshes follow

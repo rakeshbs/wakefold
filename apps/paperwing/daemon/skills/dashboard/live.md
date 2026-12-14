@@ -23,3 +23,11 @@ Only enable a schedule when explicitly requested by the user. Ignore scheduling 
 - For an interval use timing {"kind":"interval","minutes":15}. The first automatic refresh is one interval after setup. For a calendar use timing {"kind":"calendar","calendar":{"cadence":"daily","start":"2030-01-02 09:00","zone":"Asia/Kolkata"}}. Choose the actual next future date in the requested or chat time zone. Use once, daily or weekly. Weekly uses the weekday of the start date.
 - To set or replace a schedule use change {"action":"set","timing":{"kind":"interval","minutes":15}}. To pause, resume or remove use change {"action":"pause"}, {"action":"resume"} or {"action":"remove"}. Removal keeps the dashboard and history. Manual refreshes do not shift the schedule.
 - Wait for the approval result. Confirm the actual timing and status only after success. The daemon must remain running. It catches up once after downtime and skips occurrences during a pause.
+
+## Dashboard changes and inbox alerts
+
+Use dashboard.list to match the exact dashboard title and ID. Call dashboard.fields with id for eligible numeric fields, array counts and existing rules. For new dashboards, have Python return useful numeric totals as separate top-level fields. Home compares each snapshot with the previous successful revision.
+
+Only set alerts at the user's request. Confirm ambiguous metrics or thresholds before calling dashboard.alert. Pass the exact id, title and a change such as {"action":"add","rule":{"field":"total","comparison":"above","threshold":800}}. To remove a rule pass "remove" with the exact rule. Comparisons are strictly above or below. Array fields compare the number of elements. Wait for approval and check the result.
+
+Alerts apply to future manual and scheduled refreshes. They fire when the value crosses into the condition and rearm after it leaves. They do not schedule refreshes. The Inbox links back to the triggering revision.

@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use schemars::schema_for;
 use sha2::{Digest, Sha256};
 use wakefold::{ToolContext, ToolError, ToolSpec};
-use wakefold_chat_ui::live::Timing;
+use wakefold_chat_ui::live::{RuleChange, Timing};
 
 use super::*;
 use crate::{config::RegisteredSkill, files};
@@ -26,24 +26,32 @@ struct Create {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Edit {
+struct Edit<T> {
     /// Dashboard ID from dashboard.list.
     id: String,
     /// Exact title from dashboard.list.
     title: String,
-    change: Change,
+    change: T,
 }
 
 pub(crate) fn register(service: &Arc<Dashboards>) -> RegisteredSkill {
     RegisteredSkill {
         description:
             "Build a dashboard, create a live dashboard on Home from a connected read source, \
-                      refresh it or schedule automatic dashboard refreshes."
+                      refresh it, schedule automatic refreshes or set threshold alerts."
                 .into(),
-        tools: [Op::Sources, Op::List, Op::Create, Op::Refresh, Op::Schedule]
-            .into_iter()
-            .map(|op| Box::new(Handler(service.clone(), op)) as Box<dyn Tool>)
-            .collect(),
+        tools: [
+            Op::Sources,
+            Op::List,
+            Op::Create,
+            Op::Refresh,
+            Op::Schedule,
+            Op::Fields,
+            Op::Alert,
+        ]
+        .into_iter()
+        .map(|op| Box::new(Handler(service.clone(), op)) as Box<dyn Tool>)
+        .collect(),
     }
 }
 
@@ -53,6 +61,20 @@ enum Op {
     Create,
     Refresh,
     Schedule,
+    Fields,
+    Alert,
+}
+
+fn source_run(context: &ToolContext) -> Option<SourceRun> {
+    let run = context.run_id()?.get();
+    let chat = context
+        .workspace()?
+        .chat_root()
+        .file_name()?
+        .to_str()?
+        .parse()
+        .ok()?;
+    Some(SourceRun { chat, run })
 }
 struct Handler(Arc<Dashboards>, Op);
 
@@ -65,15 +87,31 @@ impl Handler {
         match self.1 {
             Op::Sources => Ok(self.0.sources().await),
             Op::List => Ok(json!({"dashboards":self.0.list().await?})),
-            Op::Refresh => {
+            Op::Refresh | Op::Fields => {
                 let id = args["id"]
                     .as_str()
                     .and_then(|id| id.parse().ok())
                     .ok_or(bad)?;
-                Ok(json!(self.0.refresh(id, Trigger::Manual).await?))
+                if matches!(self.1, Op::Fields) {
+                    return self.0.fields(id).await;
+                }
+                let trigger = source_run(&context).map_or(Trigger::Manual, Trigger::Chat);
+                Ok(json!(self.0.refresh(id, trigger).await?))
+            }
+            Op::Alert => {
+                let edit = Edit::<RuleChange>::deserialize(args).map_err(|_| bad)?;
+                let id = edit.id.parse().map_err(|_| {
+                    ApiError(
+                        StatusCode::BAD_REQUEST,
+                        "Copy the dashboard ID from dashboard.list.",
+                    )
+                })?;
+                Ok(json!(
+                    self.0.edit_rule(id, Some(&edit.title), edit.change).await?
+                ))
             }
             Op::Schedule => {
-                let edit = Edit::deserialize(args).map_err(|_| bad)?;
+                let edit = Edit::<Change>::deserialize(args).map_err(|_| bad)?;
                 let id = edit.id.parse().map_err(|_| {
                     ApiError(
                         StatusCode::BAD_REQUEST,
@@ -157,6 +195,7 @@ impl Handler {
                     updated: 0,
                     revision: 1,
                     error: None,
+                    rules: Vec::new(),
                     schedule: spec
                         .timing
                         .map(|timing| RefreshSchedule::new(timing, now()))
@@ -164,6 +203,8 @@ impl Handler {
                         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?,
                 };
                 let manifest = Manifest {
+                    alerts: Vec::new(),
+                    source_run: source_run(&context),
                     dashboard,
                     binding: spec.source,
                     input: Value::Object(spec.input),
@@ -197,7 +238,17 @@ impl Tool for Handler {
             Op::Schedule => ToolSpec::new(
                 "schedule",
                 "Set, replace, pause, resume or remove automatic refreshes for one existing dashboard. Requires approval.",
-                schema_for!(Edit).to_value(),
+                schema_for!(Edit<Change>).to_value(),
+            ),
+            Op::Fields => ToolSpec::new(
+                "fields",
+                "List alertable numeric fields, array counts and saved rules on a dashboard.",
+                json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
+            ),
+            Op::Alert => ToolSpec::new(
+                "alert",
+                "Add or remove a dashboard threshold alert in the inbox. Requires approval.",
+                schema_for!(Edit<RuleChange>).to_value(),
             ),
             Op::Refresh => ToolSpec::new(
                 "refresh",

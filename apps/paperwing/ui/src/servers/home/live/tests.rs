@@ -44,6 +44,7 @@ fn home_follows_refresh_and_respects_history(cx: &mut TestAppContext) {
                     revision: list.load(Ordering::SeqCst),
                     error: None,
                     schedule: saved.lock().unwrap().clone(),
+                    rules: Vec::new(),
                 }])
             }),
         )
@@ -51,6 +52,8 @@ fn home_follows_refresh_and_respects_history(cx: &mut TestAppContext) {
             &format!("/live-dashboards/{id}"),
             get(|Query(Version { revision }): Query<Version>| async move {
                 Json(Snapshot {
+                    summary: None,
+                    source_run: None,
                     revision,
                     updated: 100,
                     html: "<script>fetch('./input.json')</script>".into(),
