@@ -222,6 +222,10 @@ mod tests {
             view.update(app, |server, cx| {
                 let first = send(server, cx);
                 assert_eq!(first["model"], "gpt-6-luna");
+                assert_eq!(
+                    first["time_zone"],
+                    wakefold_chat_ui::schedules::local_zone()
+                );
                 assert!(first.get("replace_paused").is_none());
                 assert_eq!(server.selected_model(chat), Some("gpt-6-luna"));
                 server.runs = vec![
@@ -240,6 +244,7 @@ mod tests {
                 server.ensure_draft(cx);
                 let original = send(server, cx);
                 assert_eq!(original["replace_paused"], 7);
+                assert!(original.get("time_zone").is_none());
                 reload(server, cx);
                 server.runs[0].run_id = 8;
                 assert_eq!(send(server, cx), original);
@@ -262,6 +267,7 @@ mod tests {
                     let retry = send(server, cx);
                     assert_eq!(retry["run_key"], key.to_string());
                     assert!(retry.get("model").is_none());
+                    assert!(retry.get("time_zone").is_none());
                     assert_eq!(
                         retry.get("replace_paused"),
                         target.map(Value::from).as_ref()

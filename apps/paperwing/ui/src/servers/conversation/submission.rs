@@ -1,7 +1,7 @@
 //! Shared admission and retry handling for messages and artifact edits.
 use super::attachments::Transfer;
 use super::{Context, Servers, Uuid};
-use crate::connection::{Daemon, uploads::Progress};
+use crate::connection::{Daemon, PromptOptions, uploads::Progress};
 use crate::profiles::{PendingSend, SendKind};
 use anyhow::Result;
 use reqwest::StatusCode;
@@ -12,39 +12,27 @@ struct Post {
     client: Daemon,
     request: Uuid,
     prompt: String,
-    model: Option<String>,
-    replace_paused: Option<i64>,
+    options: PromptOptions,
 }
 
 impl PendingSend {
-    fn kind(self) -> SendKind {
+    fn kind(&self) -> SendKind {
         match self {
             Self::NewTurn(_) => SendKind::Message,
-            Self::WithOptions { kind, .. } => kind,
+            Self::WithOptions { kind, .. } => *kind,
         }
     }
 
-    fn request(self) -> Uuid {
+    fn request(&self) -> Uuid {
         match self {
-            Self::NewTurn(request) | Self::WithOptions { request, .. } => request,
-        }
-    }
-
-    fn replace_paused(self) -> Option<i64> {
-        match self {
-            Self::NewTurn(_) => None,
-            Self::WithOptions { replace_paused, .. } => replace_paused,
+            Self::NewTurn(request) | Self::WithOptions { request, .. } => *request,
         }
     }
 }
 
 impl Servers {
-    fn pending_send(&self, server: &str, chat: Uuid) -> Option<PendingSend> {
-        self.profiles
-            .pending_requests
-            .get(server)?
-            .get(&chat)
-            .copied()
+    fn pending_send(&self, server: &str, chat: Uuid) -> Option<&PendingSend> {
+        self.profiles.pending_requests.get(server)?.get(&chat)
     }
 
     pub(in crate::servers) fn pending_request(&self, server: &str, chat: Uuid) -> Option<Uuid> {
@@ -89,19 +77,27 @@ impl Servers {
     ) -> Result<PendingSend> {
         if let Some(pending) = self.pending_send(server, chat) {
             anyhow::ensure!(pending.kind() == kind, "Resolve the previous send first.");
-            return Ok(pending);
+            return Ok(pending.clone());
         }
         let request = Uuid::new_v4();
         let replace_paused = self
             .active_root()
             .filter(|r| r.status == "paused")
             .map(|r| r.run_id);
+        // The daemon fixes the zone on the first turn. Keep it with the
+        // request key across retries and omit it on existing chats.
+        let first_turn = self.runs.is_empty()
+            && !self
+                .chats
+                .iter()
+                .any(|c| c.chat_id == chat && c.latest_run_id.is_some());
         let pending = match (kind, replace_paused) {
-            (SendKind::Message, None) => PendingSend::NewTurn(request),
+            (SendKind::Message, None) if !first_turn => PendingSend::NewTurn(request),
             _ => PendingSend::WithOptions {
                 request,
                 kind,
                 replace_paused,
+                time_zone: first_turn.then(wakefold_chat_ui::schedules::local_zone),
             },
         };
         let mut next = self.profiles.clone();
@@ -119,7 +115,7 @@ impl Servers {
         next.pending_requests
             .entry(server.to_owned())
             .or_default()
-            .insert(chat, pending);
+            .insert(chat, pending.clone());
         self.save_profiles(next)?;
         Ok(pending)
     }
@@ -152,7 +148,14 @@ impl Servers {
             }
         };
         let request = pending.request();
-        let replace_paused = pending.replace_paused();
+        let (replace_paused, time_zone) = match pending {
+            PendingSend::NewTurn(_) => (None, None),
+            PendingSend::WithOptions {
+                replace_paused,
+                time_zone,
+                ..
+            } => (replace_paused, time_zone),
+        };
         let draft = self
             .conversation
             .drafts
@@ -166,8 +169,11 @@ impl Servers {
             client,
             request,
             prompt,
-            model,
-            replace_paused,
+            options: PromptOptions {
+                model,
+                replace_paused,
+                time_zone,
+            },
         };
         if kind == SendKind::Attachments {
             let (progress, mut updates) = tokio::sync::watch::channel(Progress::Checking(0));
@@ -232,20 +238,12 @@ impl Servers {
             client,
             request,
             prompt,
-            model,
-            replace_paused,
+            options,
         } = post;
         let chat = key.1;
         let post = self.runtime.spawn(async move {
             client
-                .send_prompt(
-                    chat,
-                    request,
-                    &prompt,
-                    model.as_deref(),
-                    replace_paused,
-                    &files,
-                )
+                .send_prompt(chat, request, &prompt, options, &files)
                 .await
         });
         cx.spawn(async move |view, cx| {
@@ -261,9 +259,10 @@ impl Servers {
         let Some((server, chat)) = self.draft_key() else {
             return;
         };
-        let Some(pending) = self
+        let Some(request) = self
             .pending_send(&server, chat)
             .filter(|p| p.kind() == SendKind::Attachments)
+            .map(PendingSend::request)
         else {
             return;
         };
@@ -279,7 +278,7 @@ impl Servers {
         self.resolve_submission(&server, chat, None);
         if let Some(client) = self.client.clone() {
             self.runtime.spawn(async move {
-                let _ = client.cancel_upload(chat, pending.request()).await;
+                let _ = client.cancel_upload(chat, request).await;
             });
         }
         cx.notify();
@@ -344,18 +343,17 @@ impl Servers {
             return;
         };
         let key = pending.request().to_string();
+        let kind = pending.kind();
         let Some(accepted) = self.runs.iter().find(|r| r.run_key == key) else {
             return;
         };
         let accepted_id = accepted.run_id;
         if let Some(draft) = self.conversation.drafts.get_mut(&(server.to_owned(), chat)) {
-            if pending.kind() == SendKind::Attachments {
+            if kind == SendKind::Attachments {
                 draft.transfer = None;
                 draft.files.clear();
             }
-            if pending.kind() != SendKind::Review
-                && draft.input.read(cx).text().trim() == accepted.task
-            {
+            if kind != SendKind::Review && draft.input.read(cx).text().trim() == accepted.task {
                 draft.input.update(cx, |input, cx| {
                     input.reset();
                     cx.notify();

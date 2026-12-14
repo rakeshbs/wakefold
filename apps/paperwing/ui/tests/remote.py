@@ -9,6 +9,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[4]
 TESTS = (
+    "servers::workflow_test::create_schedule_in_chat",
     "servers::workflow_test::schedule_and_open_private_report",
     "servers::workflow_test::send_binary_attachments",
     "connection::tests::reconnect_to_remote_daemon",

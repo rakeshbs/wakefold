@@ -29,6 +29,13 @@ use tokio_tungstenite::{
 use uuid::Uuid;
 use wakefold_chat_ui::LiveReply;
 
+#[derive(Default)]
+pub(crate) struct PromptOptions {
+    pub model: Option<String>,
+    pub replace_paused: Option<i64>,
+    pub time_zone: Option<String>,
+}
+
 #[derive(Clone, Deserialize, PartialEq, Debug)]
 pub struct SavedChat {
     pub chat_id: Uuid,
@@ -498,18 +505,20 @@ impl Daemon {
         chat: Uuid,
         key: Uuid,
         prompt: &str,
-        model: Option<&str>,
-        replace_paused: Option<i64>,
+        options: PromptOptions,
         attachments: &[wakefold_chat_ui::UploadFile],
     ) -> Result<i64> {
         let mut body = json!({"chat_id":chat,"run_key":key,"prompt":prompt});
         if !attachments.is_empty() {
             body["attachments"] = json!(attachments);
         }
-        if let Some(run) = replace_paused {
+        if let Some(run) = options.replace_paused {
             body["replace_paused"] = json!(run);
         }
-        if let Some(model) = model {
+        if let Some(zone) = options.time_zone {
+            body["time_zone"] = json!(zone);
+        }
+        if let Some(model) = options.model {
             body["model"] = json!(model);
         }
         // Verification on a slow remote disk can outlast a normal chat POST.

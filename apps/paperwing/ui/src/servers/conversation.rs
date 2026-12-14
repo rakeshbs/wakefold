@@ -949,7 +949,15 @@ impl Servers {
         let id = approval.wait["id"].as_str()?;
         let tool = &approval.wait["on"]["ToolApproval"];
         let name = tool["tool_name"].as_str()?;
-        let args = serde_json::to_string_pretty(tool.get("arguments")?).ok()?;
+        let arguments = tool.get("arguments")?;
+        let (heading, args, accept) = match self.schedule_approval(name, arguments) {
+            Some(preview) => preview,
+            None => (
+                name.to_owned(),
+                serde_json::to_string_pretty(arguments).ok()?,
+                "Approve once",
+            ),
+        };
         let requester = if run.parent_agent_id.is_some() {
             self.child_name(run)
         } else {
@@ -980,7 +988,7 @@ impl Servers {
             .child(chat_heading(
                 format!("approval-name-{id}"),
                 colors,
-                name.to_string(),
+                heading,
                 text::UI,
             ))
             .child(chat_label(
@@ -998,7 +1006,7 @@ impl Servers {
             ));
         } else if matches!(self.status, Status::Connected) {
             let mut buttons = row().gap_2();
-            for (approved, text) in [(true, "Approve once"), (false, "Decline")] {
+            for (approved, text) in [(true, accept), (false, "Decline")] {
                 let id = id.to_string();
                 buttons = buttons.child(
                     hit(format!(
@@ -2231,6 +2239,7 @@ mod tests {
                     request,
                     kind: SendKind::Review,
                     replace_paused: Some(7),
+                    time_zone: None,
                 },
             );
         profiles.save(path).unwrap();

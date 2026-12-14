@@ -108,7 +108,7 @@ pub(crate) enum SendKind {
 }
 
 /// Older clients saved a UUID or a replacement target without a send kind.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum PendingSend {
     NewTurn(Uuid),
@@ -118,6 +118,8 @@ pub(crate) enum PendingSend {
         kind: SendKind,
         #[serde(skip_serializing_if = "Option::is_none")]
         replace_paused: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        time_zone: Option<String>,
     },
 }
 

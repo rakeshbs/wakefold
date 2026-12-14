@@ -81,6 +81,70 @@ fn alert(cx: &mut Context<Servers>, chat: Uuid, message: &'static str) {
 }
 
 impl Servers {
+    /// Show the concrete operation the daemon is waiting to approve. Unrecognized
+    /// arguments use the generic approval card with the complete JSON payload.
+    pub(super) fn schedule_approval(
+        &self,
+        name: &str,
+        arguments: &serde_json::Value,
+    ) -> Option<(String, String, &'static str)> {
+        use serde::Deserialize;
+        use wakefold_chat_ui::schedules::{Action, CreateSchedule, ManageSchedule};
+
+        let server = format!("{}  ·  {}", self.active.name, self.active.url);
+        match name {
+            "schedules.create" => {
+                let CreateSchedule {
+                    title,
+                    prompt,
+                    calendar,
+                    source,
+                } = CreateSchedule::deserialize(arguments).ok()?;
+                let first = calendar.first().ok()?;
+                let mut label = source.label();
+                if let Source::Connection { account, .. } = &source {
+                    label.push_str(&format!("  ·  {account}"));
+                }
+                let cadence = calendar.cadence.label();
+                let zone = calendar.zone;
+                let start = local_time(first, &zone);
+                let tools = source.tools();
+                Some((
+                    format!("Schedule “{title}”"),
+                    format!(
+                        "{cadence}  ·  First run {start} {zone}\nServer  ·  {server}\nSource  ·  {label}\nAllowed tools  ·  {tools}\n\n{prompt}"
+                    ),
+                    "Create schedule",
+                ))
+            }
+            "schedules.manage" => {
+                let ManageSchedule { id, title, action } =
+                    ManageSchedule::deserialize(arguments).ok()?;
+                let (button, effect) = match action {
+                    Action::RunNow => (
+                        "Run now",
+                        "Start one report and keep the existing schedule.",
+                    ),
+                    Action::Pause => ("Pause schedule", "Suspend future automatic runs."),
+                    Action::Resume => (
+                        "Resume schedule",
+                        "Resume automatic runs and skip dates missed while paused.",
+                    ),
+                    Action::Cancel => (
+                        "Cancel future runs",
+                        "Permanently cancel future runs. History and work in progress will remain.",
+                    ),
+                };
+                Some((
+                    format!("{button}  ·  {title}"),
+                    format!("{effect}\nServer  ·  {server}\nSchedule ID  ·  {id}"),
+                    button,
+                ))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn report_page(&self) -> Option<Page> {
         self.history.as_ref().and_then(|h| h.page)
     }

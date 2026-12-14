@@ -323,8 +323,7 @@ fn chat_window(cx: &mut TestAppContext) {
                         s.chat.unwrap(),
                         Uuid::parse_str(&follow_up.run_key).unwrap(),
                         SECOND,
-                        None,
-                        None,
+                        Default::default(),
                         &[],
                     )
                     .await
@@ -1011,4 +1010,66 @@ fn schedule_and_open_private_report(cx: &mut TestAppContext) {
     });
     assert!(d.join("lookup").exists());
     assert!(!d.join("review").exists());
+}
+
+#[gpui::test]
+#[ignore = "uses a separate TLS daemon; run remote.py"]
+fn create_schedule_in_chat(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    crate::connection::tests::certificates(d).unwrap();
+    fs::write(d.join("token"), TOKEN).unwrap();
+    fs::write(
+        d.join("daemon.json"),
+        json!({"state_directory":"state","bind":"127.0.0.1:0",
+        "remote":{"certificate_chain":"leaf.pem","private_key":"server.key","token_file":"token"},
+        "chat_titles":false,"defaults":{"model":"test","max_model_turns":8,"token_budget":100}})
+        .to_string(),
+    )
+    .unwrap();
+    let mut process = daemon_for(d, "tests::schedule_chat::set_a_schedule_from_chat").unwrap();
+    let address = until_file(&d.join("listen"), &mut process).unwrap();
+    let (v, cx) = connected_window(d, &address, cx);
+    cx.simulate_resize(size(px(1200.), px(850.)));
+    wait(&v, cx, "server", |s| matches!(s.status, Status::Connected));
+    send_in_new_chat(&v, cx, "Give me a writing prompt every morning at nine.");
+    wait(&v, cx, "schedule approval", |s| {
+        s.approvals.len() == 1 && s.runs.iter().any(|r| r.status == "waiting")
+    });
+    let zone = wakefold_chat_ui::schedules::local_zone();
+    let approval = cx.update(|_, app| {
+        let s = v.read(app);
+        let wait = &s.approvals[0].wait;
+        let tool = &wait["on"]["ToolApproval"];
+        let (title, body, button) = s
+            .schedule_approval(tool["tool_name"].as_str().unwrap(), &tool["arguments"])
+            .unwrap();
+        assert!(title.contains("Morning writing practice"));
+        assert!(body.contains(&format!("09:00 {zone}")));
+        assert!(body.contains("Daily") && body.contains("No external tools"));
+        assert_eq!(button, "Create schedule");
+        assert!(s.reports.schedules.is_empty());
+        wait["id"].as_str().unwrap().to_owned()
+    });
+    click(cx, &format!("approve-{approval}"));
+    wait(&v, cx, "confirmation", |s| {
+        s.runs
+            .first()
+            .is_some_and(|r| r.outcome.as_deref() == Some("active"))
+    });
+    click(cx, "show-schedules");
+    wait(&v, cx, "chat-created schedule", |s| {
+        s.reports.schedules.len() == 1
+    });
+    let id = cx.update(|_, app| {
+        let spec = &v.read(app).reports.schedules[0].spec;
+        assert_eq!(spec.calendar.zone, zone);
+        assert_eq!(spec.title, "Morning writing practice");
+        spec.id
+    });
+    click(cx, &format!("Pause-{id}"));
+    wait(&v, cx, "paused from desktop", |s| {
+        s.reports.schedules[0].status == wakefold_chat_ui::schedules::Status::Paused
+    });
 }
