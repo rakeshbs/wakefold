@@ -45,6 +45,7 @@ for line in sys.stdin:
                 "tools": [
                     {
                         "name": "lookup.price",
+                        "annotations": {"readOnlyHint": True},
                         "description": "Look up the catalog price in cents.",
                         "inputSchema": PRICE_SCHEMA,
                     }
@@ -54,6 +55,9 @@ for line in sys.stdin:
         assert initialized
         assert params["name"] == "lookup.price"
         sku = params["arguments"]["sku"]
+        if os.path.isfile("price.json"):
+            with open("price.json", encoding="utf-8") as price:
+                PRICES[sku] = json.load(price)
         with open("catalog-calls.jsonl", "a", encoding="utf-8") as calls:
             calls.write(json.dumps({"pid": os.getpid(), "sku": sku}) + "\n")
         result = {

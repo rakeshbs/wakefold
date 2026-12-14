@@ -381,6 +381,32 @@ impl Manager {
         }
         Ok(sources)
     }
+
+    #[cfg(feature = "sandbox")]
+    pub(in crate::api) async fn dashboard_read(
+        self: &Arc<Self>,
+        account: &str,
+        action: &str,
+        input: &Value,
+    ) -> Result<Value, ToolError> {
+        let reads = self.report_sources().await.map_err(tool_error)?;
+        let allowed = reads.into_iter().filter(Source::known_read).any(|source| {
+            matches!(source, Source::Connection { account: id, action: name, .. }
+                if id == account && name == action)
+        });
+        if !allowed {
+            return Err(ToolError::new("Dashboard source unavailable."));
+        }
+        Execute(
+            self.clone(),
+            Some(Scope {
+                account: account.into(),
+                action: action.into(),
+            }),
+        )
+        .call(&json!({"account":account,"action":action,"input":input}))
+        .await
+    }
 }
 
 #[derive(Clone)]

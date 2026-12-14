@@ -3,6 +3,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 mod attachments;
+pub mod live;
 pub mod schedules;
 pub mod search;
 pub use attachments::{Attachment, AttachmentLimits, UPLOAD_CHUNK, UploadFile};

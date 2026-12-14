@@ -56,6 +56,7 @@ pub(super) struct Catalog {
     built_in_workspace: bool,
     built_in_openui: bool,
     built_in_schedules: bool,
+    live_dashboard: bool,
     managed_openconnector: bool,
 }
 
@@ -66,6 +67,7 @@ impl Catalog {
         publish: Publish,
         connections: Option<&Arc<Manager>>,
         schedule_skill: RegisteredSkill,
+        #[cfg(feature = "sandbox")] live: Option<&Arc<crate::api::live::Dashboards>>,
         #[cfg(feature = "sandbox")] sandbox: Option<&Arc<Sandbox>>,
     ) -> Result<Self, DaemonError> {
         skills
@@ -85,6 +87,22 @@ impl Catalog {
         } else {
             false
         };
+        #[cfg(feature = "sandbox")]
+        let live_dashboard = if let (Some(service), Entry::Vacant(slot)) =
+            (live, skills.entry("dashboard".into()))
+        {
+            slot.insert(crate::api::live::register(service));
+            for name in ["dashboard.create", "dashboard.refresh"] {
+                defaults
+                    .tool_grants
+                    .insert(name.into(), ToolGrant::RequireApproval);
+            }
+            true
+        } else {
+            false
+        };
+        #[cfg(not(feature = "sandbox"))]
+        let live_dashboard = false;
         let built_in_openui = if let Entry::Vacant(slot) = skills.entry(OPENUI_SKILL.into()) {
             slot.insert(crate::chat_ui::openui_skill());
             true
@@ -124,6 +142,7 @@ impl Catalog {
             built_in_workspace,
             built_in_openui,
             built_in_schedules,
+            live_dashboard,
             managed_openconnector,
         })
     }
@@ -157,6 +176,7 @@ impl Catalog {
             .iter()
             .filter(|skill| {
                 skill.name() != "agents"
+                    && !(self.live_dashboard && skill.name() == "dashboard")
                     && !(self.built_in_schedules && skill.name() == schedules::NAME)
             })
             .cloned()
@@ -174,6 +194,7 @@ impl Catalog {
         for (name, description) in &settings.catalog {
             // These built-ins always use the current descriptions, even on resume.
             if (self.built_in_openui && name == OPENUI_SKILL)
+                || (self.live_dashboard && name == "dashboard")
                 || (self.built_in_schedules && name == schedules::NAME)
                 || (self.built_in_workspace && name == download::SKILL)
             {
@@ -188,6 +209,13 @@ impl Catalog {
         }
         if self.built_in_workspace {
             root.push(self.skills[download::SKILL].clone());
+        }
+        if self.live_dashboard {
+            root.push(self.skills["dashboard"].clone().with_instructions(concat!(
+                include_str!("../../skills/dashboard/live.md"),
+                "\n\n## Static dashboards and preview workflow\n\n",
+                include_str!("../../skills/dashboard/SKILL.md")
+            )));
         }
         if self.built_in_schedules {
             root.push(
@@ -225,6 +253,9 @@ impl Catalog {
                         .copied()
                         .unwrap_or(current),
                     (download::TOOL, None) if self.built_in_workspace => current,
+                    (tool, None) if self.live_dashboard && tool.starts_with("dashboard.") => {
+                        current
+                    }
                     (tool, None) if self.built_in_schedules && tool.starts_with("schedules.") => {
                         current
                     }
@@ -345,6 +376,7 @@ mod tests {
             skills: BTreeMap::new(),
             built_in_openui: true,
             built_in_schedules: true,
+            live_dashboard: true,
             built_in_workspace: true,
             managed_openconnector: true,
         };

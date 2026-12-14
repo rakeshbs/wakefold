@@ -4,6 +4,8 @@ mod chat_ui;
 mod continuation;
 mod dashboard;
 mod dynamic;
+#[cfg(feature = "sandbox")]
+mod live;
 mod openui;
 mod pdf;
 mod reply_stream;

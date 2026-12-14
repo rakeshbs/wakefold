@@ -1,6 +1,8 @@
 //! Local HTTP endpoints and resumable journal streams.
 
 pub(crate) mod connections;
+#[cfg(feature = "sandbox")]
+pub(crate) mod live;
 pub(crate) mod schedules;
 mod search;
 mod uploads;
@@ -34,6 +36,8 @@ const DRAFT_INTERVAL: Duration = Duration::from_millis(40);
 
 #[derive(Clone)]
 struct AppState {
+    #[cfg(feature = "sandbox")]
+    live: Option<Arc<live::Dashboards>>,
     schedules: schedules::Schedules,
     uploads: uploads::Uploads,
     reader: Arc<Mutex<WorkspaceStore>>,
@@ -122,7 +126,10 @@ pub(crate) fn router(
     replies: crate::reply_stream::ReplyStreams,
 ) -> Result<Router, wakefold::WorkspaceError> {
     let reader = WorkspaceStore::open_read_only(&runtime.state_directory)?;
-    Ok(Router::new()
+    let router = Router::new();
+    #[cfg(feature = "sandbox")]
+    let router = router.merge(live::routes());
+    Ok(router
         .merge(connections::routes())
         .merge(schedules::routes())
         .merge(uploads::routes())
@@ -179,6 +186,8 @@ pub(crate) fn router(
         )
         .layer(middleware::from_fn_with_state(bearer, authorize))
         .with_state(AppState {
+            #[cfg(feature = "sandbox")]
+            live: runtime.live.clone(),
             schedules: runtime.schedules.clone(),
             uploads: uploads::Uploads::new(runtime),
             reader: Arc::new(Mutex::new(reader)),

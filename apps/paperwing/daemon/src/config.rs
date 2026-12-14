@@ -165,6 +165,8 @@ pub(crate) struct SharedProfile {
 }
 
 pub(crate) struct Runtime {
+    #[cfg(feature = "sandbox")]
+    pub(crate) live: Option<Arc<crate::api::live::Dashboards>>,
     pub(crate) schedules: crate::api::schedules::Schedules,
     pub(crate) attachment_limits: wakefold_chat_ui::AttachmentLimits,
     pub(crate) chat_models: BTreeMap<&'static str, Arc<dyn Provider>>,
@@ -329,6 +331,8 @@ impl Runtime {
         let mut management = management::McpManagement::new(&config);
         let configured: BTreeSet<_> = config.skills.keys().cloned().collect();
         let mut sources = BTreeSet::new();
+        #[cfg(feature = "sandbox")]
+        let mut bindings = Vec::new();
         for (name, skill) in &skills {
             for tool in &skill.tools {
                 sources.insert(format!("{name}.{}", tool.spec().name));
@@ -338,6 +342,19 @@ impl Runtime {
             for tool in &skill.tools {
                 if matches!(tool, ToolConfig::Mcp { .. }) {
                     sources.insert(format!("{name}.{}", tool.local_name()));
+                    #[cfg(feature = "sandbox")]
+                    if let ToolConfig::Mcp {
+                        server,
+                        tool: remote,
+                        ..
+                    } = tool
+                    {
+                        bindings.push((
+                            format!("{name}.{}", tool.local_name()),
+                            server.clone(),
+                            remote.clone(),
+                        ));
+                    }
                 }
             }
         }
@@ -369,6 +386,30 @@ impl Runtime {
         )
         .await?;
         let mut defaults = config.defaults;
+        #[cfg(feature = "sandbox")]
+        let live = if let Some(sandbox) = &sandbox {
+            let allowed = |name: &str| {
+                defaults.tool_grants.get(name) != Some(&wakefold::ToolGrant::RequireApproval)
+            };
+            let manager = connections.clone().filter(|_| {
+                allowed("openconnector.execute_action") && !skills.contains_key("openconnector")
+            });
+            let mut service = crate::api::live::Dashboards::new(
+                &config.state_directory,
+                sandbox.clone(),
+                manager,
+            );
+            for (name, server, remote) in bindings {
+                let connection = &mcp_servers[&server];
+                if allowed(&name) && connection.read_only(&remote) {
+                    let reader = connection.tool(&server, remote.clone(), Some("read".into()))?;
+                    service.add_read(name, server, remote, reader);
+                }
+            }
+            Some(Arc::new(service))
+        } else {
+            None
+        };
         // The workspace lock is held. Chat tools, HTTP and the calendar clock
         // must serialize schedule changes on this same registered writer.
         let writer = wakefold::WorkspaceWriter::open(&config.state_directory)?;
@@ -383,6 +424,8 @@ impl Runtime {
             publish,
             connections.as_ref(),
             schedule_skill,
+            #[cfg(feature = "sandbox")]
+            live.as_ref(),
             #[cfg(feature = "sandbox")]
             sandbox.as_ref(),
         )?;
@@ -401,6 +444,8 @@ impl Runtime {
         }
         Ok(Self {
             chat_models: BTreeMap::new(),
+            #[cfg(feature = "sandbox")]
+            live,
             schedules,
             attachment_limits: config.attachment_limits,
             management: Arc::new(management),

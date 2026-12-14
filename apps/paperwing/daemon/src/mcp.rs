@@ -222,6 +222,15 @@ impl McpServer {
         Ok(server)
     }
 
+    #[cfg(feature = "sandbox")]
+    pub(crate) fn read_only(&self, name: &str) -> bool {
+        self.tools
+            .get(name)
+            .and_then(|tool| tool.annotations.as_ref())
+            .and_then(|a| a.read_only_hint)
+            == Some(true)
+    }
+
     pub(crate) fn discovered(&self) -> Vec<JsonValue> {
         self.tools.values().map(|tool| serde_json::json!({"name":tool.name, "description":tool.description, "parameters":tool.input_schema})).collect()
     }

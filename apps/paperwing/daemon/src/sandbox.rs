@@ -311,9 +311,48 @@ impl Sandbox {
         }
         let peers = self.config.read_peers.get(&agent).map(Vec::as_slice);
         let guest = matches!(self.config.backend, Backend::AppleContainer { .. });
+        self.start_session(
+            agent,
+            workspace.chat_root(),
+            mounts(workspace, peers, guest)?,
+        )
+        .await
+    }
+
+    /// Use a fresh namespace with an empty read-only working directory. No
+    /// agent workspace, connector credentials or other snapshots are mounted.
+    pub(crate) async fn transform(
+        &self,
+        script: &str,
+        input: &Value,
+    ) -> Result<Value, DaemonError> {
+        let root = tempfile::tempdir()?;
+        let source = match self.config.backend {
+            Backend::AppleContainer { .. } => PathBuf::from(GUEST_WORKSPACE),
+            Backend::Bubblewrap => root.path().to_owned(),
+        };
+        let mount = Mount(source, PathBuf::from("/workspace/agents/1"), false);
+        let mut session = self
+            .start_session(AgentId::from(1), root.path(), vec![mount])
+            .await?;
+        let duration = Duration::from_secs(self.config.call_timeout_seconds.get().into());
+        let request = json!({"argv":["/usr/bin/python3","-I","-c",script],
+            "input":input, "timeout_ms":duration.as_millis()});
+        timeout(duration + Duration::from_secs(3), session.call(&request))
+            .await??
+            .into_result()
+    }
+
+    async fn start_session(
+        &self,
+        agent: AgentId,
+        root: &Path,
+        mounts: Vec<Mount>,
+    ) -> Result<Session, DaemonError> {
+        let guest = matches!(self.config.backend, Backend::AppleContainer { .. });
         let profile = Profile {
             agent,
-            mounts: mounts(workspace, peers, guest)?,
+            mounts,
             guest_cgroup: guest,
             memory_bytes: u64::from(self.config.memory_mib.get()) * 1024 * 1024,
             max_processes: self.config.max_processes.get(),
@@ -334,7 +373,7 @@ impl Sandbox {
                 (command, None)
             }
             Backend::AppleContainer { executable, .. } => {
-                let chat = self.apple_chat(workspace.chat_root()).await?;
+                let chat = self.apple_chat(root).await?;
                 let mut command = apple_command(executable);
                 command
                     .args(["exec", "--interactive", "--user", "0:0"])
