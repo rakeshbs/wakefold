@@ -89,8 +89,10 @@ Forget the definition and verify it leaves future prompts.
   one connected read and an agent-generated Python refresh script.
   Refresh from Home or chat, show freshness and the source chat, browse
   older revisions and keep the last good snapshot visible on failure.
-- [ ] Use the scheduler from milestone 2 for automatic refreshes. Support
-  pins that follow the latest revision or stay on a fixed revision.
+- [x] [Schedule refreshes](README.md#schedule-dashboard-refreshes) from
+  Home or chat. Support minute intervals, one-time, daily and weekly runs,
+  pause, resume, removal and a single catch-up after downtime.
+- [ ] Support pins that follow the latest revision or stay on a fixed revision.
 - [ ] Show changes since the previous refresh, link to the source run
   and send user-defined threshold alerts to the inbox.
 

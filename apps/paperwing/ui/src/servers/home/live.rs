@@ -1,5 +1,6 @@
-//! Home follows metadata on the selected daemon. Only an explicit refresh
-//! contacts the underlying source. A historical selection stays put.
+//! Home follows metadata on the selected daemon. The daemon runs scheduled
+//! refreshes independently. A historical selection stays put.
+mod schedule;
 use super::*;
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -22,6 +23,7 @@ struct Open {
     fixed: Option<u64>,
     shown: Option<Shown>,
     refresh: Option<Task<()>>,
+    schedule: schedule::Editor,
     error: Option<String>,
 }
 
@@ -46,6 +48,7 @@ impl Live {
             fixed: None,
             shown: None,
             refresh: None,
+            schedule: Default::default(),
             error: None,
         });
     }
@@ -315,7 +318,8 @@ impl Servers {
             .p_3()
             .gap_2()
             .child(label(board.source.clone(), text::SMALL, colors.muted).truncate())
-            .child(controls);
+            .child(controls)
+            .child(self.live_schedule(board, open, cx));
         if let Some(error) = open.error.as_ref().or(board.error.as_ref()) {
             card = card.child(label(error.clone(), text::UI, colors.warning));
         }

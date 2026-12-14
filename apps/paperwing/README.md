@@ -149,7 +149,31 @@ to open or collapse it. **Refresh now** reads the source once and runs
 the saved Python script without a model call. You can also ask for a
 refresh in chat and approve it there. **Previous** lets you inspect older
 data. **Latest** follows new revisions again. Home checks for new versions
-while open. Source refreshes are manual.
+while open. Dashboards start with manual refreshes unless you explicitly
+request a schedule.
+
+### Schedule dashboard refreshes
+
+Open a dashboard on Home and choose **Schedule**. Set an interval in
+whole minutes or choose **Run once**, **Daily** or **Weekly**. For calendar
+refreshes, enter a future date, time and IANA time zone. The first date
+sets the weekday for weekly runs. Check the next refresh and choose
+**Save schedule**. **Edit schedule** replaces the current timing and
+activates the new schedule.
+
+You can also ask in chat, “Refresh my Tickets dashboard every 15 minutes”
+or “Refresh Tickets every Monday at 9 AM Asia/Kolkata.” Check the approval
+card before saving. A scheduled refresh runs the dashboard's saved read
+and Python script without starting a chat or using model tokens.
+
+The daemon must stay running. The desktop can close. **Refresh now** keeps
+the next automatic time unchanged. After downtime the daemon catches up
+once, then returns to the original cadence. **Pause** and **Resume** skip
+times that passed during the pause. **Remove schedule** stops automatic
+refreshes and keeps the dashboard and its history. Every successful refresh
+saves a revision, so frequent schedules use more disk space.
+
+### Data access and storage
 
 The [dashboard skill](daemon/skills/dashboard/live.md) needs a sandbox
 and one eligible connected read. The daemon accepts supported read actions

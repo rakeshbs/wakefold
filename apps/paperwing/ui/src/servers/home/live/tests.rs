@@ -6,6 +6,10 @@ use axum::{
 };
 use gpui::{TestAppContext, VisualTestContext};
 use std::sync::atomic::{AtomicU64, Ordering};
+use wakefold_chat_ui::{
+    live::{Change, RefreshSchedule, Timing},
+    schedules::{Cadence, now},
+};
 
 #[gpui::test]
 fn home_follows_refresh_and_respects_history(cx: &mut TestAppContext) {
@@ -19,6 +23,8 @@ fn home_follows_refresh_and_respects_history(cx: &mut TestAppContext) {
     let latest = Arc::new(AtomicU64::new(1));
     let list = latest.clone();
     let refresh = latest.clone();
+    let schedule = Arc::new(std::sync::Mutex::new(None::<RefreshSchedule>));
+    let saved = schedule.clone();
     let id = Uuid::new_v4();
     let chat = Uuid::new_v4();
     #[derive(serde::Deserialize)]
@@ -37,7 +43,7 @@ fn home_follows_refresh_and_respects_history(cx: &mut TestAppContext) {
                     updated: 100,
                     revision: list.load(Ordering::SeqCst),
                     error: None,
-                    schedule: None,
+                    schedule: saved.lock().unwrap().clone(),
                 }])
             }),
         )
@@ -50,6 +56,20 @@ fn home_follows_refresh_and_respects_history(cx: &mut TestAppContext) {
                     html: "<script>fetch('./input.json')</script>".into(),
                     input: format!(r#"{{"visits":{revision}}}"#),
                 })
+            }),
+        )
+        .route(
+            &format!("/live-dashboards/{id}/schedule"),
+            post(move |Json(change): Json<Change>| async move {
+                let mut active = schedule.lock().unwrap();
+                match change {
+                    Change::Set { timing } => {
+                        *active = Some(RefreshSchedule::new(timing, now()).unwrap())
+                    }
+                    Change::Pause => active.as_mut().unwrap().paused = true,
+                    Change::Resume => active.as_mut().unwrap().paused = false,
+                    Change::Remove => *active = None,
+                }
             }),
         )
         .route(
@@ -85,11 +105,46 @@ fn home_follows_refresh_and_respects_history(cx: &mut TestAppContext) {
         panic!("Home did not show r{revision} of {head}");
     };
     let click = |cx: &mut VisualTestContext, control: &'static str| {
-        let bounds = cx.debug_bounds(control).unwrap();
+        let bounds = cx
+            .debug_bounds(control)
+            .unwrap_or_else(|| panic!("No {control}"));
         cx.simulate_click(bounds.center(), Default::default());
         cx.run_until_parked();
     };
     wait(cx, 1, 1);
+    let expect_schedule =
+        |cx: &mut VisualTestContext, expected: fn(Option<&RefreshSchedule>) -> bool| {
+            for _ in 0..300 {
+                cx.run_until_parked();
+                if cx
+                    .update(|_, app| expected(view.read(app).home.live.boards[0].schedule.as_ref()))
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("Schedule did not update");
+        };
+    click(cx, "live-schedule");
+    click(cx, "live-save");
+    expect_schedule(
+        cx,
+        |s| matches!(s.map(|s|&s.timing),Some(Timing::Interval {minutes}) if minutes.get()==15),
+    );
+    click(cx, "live-pause");
+    expect_schedule(cx, |s| s.unwrap().paused);
+    click(cx, "live-pause");
+    expect_schedule(cx, |s| !s.unwrap().paused);
+    click(cx, "live-schedule");
+    click(cx, "live-mode-Weekly");
+    click(cx, "live-save");
+    expect_schedule(
+        cx,
+        |s| matches!(s.map(|s|&s.timing),Some(Timing::Calendar {calendar}) if calendar.cadence==Cadence::Weekly),
+    );
+    click(cx, "live-remove");
+    expect_schedule(cx, |s| s.is_none());
+    assert_eq!(latest.load(Ordering::SeqCst), 1);
     click(cx, "live-refresh");
     wait(cx, 2, 2);
     click(cx, "live-previous");

@@ -479,6 +479,18 @@ impl Daemon {
         }
         Ok(response)
     }
+    pub(crate) async fn schedule_dashboard(
+        &self,
+        id: Uuid,
+        change: wakefold_chat_ui::live::Change,
+    ) -> Result<()> {
+        self.post(
+            self.url.join(&format!("live-dashboards/{id}/schedule"))?,
+            json!(change),
+        )
+        .await?;
+        Ok(())
+    }
     pub(crate) async fn refresh_dashboard(&self, id: Uuid) -> Result<()> {
         let url = self.url.join(&format!("live-dashboards/{id}/refresh"))?;
         self.mutate(self.http.post(url).timeout(Duration::from_secs(180)))

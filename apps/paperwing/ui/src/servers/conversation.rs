@@ -952,15 +952,53 @@ impl Servers {
         let arguments = tool.get("arguments")?;
         let (heading, args, accept) = match self.schedule_approval(name, arguments) {
             Some(preview) => preview,
-            None if name == "dashboard.create" => (
-                "Create a live dashboard on Home".to_owned(),
-                format!(
-                    "Read this source and run the Python script offline. {} will save the query, script, view and snapshots for future manual refreshes.\n\n{}",
-                    self.active.name,
-                    serde_json::to_string_pretty(arguments).ok()?
-                ),
-                "Create dashboard",
-            ),
+            None if matches!(name, "dashboard.create" | "dashboard.schedule") => {
+                let create = name == "dashboard.create";
+                let (effect, button) = if create {
+                    ("Read this source and save the query, Python script, view and snapshots on Home.".to_owned(), "Create dashboard")
+                } else {
+                    (
+                        "Change automatic refreshes for this saved dashboard.".to_owned(),
+                        "Apply schedule change",
+                    )
+                };
+                let timing = if create {
+                    &arguments["timing"]
+                } else {
+                    &arguments["change"]["timing"]
+                };
+                let detail = if let Ok(timing) =
+                    serde_json::from_value::<wakefold_chat_ui::live::Timing>(timing.clone())
+                {
+                    format!(
+                        "Automatic refresh · {}\nThe daemon will repeat the saved read and Python script while the app is closed.",
+                        timing.label()
+                    )
+                } else if create {
+                    "Manual refresh only".into()
+                } else {
+                    match arguments["change"]["action"].as_str() {
+                        Some("pause") => "Pause automatic refreshes.",
+                        Some("resume") => "Resume automatic refreshes and skip paused runs.",
+                        Some("remove") => {
+                            "Remove the schedule and keep the dashboard and snapshots."
+                        }
+                        _ => "Review the requested schedule below.",
+                    }
+                    .into()
+                };
+                (
+                    effect,
+                    format!(
+                        "{}  ·  {}\n{}\n\n{}",
+                        self.active.name,
+                        self.active.url,
+                        detail,
+                        serde_json::to_string_pretty(arguments).ok()?
+                    ),
+                    button,
+                )
+            }
             None if name == "dashboard.refresh" => (
                 "Refresh a live dashboard".to_owned(),
                 format!(
