@@ -16,6 +16,7 @@ impl Fact {
 }
 
 pub(super) struct Draft {
+    pub(super) scroll: ScrollHandle,
     project: Project,
     name: Entity<TextInput>,
     instructions: Entity<TextInput>,
@@ -100,6 +101,7 @@ impl Servers {
         });
         state.error = None;
         state.draft = Some(Draft {
+            scroll: ScrollHandle::new(),
             name: cx.new(|cx| TextInput::prefilled("Support tickets", project.name.clone(), cx)),
             instructions: cx.new(|cx| {
                 TextInput::credential(
@@ -155,6 +157,10 @@ impl Servers {
                 match result {
                     Ok(Ok(p)) => {
                         state.loading = None;
+                        if state.selected != Some(p.id) {
+                            state.section = Section::Chats;
+                            state.filter = None;
+                        }
                         state.selected = Some(p.id);
                         state.draft = None;
                         state.upsert(p);
@@ -200,21 +206,21 @@ impl Servers {
                 )
                 .on_click(cx.listener(|s, _, _, cx| s.save_project(cx))),
             );
-        let mut form =
+        let basics = panel(c)
+            .child(row().child(mcp::field(
+                c,
+                "project-name".into(),
+                "Project name",
+                &draft.name,
+            )))
+            .child(row().child(mcp::field(
+                c,
+                "project-instructions".into(),
+                "Instructions for chats and scheduled reports",
+                &draft.instructions,
+            )));
+        let mut facts =
             panel(c)
-                .child(controls)
-                .child(row().child(mcp::field(
-                    c,
-                    "project-name".into(),
-                    "Project name",
-                    &draft.name,
-                )))
-                .child(row().child(mcp::field(
-                    c,
-                    "project-instructions".into(),
-                    "Instructions for chats and scheduled reports",
-                    &draft.instructions,
-                )))
                 .child(
                     row()
                         .gap_2()
@@ -235,7 +241,7 @@ impl Servers {
                     c.secondary,
                 ));
         for (i, fact) in draft.facts.iter().enumerate() {
-            form = form.child(
+            facts = facts.child(
                 row()
                     .gap_2()
                     .child(mcp::field(c, format!("fact-key-{i}"), "Name", &fact.key))
@@ -257,7 +263,7 @@ impl Servers {
                     )),
             );
         }
-        form = form
+        let mut form = panel(c)
             .child(heading(
                 c,
                 format!(
@@ -336,6 +342,11 @@ impl Servers {
             }
             form = form.child(list);
         }
-        form
+        column()
+            .gap_4()
+            .child(controls)
+            .child(basics)
+            .child(facts)
+            .child(form)
     }
 }

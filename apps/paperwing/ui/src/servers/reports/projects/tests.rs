@@ -192,7 +192,38 @@ fn tree_limits_recent_projects_and_keeps_full_list(cx: &mut TestAppContext) {
     click(cx, "toggle-projects");
     assert!(cx.debug_bounds(recent(2)).is_none());
     click(cx, "show-projects");
-    click(cx, format!("project-open-{}", Uuid::from_u128(1)).leak());
+    let card = |i| -> &'static str { format!("project-open-{}", Uuid::from_u128(i)).leak() };
+    let top = |cx: &mut VisualTestContext, i| cx.debug_bounds(card(i)).unwrap().top();
+    assert!(top(cx, 4) < top(cx, 1));
+    click(cx, "project-alpha");
+    assert!(top(cx, 1) < top(cx, 4));
+    assert_eq!(top(cx, 1), top(cx, 2));
+    cx.simulate_resize(gpui::size(px(850.), px(560.)));
+    cx.run_until_parked();
+    assert!(top(cx, 1) < top(cx, 2));
+    click(cx, "project-search-input");
+    cx.simulate_input("PROJECT 1");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(card(4)).is_none());
+    click(cx, card(1));
+    for (id, section) in [
+        ("project-files", Section::Files),
+        ("project-schedules", Section::Schedules),
+        ("project-chats", Section::Chats),
+    ] {
+        click(cx, id);
+        cx.update(|_, app| assert!(view.read(app).reports.projects.section == section));
+    }
+    click(cx, "projects-back");
+    assert!(cx.debug_bounds(card(4)).is_none());
+    click(cx, "clear-project-search");
+    click(cx, "project-recent");
+    assert!(top(cx, 4) < top(cx, 1));
+    cx.simulate_resize(gpui::size(px(1380.), px(745.)));
+    cx.run_until_parked();
+    assert_eq!(top(cx, 4), top(cx, 2));
+    assert!(top(cx, 4) < top(cx, 1));
+    click(cx, card(1));
     click(cx, "toggle-projects");
     assert!(cx.debug_bounds(recent(1)).is_none());
     cx.update(|_, app| {

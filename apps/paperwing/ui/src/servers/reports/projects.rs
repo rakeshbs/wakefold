@@ -2,9 +2,18 @@
 mod editor;
 #[cfg(test)]
 mod tests;
+mod view;
 use super::*;
 use wakefold_chat_ui::projects::{FileLink, Project};
 use wakefold_chat_ui::search::Source as Link;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Section {
+    #[default]
+    Chats,
+    Files,
+    Schedules,
+}
 
 #[derive(Default)]
 pub(super) struct Projects {
@@ -12,6 +21,9 @@ pub(super) struct Projects {
     pub(super) tag: Option<reqwest::header::HeaderValue>,
     load_failed: bool,
     entries: Vec<Project>,
+    filter: Option<Entity<TextInput>>,
+    alphabetical: bool,
+    section: Section,
     selected: Option<Uuid>,
     files: Vec<FileLink>,
     draft: Option<editor::Draft>,
@@ -162,6 +174,12 @@ impl Servers {
 
     pub(in crate::servers) fn open_projects(&mut self, id: Option<Uuid>, cx: &mut Context<Self>) {
         self.show_reports(Page::Projects, cx);
+        if id.is_none() && self.reports.projects.filter.is_none() {
+            let filter = cx.new(|cx| TextInput::with_placeholder("Search projects", cx));
+            cx.observe(&filter, |_, _, cx| cx.notify()).detach();
+            self.reports.projects.filter = Some(filter);
+        }
+        self.reports.projects.section = Section::Chats;
         self.reports.projects.selected = id;
         self.reports.projects.draft = None;
         self.reports.projects.error = None;
@@ -257,265 +275,6 @@ impl Servers {
             });
         }));
         cx.notify();
-    }
-
-    pub(super) fn project_view(&self, scroll: &ScrollHandle, cx: &mut Context<Self>) -> Div {
-        let c = crate::theme::palette(cx);
-        let state = &self.reports.projects;
-        let mut body = column()
-            .w_full()
-            .max_w(px(940.))
-            .flex_none()
-            .p_6()
-            .gap_3()
-            .child(label(
-                format!("{}  ·  {}", self.active.name, self.active.url),
-                text::SMALL,
-                c.muted,
-            ));
-        if state.load_failed {
-            body = body.child(label(
-                "Couldn’t refresh projects. Check the server connection.",
-                text::UI,
-                c.warning,
-            ));
-        }
-        if let Some(error) = &state.error {
-            body = body.child(label(error.clone(), text::UI, c.warning));
-        }
-        if let Some(draft) = &state.draft {
-            body = body.child(self.project_editor(draft, c, cx));
-        } else if let Some(project) = state.selected.and_then(|id| state.find(id)) {
-            body = body.child(self.project_detail(project, c, cx));
-        } else {
-            body = body
-                .child(
-                    row()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(heading(c, "Your projects", text::TITLE))
-                        .child(div().flex_1())
-                        .child(
-                            action(c, "project-reload", "Refresh", false)
-                                .on_click(cx.listener(|s, _, _, cx| s.open_projects(None, cx))),
-                        )
-                        .child(
-                            action(c, "project-new", "New project", true)
-                                .on_click(cx.listener(|s, _, _, cx| s.edit_project(None, cx))),
-                        ),
-                )
-                .child(label(
-                    "Share instructions and facts across chats and scheduled reports.",
-                    text::UI,
-                    c.secondary,
-                ));
-            if state.loading.is_some() && state.entries.is_empty() && state.tag.is_none() {
-                body = body.child(label("Loading projects…", text::UI, c.muted));
-            } else if state.entries.is_empty() && state.error.is_none() {
-                body = body.child(
-                    panel(c)
-                        .child(heading(c, "Start a project", text::BODY))
-                        .child(label(
-                            "Name your project, add facts and choose connected tools.",
-                            text::UI,
-                            c.secondary,
-                        )),
-                );
-            }
-            for project in state.entries.iter().rev() {
-                let id = project.id;
-                let chats = self
-                    .chats
-                    .iter()
-                    .filter(|chat| project.chats.contains(&chat.chat_id))
-                    .count();
-                let reports = self
-                    .reports
-                    .schedules
-                    .iter()
-                    .filter(|s| s.spec.project == Some(id))
-                    .count();
-                let stats = format!(
-                    "Chats  {chats}    ·    Facts  {}    ·    Schedules  {reports}    ·    Tools  {}",
-                    project.facts.len(),
-                    project.sources.len()
-                );
-                body = body.child(
-                    panel(c)
-                        .child(
-                            row()
-                                .gap_3()
-                                .child(Icon::Folder.draw(18., c.accent))
-                                .child(
-                                    heading(c, project.name.clone(), text::BODY)
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate(),
-                                )
-                                .child(
-                                    action(c, format!("project-open-{id}"), "Open", false)
-                                        .on_click(cx.listener(move |s, _, _, cx| {
-                                            s.open_projects(Some(id), cx)
-                                        })),
-                                ),
-                        )
-                        .child(label(stats, text::SMALL, c.secondary)),
-                );
-            }
-        }
-        column().min_h_0().flex_1().child(scroll_pane(
-            "project-scrollbar",
-            column()
-                .id("project-page")
-                .min_h_0()
-                .flex_1()
-                .overflow_y_scroll()
-                .track_scroll(scroll)
-                .child(body),
-            scroll,
-        ))
-    }
-
-    fn project_detail(&self, p: &Project, c: Palette, cx: &mut Context<Self>) -> Div {
-        let id = p.id;
-        let state = &self.reports.projects;
-        let mut detail = column()
-            .gap_3()
-            .child(
-                row()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        action(c, "projects-back", "All projects", false)
-                            .on_click(cx.listener(|s, _, _, cx| s.open_projects(None, cx))),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        action(c, "project-settings", "Edit project", false)
-                            .on_click(cx.listener(move |s, _, _, cx| s.edit_project(Some(id), cx))),
-                    )
-                    .child(
-                        action(c, "project-schedule", "New schedule", false).on_click(cx.listener(
-                            move |s, _, _, cx| {
-                                if s.reports.draft.is_some() || s.reports.saving.is_some() {
-                                    s.reports.projects.error = Some(
-                                        "Finish or close the draft in Schedules first.".into(),
-                                    );
-                                    cx.notify();
-                                    return;
-                                }
-                                s.show_reports(Page::Schedules, cx);
-                                s.new_schedule(Some(id), cx);
-                            },
-                        )),
-                    )
-                    .child(
-                        action(c, "project-chat", "New project chat", true)
-                            .on_click(cx.listener(move |s, _, _, cx| s.start_project_chat(id, cx))),
-                    ),
-            )
-            .child(heading(c, p.name.clone(), text::TITLE));
-        let mut memory = panel(c)
-            .child(heading(c, "Instructions", text::UI))
-            .child(label(
-                if p.instructions.is_empty() {
-                    "No project instructions yet.".into()
-                } else {
-                    p.instructions.clone()
-                },
-                text::UI,
-                c.secondary,
-            ))
-            .child(heading(c, "Saved facts", text::UI));
-        if p.facts.is_empty() {
-            memory = memory.child(label(
-                "Ask the agent to remember a fact in a project chat, or add one in Edit project.",
-                text::UI,
-                c.muted,
-            ));
-        }
-        for (key, value) in &p.facts {
-            memory = memory.child(label(format!("{key}  ·  {value}"), text::UI, c.text));
-        }
-        memory = memory.child(heading(c, "Connected tools", text::UI));
-        if p.sources.is_empty() {
-            memory = memory.child(label("No connected tools allowed.", text::UI, c.secondary));
-        }
-        for source in &p.sources {
-            memory = memory.child(label(source_name(source), text::UI, c.secondary));
-        }
-        detail = detail.child(memory).child(heading(c, "Chats", text::TITLE));
-        let mut chats = self
-            .chats
-            .iter()
-            .filter(|chat| p.chats.contains(&chat.chat_id))
-            .peekable();
-        if chats.peek().is_none() {
-            detail = detail.child(label(
-                "Start a project chat to use this context.",
-                text::UI,
-                c.muted,
-            ));
-        }
-        for chat in chats {
-            detail = detail.child(row().child(self.saved_chat_row(chat, "project", c, cx)));
-        }
-        detail = detail.child(heading(c, "Files and artifacts", text::TITLE));
-        if state.files_task.is_some() {
-            detail = detail.child(label("Loading files…", text::UI, c.muted));
-        } else if state.files_error {
-            detail = detail.child(label(
-                "Couldn’t load files. Reopen the project to retry.",
-                text::UI,
-                c.warning,
-            ));
-        } else if state.files.is_empty() {
-            detail = detail.child(label(
-                "Attachments and published artifacts from these chats will appear here.",
-                text::UI,
-                c.muted,
-            ));
-        }
-        for (i, file) in state.files.iter().enumerate() {
-            let (chat, run, source) = (file.chat, file.run, file.source);
-            let kind = match source {
-                Link::Artifact { revision, .. } => format!("Artifact r{revision}"),
-                _ => "Attachment".into(),
-            };
-            detail = detail.child(
-                hit(format!("project-file-{i}"))
-                    .gap_2()
-                    .py_2()
-                    .px_2()
-                    .hover(move |r| r.bg(rgb(c.tint)))
-                    .child(label(kind, text::SMALL, c.secondary))
-                    .child(
-                        label(file.name.clone(), text::UI, c.text)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(label("Open", text::SMALL, c.accent))
-                    .on_click(
-                        cx.listener(move |s, _, _, cx| s.open_search_hit(chat, run, source, cx)),
-                    ),
-            );
-        }
-        detail = detail.child(heading(c, "Schedules", text::TITLE));
-        let mut schedules = self
-            .reports
-            .schedules
-            .iter()
-            .rev()
-            .filter(|s| s.spec.project == Some(id))
-            .peekable();
-        if schedules.peek().is_none() {
-            detail = detail.child(label("No project schedules yet.", text::UI, c.muted));
-        }
-        for schedule in schedules {
-            detail = detail.child(self.schedule_card(schedule, c, cx));
-        }
-        detail
     }
 }
 

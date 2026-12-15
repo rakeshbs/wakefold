@@ -139,15 +139,25 @@ to catch up in the inbox.
 
 ## Projects and shared memory
 
-On the selected server, choose **Projects → New project**. Give the
+Drag the right edge of the sidebar to resize it. Paperwing remembers the
+width on this desktop. The arrow beside **Projects** shows or hides the
+three most recently changed projects on the selected server. Editing a
+project or its memory, starting a chat, sending a message, and changing
+or running a schedule move the project up the list. Opening a project
+leaves its position unchanged. Older servers stored projects in creation
+order, which is the starting order after upgrading.
+
+Select **Projects** to browse all projects, search by name or switch
+between **Recent** and **A–Z**. Choose **New project**. Give the
 project a name, write instructions and optionally add named facts. Use
 **Allow** to select individual connected account actions or MCP tools,
 then choose **Create project**. New projects start with no connected
 tools. Paperwing still applies server grants and approval requirements.
 
-Choose **New project chat** from the project. Its header shows the project
+Choose **New chat** from the project. Its header shows the project
 name and tool count. Select that button to inspect the instructions,
-facts, connected tools, chats, files, artifacts and schedules. Open a file
+facts and connected tools. Use the **Chats**, **Files** and **Schedules**
+tabs to browse the project. Open a file
 to jump to the attachment in its chat or the published artifact revision.
 File contents stay in the originating chat. Other chats do not automatically
 receive the file or transcript. The sidebar's **New chat** starts a

@@ -1483,6 +1483,9 @@ impl Render for Servers {
             self.active.name.clone()
         };
         let mut buttons = row().gap_3().flex_none();
+        if self.report_page() == Some(reports::Page::Projects) {
+            buttons = buttons.child(self.project_actions(colors, cx));
+        }
         if self.opening_connection_page() {
             buttons = buttons
                 .child(crate::motion::run_spinner(colors.accent))
