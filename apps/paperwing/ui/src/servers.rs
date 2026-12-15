@@ -17,6 +17,7 @@ mod openui;
 mod pdf;
 mod reports;
 mod review;
+mod sidebar;
 mod subagents;
 mod transcript;
 mod updates;
@@ -120,6 +121,7 @@ pub(crate) struct Servers {
     app_previews: web_app::AppPreviews,
     viewport: Option<gpui::Size<gpui::Pixels>>,
     sidebar_expanded: Option<bool>,
+    sidebar_save: Option<Task<()>>,
     history: Option<history::History>,
     reports: reports::Reports,
     sidebar_chats_scroll: ScrollHandle,
@@ -199,6 +201,7 @@ impl Servers {
             chat_models: Vec::new(),
             viewport: None,
             sidebar_expanded: None,
+            sidebar_save: None,
             history: None,
             reports: Default::default(),
             sidebar_chats_scroll: ScrollHandle::new(),
@@ -674,7 +677,9 @@ impl Servers {
     ) -> impl IntoElement {
         use gpui::{AnimationExt, SpringAnimation};
         let colors = crate::theme::palette(cx);
+        let width = self.expanded_width(f32::from(window.viewport_size().width));
         div()
+            .relative()
             .h_full()
             .flex_none()
             .overflow_hidden()
@@ -682,12 +687,16 @@ impl Servers {
             .border_r_1()
             .border_color(rgb(colors.border))
             .child(self.sidebar(expanded, window, cx))
+            .when(expanded, |frame| {
+                frame.child(self.sidebar_handle(colors, cx))
+            })
             .with_spring(
                 "sidebar-width",
                 SpringAnimation::new(crate::motion::SLIDE).to(if expanded { 1. } else { 0. }),
-                |frame, open: f32| {
-                    frame.w(px(COLLAPSED_SIDEBAR_WIDTH
-                        + (SIDEBAR_WIDTH - COLLAPSED_SIDEBAR_WIDTH) * open.max(0.)))
+                move |frame, open: f32| {
+                    frame
+                        .w(px(COLLAPSED_SIDEBAR_WIDTH
+                            + (width - COLLAPSED_SIDEBAR_WIDTH) * open.max(0.)))
                 },
             )
     }
@@ -794,7 +803,9 @@ impl Servers {
                 ));
         }
         let mut side = column()
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(
+                self.expanded_width(f32::from(window.viewport_size().width))
+            ))
             .flex_none()
             .h_full()
             .px_3()
@@ -842,7 +853,9 @@ impl Servers {
                 "new-chat",
                 2.,
             ))
-            .child(div().h(px(10.)).flex_none())
+            .child(div().h(px(10.)).flex_none());
+        let mut navigation = column()
+            .flex_none()
             .child(crate::motion::glowing(
                 nav(colors, "show-home", Icon::Home, "Home", self.home.visible)
                     .on_click(cx.listener(|s, _, _, cx| s.show_home(cx))),
@@ -883,16 +896,7 @@ impl Servers {
                         .is_some_and(|h| !h.searching && h.page.is_none()),
                 ),
             ))
-            .child(
-                nav(
-                    colors,
-                    "show-projects",
-                    Icon::Folder,
-                    "Projects",
-                    self.report_page() == Some(reports::Page::Projects),
-                )
-                .on_click(cx.listener(|s, _, _, cx| s.open_projects(None, cx))),
-            )
+            .child(self.project_tree(colors, cx))
             .child(crate::motion::glowing(
                 nav(
                     colors,
@@ -917,7 +921,7 @@ impl Servers {
             ));
         if self.chat_available() {
             let selected = self.chat_visible() && self.dock.active == Some(Panel::Artifacts);
-            side = side.child(crate::motion::glowing(
+            navigation = navigation.child(crate::motion::glowing(
                 nav(
                     colors,
                     "show-artifacts",
@@ -995,6 +999,15 @@ impl Servers {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.sidebar_chats_scroll);
+        // When height is scarce the navigation and recent chats share one
+        // scroll area. Keep the server selector reachable at every size.
+        if f32::from(window.viewport_size().height)
+            < 610. + visible_servers as f32 * SERVER_ROW_HEIGHT
+        {
+            chats = chats.child(navigation);
+        } else {
+            side = side.child(navigation);
+        }
         for c in saved {
             let id = c.chat_id;
             let section = c.group();
@@ -1624,12 +1637,7 @@ impl Render for Servers {
             .min_h_0()
             .overflow_hidden();
         let expanded = self.sidebar_expanded.unwrap_or(width > 860.);
-        let workspace_width = width
-            - if expanded {
-                SIDEBAR_WIDTH
-            } else {
-                COLLAPSED_SIDEBAR_WIDTH
-            };
+        let workspace_width = self.workspace_width(width);
         let content = if self.home.visible {
             self.home_content(workspace_width, cx)
         } else {

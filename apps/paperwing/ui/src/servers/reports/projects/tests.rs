@@ -145,3 +145,65 @@ fn create_edit_and_open_project(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn tree_limits_recent_projects_and_keeps_full_list(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|app| app.set_reduce_motion(true));
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut s = Servers::with_settings(
+            Runtime::new().unwrap(),
+            Some(dir.path().join("settings.json")),
+            cx,
+        );
+        s.load = None;
+        s.client = None;
+        s.sidebar_expanded = Some(true);
+        for i in 1..=4 {
+            s.reports.projects.upsert(Project {
+                id: Uuid::from_u128(i),
+                name: format!("Project {i}"),
+                ..Default::default()
+            });
+        }
+        s
+    });
+    cx.simulate_resize(gpui::size(px(1180.), px(745.)));
+    cx.run_until_parked();
+    let recent = |i| -> &'static str { format!("recent-project-{}", Uuid::from_u128(i)).leak() };
+    let click = |cx: &mut VisualTestContext, id: &'static str| {
+        let pt = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .center();
+        cx.simulate_click(pt, Default::default());
+        cx.run_until_parked();
+    };
+    assert!(cx.debug_bounds(recent(1)).is_none());
+    assert!(cx.debug_bounds(recent(4)).unwrap().top() < cx.debug_bounds(recent(3)).unwrap().top());
+    click(cx, recent(2));
+    cx.update(|_, app| {
+        assert_eq!(
+            view.read(app).reports.projects.selected,
+            Some(Uuid::from_u128(2))
+        )
+    });
+    click(cx, "toggle-projects");
+    assert!(cx.debug_bounds(recent(2)).is_none());
+    click(cx, "show-projects");
+    click(cx, format!("project-open-{}", Uuid::from_u128(1)).leak());
+    click(cx, "toggle-projects");
+    assert!(cx.debug_bounds(recent(1)).is_none());
+    cx.update(|_, app| {
+        view.update(app, |s, cx| {
+            let mut changed = s.reports.projects.find(Uuid::from_u128(1)).unwrap().clone();
+            changed.name = "Updated".into();
+            s.reports.projects.upsert(changed);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(recent(1)).unwrap().top() < cx.debug_bounds(recent(4)).unwrap().top());
+    assert!(cx.debug_bounds(recent(2)).is_none());
+}

@@ -125,6 +125,10 @@ pub(crate) enum PendingSend {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Profiles {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<u16>,
+    #[serde(default)]
+    pub projects_collapsed: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub notification_servers: std::collections::BTreeSet<String>,
     pub servers: Vec<Profile>,

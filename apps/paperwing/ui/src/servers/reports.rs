@@ -227,6 +227,9 @@ impl Servers {
                 let ok = response.is_ok();
                 let updated = view.update(cx, |s, cx| {
                     s.receive_alerts(alerts, baseline, cx);
+                    if s.reports.projects.tag.is_some() && !s.reports.projects.busy() {
+                        s.load_projects(cx);
+                    }
                     let changed = !s.reports.loaded || s.reports.unavailable == ok;
                     s.reports.loaded = true;
                     s.reports.unavailable = !ok;

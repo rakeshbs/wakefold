@@ -9,6 +9,8 @@ use wakefold_chat_ui::search::Source as Link;
 #[derive(Default)]
 pub(super) struct Projects {
     pub(super) requested: bool,
+    pub(super) tag: Option<reqwest::header::HeaderValue>,
+    load_failed: bool,
     entries: Vec<Project>,
     selected: Option<Uuid>,
     files: Vec<FileLink>,
@@ -21,19 +23,120 @@ pub(super) struct Projects {
 }
 
 impl Projects {
+    pub(super) fn busy(&self) -> bool {
+        self.loading.is_some() || self.saving.is_some()
+    }
     pub(super) fn find(&self, id: Uuid) -> Option<&Project> {
         self.entries.iter().find(|p| p.id == id)
     }
     fn upsert(&mut self, saved: Project) {
-        if let Some(p) = self.entries.iter_mut().find(|p| p.id == saved.id) {
-            *p = saved;
-        } else {
-            self.entries.push(saved);
-        }
+        self.entries.retain(|p| p.id != saved.id);
+        self.entries.push(saved);
+    }
+}
+
+fn project_ink(id: Uuid, c: Palette) -> u32 {
+    match id.as_bytes()[15] % 4 {
+        0 => c.accent,
+        1 => c.icon_blue,
+        2 => c.artifact,
+        _ => c.icon_coral,
     }
 }
 
 impl Servers {
+    pub(in crate::servers) fn project_tree(&self, c: Palette, cx: &mut Context<Self>) -> Div {
+        let projects = &self.reports.projects;
+        let page = self.report_page() == Some(Page::Projects);
+        let active = if page {
+            projects.selected
+        } else if self.chat_visible() {
+            self.chat_project().map(|p| p.id)
+        } else {
+            None
+        };
+        let collapsed = self.profiles.projects_collapsed;
+        let parent = nav(
+            c,
+            "show-projects",
+            Icon::Folder,
+            "Projects",
+            page && (active.is_none()
+                || collapsed
+                || !projects
+                    .entries
+                    .iter()
+                    .rev()
+                    .take(3)
+                    .any(|p| Some(p.id) == active)),
+        )
+        .flex_1()
+        .on_click(cx.listener(|s, _, _, cx| s.open_projects(None, cx)));
+        if projects.entries.is_empty() {
+            return row().flex_none().child(parent);
+        }
+        let toggle = icon_button(
+            "toggle-projects",
+            if collapsed { Icon::Right } else { Icon::Down },
+            if collapsed {
+                "Expand projects"
+            } else {
+                "Collapse projects"
+            },
+            c,
+        )
+        .hover(move |d| d.bg(rgb(c.tint)))
+        .on_click(cx.listener(|s, _, _, cx| {
+            s.profiles.projects_collapsed = !s.profiles.projects_collapsed;
+            s.persist_current_profiles();
+            cx.notify();
+        }));
+        let mut tree = column()
+            .flex_none()
+            .child(row().child(parent).child(toggle));
+        if !collapsed {
+            let mut branch = column()
+                .ml(px(21.))
+                .pl_2()
+                .border_l_1()
+                .border_color(rgb(c.border))
+                .mb_1();
+            for p in projects.entries.iter().rev().take(3) {
+                let id = p.id;
+                let selected = active == Some(id);
+                let name = p.name.clone();
+                branch = branch.child(
+                    hit(format!("recent-project-{id}"))
+                        .role(gpui::Role::Button)
+                        .aria_label(name.clone())
+                        .h(px(30.))
+                        .gap_2()
+                        .px_2()
+                        .min_w_0()
+                        .when(selected, |d| d.bg(rgb(c.tint)))
+                        .hover(move |d| d.bg(rgb(c.tint)))
+                        .child(Icon::Folder.draw(14., project_ink(id, c)))
+                        .child(
+                            label(
+                                name.clone(),
+                                text::UI,
+                                if selected { c.text } else { c.secondary },
+                            )
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                        )
+                        .tooltip(move |w, cx| {
+                            gpui::component::tooltip::Tooltip::new(name.clone()).build(w, cx)
+                        })
+                        .on_click(cx.listener(move |s, _, _, cx| s.open_projects(Some(id), cx))),
+                );
+            }
+            tree = tree.child(branch);
+        }
+        tree
+    }
+
     pub(in crate::servers) fn chat_project(&self) -> Option<&Project> {
         let chat = self.chat?;
         self.reports
@@ -73,21 +176,21 @@ impl Servers {
         let runtime = self.runtime.handle().clone();
         let state = &mut self.reports.projects;
         state.requested = true;
+        let tag = state.tag.clone();
         state.loading = Some(cx.spawn(async move |view, cx| {
             let reply = runtime
-                .spawn(async move { client.get::<Vec<Project>>("projects").await })
+                .spawn(async move { client.projects(tag).await })
                 .await;
             let _ = view.update(cx, |s, cx| {
                 let state = &mut s.reports.projects;
                 state.loading = None;
-                match reply {
-                    Ok(Ok(entries)) => state.entries = entries,
-                    _ => {
-                        state.error = Some(
-                            "Couldn’t load projects. Check the connection and daemon version."
-                                .into(),
-                        )
-                    }
+                let failed = state.load_failed;
+                state.load_failed = !matches!(reply, Ok(Ok(_)));
+                if let Ok(Ok(Some((entries, tag)))) = reply {
+                    state.tag = tag;
+                    state.entries = entries;
+                } else if !failed && !state.load_failed && !state.entries.is_empty() {
+                    return;
                 }
                 cx.notify();
             });
@@ -140,8 +243,9 @@ impl Servers {
                 match reply {
                     Ok(Ok(chat)) => {
                         state.loading = None;
-                        if let Some(p) = state.entries.iter_mut().find(|p| p.id == id) {
-                            p.chats.insert(chat);
+                        if let Some(index) = state.entries.iter().position(|p| p.id == id) {
+                            state.entries[index].chats.insert(chat);
+                            state.entries[index..].rotate_left(1);
                         }
                         if visible && state.selected == Some(id) {
                             s.select_chat(chat, cx);
@@ -169,6 +273,13 @@ impl Servers {
                 text::SMALL,
                 c.muted,
             ));
+        if state.load_failed {
+            body = body.child(label(
+                "Couldn’t refresh projects. Check the server connection.",
+                text::UI,
+                c.warning,
+            ));
+        }
         if let Some(error) = &state.error {
             body = body.child(label(error.clone(), text::UI, c.warning));
         }
@@ -198,7 +309,7 @@ impl Servers {
                     text::UI,
                     c.secondary,
                 ));
-            if state.loading.is_some() && state.entries.is_empty() {
+            if state.loading.is_some() && state.entries.is_empty() && state.tag.is_none() {
                 body = body.child(label("Loading projects…", text::UI, c.muted));
             } else if state.entries.is_empty() && state.error.is_none() {
                 body = body.child(
@@ -211,7 +322,7 @@ impl Servers {
                         )),
                 );
             }
-            for project in &state.entries {
+            for project in state.entries.iter().rev() {
                 let id = project.id;
                 let chats = self
                     .chats

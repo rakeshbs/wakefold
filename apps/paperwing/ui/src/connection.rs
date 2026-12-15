@@ -480,6 +480,27 @@ impl Daemon {
         Ok(response)
     }
 
+    pub(crate) async fn projects(
+        &self,
+        tag: Option<HeaderValue>,
+    ) -> Result<
+        Option<(
+            Vec<wakefold_chat_ui::projects::Project>,
+            Option<HeaderValue>,
+        )>,
+    > {
+        let mut query = self.request("projects")?;
+        if let Some(tag) = tag {
+            query = query.header(reqwest::header::IF_NONE_MATCH, tag);
+        }
+        let response = query.send().await?.error_for_status()?;
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(None);
+        }
+        let tag = response.headers().get(reqwest::header::ETAG).cloned();
+        Ok(Some((response.json().await?, tag)))
+    }
+
     pub(crate) async fn save_project(
         &self,
         project: &wakefold_chat_ui::projects::Project,
