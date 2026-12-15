@@ -89,6 +89,7 @@ impl Servers {
             project.name = format!("{} copy", project.name.chars().take(95).collect::<String>());
             project.revision = 0;
             project.chats.clear();
+            project.shared.clear();
             project.pinned = false;
             project.archived = false;
         }
@@ -175,6 +176,9 @@ impl Servers {
                     Ok(Ok(p)) => {
                         state.loading = None;
                         if state.selected != Some(p.id) {
+                            state.folder = Some(cx.new(|cx| {
+                                TextInput::with_placeholder("Optional folder, e.g. Sales/2026", cx)
+                            }));
                             state.archived = false;
                             state.section = Section::Chats;
                             state.filter = None;

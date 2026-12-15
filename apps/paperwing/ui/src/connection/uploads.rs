@@ -72,6 +72,38 @@ impl Daemon {
         files: Vec<LocalFile>,
         progress: watch::Sender<Progress>,
     ) -> Result<Vec<UploadFile>> {
+        self.upload_to(format!("chats/{chat}/uploads/{key}"), files, progress)
+            .await
+    }
+    pub(crate) async fn upload_project_file(
+        &self,
+        project: Uuid,
+        folder: String,
+        replace: Option<Uuid>,
+        file: LocalFile,
+    ) -> Result<()> {
+        let key = Uuid::new_v4();
+        let (progress, _) = watch::channel(Progress::Checking(0));
+        self.upload_to(
+            format!("projects/{project}/uploads/{key}"),
+            vec![file],
+            progress,
+        )
+        .await?;
+        self.post(
+            self.url.join(&format!("projects/{project}/library"))?,
+            serde_json::json!({"key":key,"folder":folder,"replace":replace}),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn upload_to(
+        &self,
+        path: String,
+        files: Vec<LocalFile>,
+        progress: watch::Sender<Progress>,
+    ) -> Result<Vec<UploadFile>> {
         let limits = self.get::<AttachmentLimits>("uploads").await.context(
             "Could not get attachment limits. Check your connection and daemon version.",
         )?;
@@ -110,7 +142,6 @@ impl Daemon {
             });
         }
 
-        let path = format!("chats/{chat}/uploads/{key}");
         let offsets: Vec<u64> = self
             .post(self.url.join(&path)?, serde_json::to_value(&manifest)?)
             .await?

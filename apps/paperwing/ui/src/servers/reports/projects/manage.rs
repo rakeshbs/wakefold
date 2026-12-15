@@ -56,7 +56,7 @@ impl Servers {
         }
         actions=actions.child(div().flex_1()).child(action(c,"project-delete","Delete project",false).text_color(rgb(c.warning))
             .on_click(cx.listener(move |s,_,w,cx|{
-                let answer=w.prompt(PromptLevel::Warning,"Delete this project?",Some("Permanently remove its settings and memory. Move or delete remaining chats and cancel active schedules first."),
+                let answer=w.prompt(PromptLevel::Warning,"Delete this project?",Some("Permanently remove its shared file versions, settings and memory. Move or delete remaining chats and cancel active schedules first."),
                     &[PromptButton::cancel("Cancel"),PromptButton::new("Delete")],cx);
                 s.change_membership(Mutation::Apply(Change::Delete{id,revision}),async move {answer.await==Ok(1)},cx);
             })));

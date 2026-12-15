@@ -91,15 +91,19 @@ impl Projects {
                     SharedSkill::new(
                         "project",
                         "Manage named facts for this project.",
-                        vec![Box::new(Update {
-                            projects: self.clone(),
-                            id,
-                        })],
+                        vec![
+                            Box::new(library::Library(self.clone(), id)),
+                            Box::new(Update {
+                                projects: self.clone(),
+                                id,
+                            }),
+                        ],
                     )
                     .with_instructions(include_str!("../../../skills/project/SKILL.md"))
                     .built_in(),
                 );
                 skills = list.into();
+                grants.insert("project.files".into(), ToolGrant::Allow);
                 grants.insert("project.update".into(), ToolGrant::RequireApproval);
             }
             provider = Arc::new(WithProject {

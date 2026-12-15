@@ -23,6 +23,8 @@ pub struct Project {
     pub sources: Vec<Source>,
     #[serde(default)]
     pub chats: BTreeSet<Uuid>,
+    #[serde(default)]
+    pub shared: Vec<SharedFile>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +62,20 @@ pub enum Change {
         id: Uuid,
         revision: u64,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedFile {
+    pub folder: String,
+    pub name: String,
+    pub versions: Vec<FileVersion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileVersion {
+    pub id: Uuid,
+    pub size_bytes: u64,
+    pub uploaded_at: i64,
 }
 
 impl Project {

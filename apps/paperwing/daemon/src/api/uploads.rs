@@ -29,6 +29,11 @@ pub(super) fn routes() -> Router<AppState> {
         )
         .route("/chats/{chat}/uploads/{key}", post(begin).delete(cancel))
         .route("/chats/{chat}/uploads/{key}/{index}", put(append))
+        .route("/projects/{chat}/uploads/{key}", post(project_begin))
+        .route(
+            "/projects/{chat}/uploads/{key}/{index}",
+            put(project_append),
+        )
 }
 
 #[derive(Clone)]
@@ -94,6 +99,32 @@ impl Uploads {
             path: self.root.join(format!("{chat}-{key}")),
             _guard: self.locks[slot].clone().lock_owned().await,
         }
+    }
+
+    async fn project_stage(&self, project: ChatId, key: ChatId) -> Stage {
+        let mut stage = self.stage(project, key).await;
+        stage.path = self.root.join(format!("project-{project}-{key}"));
+        stage
+    }
+    pub(super) async fn project_file(
+        &self,
+        project: ChatId,
+        key: ChatId,
+    ) -> Result<Batch, ApiError> {
+        let stage = self.project_stage(project, key).await;
+        let uploads = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let files = stage.manifest()?;
+            uploads.validate(&files)?;
+            if files.len() != 1 {
+                return Err(INVALID);
+            }
+            let batch = Batch::new(stage, key, files)?;
+            batch.verify()?;
+            Ok(batch)
+        })
+        .await
+        .map_err(ApiError::internal)?
     }
 
     fn validate(&self, files: &[UploadFile]) -> Result<(), ApiError> {
@@ -165,7 +196,7 @@ impl Stage {
 
 // Use a portable filename even for Windows device names and names reserved
 // by workspace tools. The original basename remains in the metadata.
-fn disk_name(name: &str) -> &str {
+pub(super) fn disk_name(name: &str) -> &str {
     let stem = name
         .split('.')
         .next()
@@ -313,6 +344,10 @@ impl Batch {
         source.rename("data", &dir, &self.id)
     }
 
+    pub(super) fn single(&self) -> (&UploadFile, PathBuf) {
+        (&self.files[0], self.stage.file(0, &self.files[0]))
+    }
+
     pub(super) fn discard(self) {
         if let Err(error) = fs::remove_dir_all(&self.stage.path)
             && error.kind() != io::ErrorKind::NotFound
@@ -359,10 +394,47 @@ struct Chunk {
     offset: u64,
 }
 
+async fn project_begin(
+    State(state): State<AppState>,
+    Path((project, key)): Path<(ChatId, ChatId)>,
+    Json(files): Json<Vec<UploadFile>>,
+) -> Result<Json<Vec<u64>>, ApiError> {
+    state.schedules.projects.get(project)?;
+    state.uploads.validate(&files)?;
+    if files.len() != 1 {
+        return Err(INVALID);
+    }
+    let batch = Batch::new(state.uploads.project_stage(project, key).await, key, files)?;
+    tokio::task::spawn_blocking(move || batch.begin().map(Json))
+        .await
+        .map_err(ApiError::internal)?
+}
+
+async fn project_append(
+    State(state): State<AppState>,
+    Path((project, key, index)): Path<(ChatId, ChatId, usize)>,
+    Query(chunk): Query<Chunk>,
+    bytes: Bytes,
+) -> Result<StatusCode, ApiError> {
+    let stage = state.uploads.project_stage(project, key).await;
+    append_chunk(state, stage, index, chunk, bytes).await
+}
+
 async fn append(
     State(state): State<AppState>,
     Path((chat, key, index)): Path<(ChatId, ChatId, usize)>,
     Query(chunk): Query<Chunk>,
+    bytes: Bytes,
+) -> Result<StatusCode, ApiError> {
+    let stage = state.uploads.stage(chat, key).await;
+    append_chunk(state, stage, index, chunk, bytes).await
+}
+
+async fn append_chunk(
+    state: AppState,
+    stage: Stage,
+    index: usize,
+    chunk: Chunk,
     bytes: Bytes,
 ) -> Result<StatusCode, ApiError> {
     if bytes.is_empty() || bytes.len() > UPLOAD_CHUNK {
@@ -371,7 +443,6 @@ async fn append(
             "Invalid upload chunk size.",
         ));
     }
-    let stage = state.uploads.stage(chat, key).await;
     tokio::task::spawn_blocking(move || {
         let manifest = stage.manifest()?;
         state.uploads.validate(&manifest)?;

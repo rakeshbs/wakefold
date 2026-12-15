@@ -101,6 +101,11 @@ pub(super) async fn change(
                 let mut next = catalog.items.clone();
                 next.retain(|p| p.id != id);
                 book.publish(&mut catalog, next)?;
+                if let Err(e) = std::fs::remove_dir_all(book.library(id))
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(%e,"Could not remove retired project files");
+                }
             }
         }
         Ok(StatusCode::NO_CONTENT)

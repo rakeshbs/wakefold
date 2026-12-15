@@ -422,12 +422,26 @@ impl Daemon {
         file: &ArtifactRevision,
         destination: &Path,
     ) -> Result<()> {
-        use tokio::io::AsyncWriteExt as _;
-        let mut response = self
-            .request(&format!(
+        self.download_file(
+            &format!(
                 "artifacts/{}/revisions/{}?chat_id={chat}",
                 file.artifact_id, file.revision
-            ))?
+            ),
+            file.size_bytes,
+            destination,
+        )
+        .await
+    }
+
+    pub(crate) async fn download_file(
+        &self,
+        path: &str,
+        size_bytes: u64,
+        destination: &Path,
+    ) -> Result<()> {
+        use tokio::io::AsyncWriteExt as _;
+        let mut response = self
+            .request(path)?
             .timeout(Duration::from_secs(600))
             .send()
             .await?
@@ -440,12 +454,12 @@ impl Daemon {
         while let Some(chunk) = response.chunk().await? {
             received += chunk.len() as u64;
             ensure!(
-                received <= file.size_bytes,
+                received <= size_bytes,
                 "Download exceeds the published size"
             );
             output.write_all(&chunk).await?;
         }
-        ensure!(received == file.size_bytes, "Incomplete artifact download");
+        ensure!(received == size_bytes, "Incomplete file download");
         output.flush().await?;
         output.sync_all().await?;
         drop(output);
@@ -510,6 +524,20 @@ impl Daemon {
             .await?
             .json()
             .await?)
+    }
+
+    pub(crate) async fn relocate_shared(
+        &self,
+        id: Uuid,
+        version: Uuid,
+        folder: String,
+    ) -> Result<()> {
+        self.post(
+            self.url.join(&format!("projects/{id}/library/{version}"))?,
+            json!(folder),
+        )
+        .await?;
+        Ok(())
     }
 
     pub(crate) async fn change_project(

@@ -1,6 +1,7 @@
 //! Per-daemon projects. A chat belongs to at most one project. Project edits use
 //! optimistic concurrency so a delayed approval cannot overwrite newer facts.
 mod context;
+mod library;
 mod manage;
 use super::*;
 use axum::http::HeaderMap;
@@ -179,6 +180,7 @@ impl Projects {
             ));
         }
         p.chats.clear();
+        p.shared.clear();
         let previous = next
             .iter()
             .position(|old| old.id == p.id)
@@ -189,6 +191,7 @@ impl Projects {
         p.revision = p.revision.checked_add(1).ok_or(STALE)?;
         if let Some(old) = previous {
             p.chats = old.chats;
+            p.shared = old.shared;
         }
         next.push(p.clone());
         self.publish(&mut entries, next)?;
@@ -199,6 +202,11 @@ impl Projects {
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/projects", get(list).post(save))
+        .route("/projects/{id}/library", post(library::publish))
+        .route(
+            "/projects/{id}/library/{version}",
+            get(library::download).post(library::relocate),
+        )
         .route("/projects/change", post(manage::change))
         .route("/projects/sources", get(sources))
         .route("/projects/{id}/chats", post(chat))

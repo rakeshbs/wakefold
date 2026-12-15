@@ -16,6 +16,33 @@ impl Provider for Memory {
         let Message::User(prompt) = &request.messages[1] else {
             panic!("missing prompt")
         };
+        if prompt == "Import shared" {
+            return Ok(match request.messages.last().unwrap() {
+                Message::Developer(_) => dispatch("list", "project.files", json!({})).into(),
+                Message::Tool(t) if t.call_id.as_str() == "list" => {
+                    let files = &t.value["files"];
+                    assert_eq!(files[0]["folder"], "Sales/2026");
+                    assert_eq!(files[0]["versions"], 2);
+                    dispatch(
+                        "open",
+                        "project.files",
+                        json!({"version":files[0]["latest"]["id"]}),
+                    )
+                    .into()
+                }
+                Message::Tool(t) => {
+                    assert_eq!(t.value["size_bytes"], 5, "{:?}", t.value);
+                    assert!(
+                        t.value["path"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("project-files/")
+                    );
+                    ModelResponse::Final("Imported".into())
+                }
+                _ => panic!("unexpected import step"),
+            });
+        }
         if prompt.starts_with("Publish") {
             let response = match request.messages.last().unwrap() {
                 Message::Developer(_) => {
@@ -250,6 +277,62 @@ async fn exercise() {
                 assert_eq!(updated["chats"].as_array().unwrap().len(), 3);
                 assert_eq!(answer(turn(id, "check").await).await, "false false");
                 check_files(&client, address, id, other).await;
+                let mut replace = None::<Value>;
+                for bytes in [b"old".as_slice(), b"new\0!".as_slice()] {
+                    let key = ChatId::new_v4();
+                    let path = format!("{projects}/{id}/uploads/{key}");
+                    let manifest = json!([{"name":"sales.bin","size_bytes":bytes.len(),"sha256":crate::files::version(bytes)}]);
+                    post(&path, &manifest).await.error_for_status().unwrap();
+                    client
+                        .put(format!("{path}/0?offset=0"))
+                        .body(bytes.to_vec())
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap();
+                    let library = format!("{projects}/{id}/library");
+                    assert_eq!(
+                        post(&library, &json!({"key":key,"folder":"../Sales"}))
+                            .await
+                            .status(),
+                        StatusCode::BAD_REQUEST
+                    );
+                    let version = post(
+                        &library,
+                        &json!({"key":key,"folder":"Sales/2026","replace":replace}),
+                    )
+                    .await
+                    .error_for_status()
+                    .unwrap()
+                    .json::<Value>()
+                    .await
+                    .unwrap();
+                    let v = version["id"].as_str().unwrap();
+                    assert_eq!(
+                        client
+                            .get(format!("{projects}/{other}/library/{v}"))
+                            .send()
+                            .await
+                            .unwrap()
+                            .status(),
+                        StatusCode::NOT_FOUND
+                    );
+                    assert_eq!(
+                        client
+                            .get(format!("{library}/{v}"))
+                            .send()
+                            .await
+                            .unwrap()
+                            .bytes()
+                            .await
+                            .unwrap()
+                            .as_ref(),
+                        bytes
+                    );
+                    replace = Some(version["id"].clone());
+                }
+                assert_eq!(answer(turn(id, "Import shared").await).await, "Imported");
             }
             stop.cancel();
         };

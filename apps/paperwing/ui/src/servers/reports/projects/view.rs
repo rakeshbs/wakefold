@@ -443,7 +443,8 @@ impl Servers {
             .rev()
             .filter(|s| s.spec.project == Some(p.id))
             .collect();
-        let files = (state.files_task.is_none() && !state.files_error).then_some(state.files.len());
+        let files = (state.files_task.is_none() && !state.files_error)
+            .then_some(state.files.len() + p.shared.len());
         let mut tabs = row().gap_4().border_b_1().border_color(rgb(c.border));
         for (section, name, id, count) in [
             (Section::Chats, "Chats", "project-chats", Some(chats.len())),
@@ -520,7 +521,10 @@ impl Servers {
                 }
                 work
             }
-            Section::Files => work.child(self.project_files(c, cx)),
+            Section::Files => work
+                .child(self.shared_files(p, c, cx))
+                .child(heading(c, "From chats", text::UI))
+                .child(self.project_files(c, cx)),
         }
     }
 

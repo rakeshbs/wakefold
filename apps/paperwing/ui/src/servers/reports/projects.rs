@@ -1,5 +1,6 @@
 //! Project browsing and editing on the selected server.
 mod editor;
+mod library;
 mod manage;
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,9 @@ pub(super) struct Projects {
     archived: bool,
     managing: bool,
     adding_chat: bool,
+    folder: Option<Entity<TextInput>>,
+    versions: Option<Uuid>,
+    transfer: Option<Task<()>>,
     section: Section,
     selected: Option<Uuid>,
     files: Vec<FileLink>,
@@ -203,6 +207,10 @@ impl Servers {
         self.reports.projects.managing = false;
         self.reports.projects.adding_chat = false;
         self.reports.projects.section = Section::Chats;
+        self.reports.projects.folder = id.map(|_| {
+            cx.new(|cx| TextInput::with_placeholder("Optional folder, e.g. Sales/2026", cx))
+        });
+        self.reports.projects.versions = None;
         self.reports.projects.selected = id;
         self.reports.projects.draft = None;
         self.reports.projects.error = None;
