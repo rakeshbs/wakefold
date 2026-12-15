@@ -1,0 +1,147 @@
+use super::*;
+use axum::{
+    Json, Router,
+    routing::{get, post},
+};
+use gpui::{TestAppContext, VisualTestContext};
+
+#[gpui::test]
+fn create_edit_and_open_project(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|app| app.set_reduce_motion(true));
+    let runtime = Runtime::new().unwrap();
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let client = crate::connection::tests::http_fixture(listener.local_addr().unwrap()).unwrap();
+    let saved = Arc::new(std::sync::Mutex::new(Vec::<Project>::new()));
+    let list = saved.clone();
+    let save = saved.clone();
+    let chat = Uuid::new_v4();
+    let app = Router::new()
+        .route(
+            "/projects",
+            get(move || async move { Json(list.lock().unwrap().clone()) }).post(
+                move |Json(mut project): Json<Project>| async move {
+                    project.revision += 1;
+                    *save.lock().unwrap() = vec![project.clone()];
+                    Json(project)
+                },
+            ),
+        )
+        .route(
+            "/projects/sources",
+            get(|| async {
+                Json(vec![Source::Tool {
+                    name: "tickets.read".into(),
+                }])
+            }),
+        )
+        .route(
+            "/projects/{id}/files",
+            get(|| async { Json(Vec::<FileLink>::new()) }),
+        )
+        .route(
+            "/projects/{id}/chats",
+            post(move || async move { Json(chat) }),
+        )
+        .route(
+            "/schedules/sources",
+            get(|| async {
+                Json(vec![
+                    Source::Prompt,
+                    Source::Tool {
+                        name: "tickets.read".into(),
+                    },
+                    Source::Tool {
+                        name: "other.read".into(),
+                    },
+                ])
+            }),
+        );
+    runtime.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut s = Servers::with_settings(runtime, Some(dir.path().join("settings.json")), cx);
+        s.load = None;
+        s.status = Status::Connected;
+        s.client = Some(client);
+        s.sidebar_expanded = Some(true);
+        s
+    });
+    cx.simulate_resize(gpui::size(px(1380.), px(1080.)));
+    let wait = |cx: &mut VisualTestContext, name: &'static str| {
+        for _ in 0..300 {
+            cx.run_until_parked();
+            if let Some(bounds) = cx.debug_bounds(name) {
+                return bounds;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cx.update(|_, app| {
+            let state = &view.read(app).reports.projects;
+            panic!(
+                "Missing {name}. Error {:?}, selected {:?}, editing {}, saving {}, entries {}",
+                state.error,
+                state.selected,
+                state.draft.is_some(),
+                state.saving.is_some(),
+                state.entries.len()
+            );
+        })
+    };
+    let click = |cx: &mut VisualTestContext, name: &'static str| {
+        let bounds = wait(cx, name);
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+    };
+    click(cx, "show-projects");
+    click(cx, "project-new");
+    click(cx, "project-name");
+    cx.simulate_input("Tickets");
+    click(cx, "project-instructions");
+    cx.simulate_input("Use short sentences");
+    click(cx, "project-add-fact");
+    click(cx, "fact-key-0");
+    cx.simulate_input("Reopened");
+    click(cx, "fact-value-0");
+    cx.simulate_input("After closure");
+    click(cx, "project-tool-0");
+    click(cx, "project-save");
+    wait(cx, "project-chat");
+    let p = saved.lock().unwrap()[0].clone();
+    assert_eq!(p.name, "Tickets");
+    assert_eq!(p.instructions, "Use short sentences");
+    assert_eq!(p.facts["Reopened"], "After closure");
+    assert!(p.permits_tool("tickets.read"));
+    click(cx, "project-settings");
+    click(cx, "forget-0");
+    click(cx, "project-save");
+    wait(cx, "project-chat");
+    assert!(saved.lock().unwrap()[0].facts.is_empty());
+    click(cx, "project-schedule");
+    click(cx, "choose-source");
+    wait(cx, "schedule-source-1");
+    assert!(cx.debug_bounds("schedule-source-2").is_none());
+    cx.update(|_, app| {
+        assert_eq!(
+            view.read(app).reports.draft.as_ref().unwrap().project,
+            Some(p.id)
+        )
+    });
+    click(cx, "show-projects");
+    click(cx, format!("project-open-{}", p.id).leak());
+    click(cx, "project-chat");
+    wait(cx, "chat-project");
+    cx.update(|_, app| {
+        let s = view.read(app);
+        assert_eq!(s.chat, Some(chat));
+        assert_eq!(
+            s.chat_project(),
+            Some(&Project {
+                chats: [chat].into(),
+                ..saved.lock().unwrap()[0].clone()
+            })
+        );
+    });
+}

@@ -480,6 +480,25 @@ impl Daemon {
         Ok(response)
     }
 
+    pub(crate) async fn save_project(
+        &self,
+        project: &wakefold_chat_ui::projects::Project,
+    ) -> Result<wakefold_chat_ui::projects::Project> {
+        Ok(self
+            .post(self.url.join("projects")?, json!(project))
+            .await?
+            .json()
+            .await?)
+    }
+
+    pub(crate) async fn project_chat(&self, id: Uuid) -> Result<Uuid> {
+        Ok(self
+            .post(self.url.join(&format!("projects/{id}/chats"))?, json!({}))
+            .await?
+            .json()
+            .await?)
+    }
+
     pub(crate) async fn dashboard_alerts(
         &self,
     ) -> Result<Vec<wakefold_chat_ui::live::DashboardAlert>> {

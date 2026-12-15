@@ -137,6 +137,38 @@ completed reports. **Enable notifications** opts in for this server on
 this desktop. Delivery depends on operating system permissions. Reconnect
 to catch up in the inbox.
 
+## Projects and shared memory
+
+On the selected server, choose **Projects → New project**. Give the
+project a name, write instructions and optionally add named facts. Use
+**Allow** to select individual connected account actions or MCP tools,
+then choose **Create project**. New projects start with no connected
+tools. Paperwing still applies server grants and approval requirements.
+
+Choose **New project chat** from the project. Its header shows the project
+name and tool count. Select that button to inspect the instructions,
+facts, connected tools, chats, files, artifacts and schedules. Open a file
+to jump to the attachment in its chat or the published artifact revision.
+File contents stay in the originating chat. Other chats do not automatically
+receive the file or transcript. The sidebar's **New chat** starts a
+standalone conversation. Existing conversations stay in their original
+scope so an old transcript cannot carry context into another project.
+
+Ask in a project chat, “Remember that a reopened ticket means a customer
+replied after closure.” Review the proposed fact and approve it. Ask to
+change or forget the fact in chat, or choose **Edit project** and save
+your changes. Each new model request uses current project memory.
+Forgetting stops Paperwing from supplying the fact as project context.
+Earlier messages, tool calls and reports may still contain it.
+
+Use **New schedule** inside the project or ask in a project chat to
+schedule a report. Each run receives current project instructions and
+facts and can use only its approved report source. Removing access blocks
+future reads, including scheduled live dashboard refreshes. The daemon
+stores project settings and chat membership in `projects.json` in its
+state directory. Anyone with access to that daemon can inspect projects
+in the desktop app. Use separate servers for separate trust boundaries.
+
 ## Live dashboards
 
 Ask in chat, for example, “Create a live dashboard from the Tickets tab

@@ -758,6 +758,10 @@ impl Servers {
                     Glow::clear(colors.tint),
                 ))
                 .child(
+                    icon_button("show-projects", Icon::Folder, "Projects", colors)
+                        .on_click(cx.listener(|s, _, _, cx| s.open_projects(None, cx))),
+                )
+                .child(
                     icon_button(
                         "show-schedules",
                         Icon::Calendar,
@@ -879,18 +883,37 @@ impl Servers {
                         .is_some_and(|h| !h.searching && h.page.is_none()),
                 ),
             ))
+            .child(
+                nav(
+                    colors,
+                    "show-projects",
+                    Icon::Folder,
+                    "Projects",
+                    self.report_page() == Some(reports::Page::Projects),
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.open_projects(None, cx))),
+            )
             .child(crate::motion::glowing(
                 nav(
                     colors,
                     "show-schedules",
                     Icon::Calendar,
                     "Schedules",
-                    self.report_page().is_some(),
+                    matches!(
+                        self.report_page(),
+                        Some(reports::Page::Schedules | reports::Page::Inbox)
+                    ),
                 )
                 .on_click(cx.listener(|s, _, _, cx| s.show_reports(reports::Page::Schedules, cx))),
                 "show-schedules",
                 0.,
-                nav_glow(colors, self.report_page().is_some()),
+                nav_glow(
+                    colors,
+                    matches!(
+                        self.report_page(),
+                        Some(reports::Page::Schedules | reports::Page::Inbox)
+                    ),
+                ),
             ));
         if self.chat_available() {
             let selected = self.chat_visible() && self.dock.active == Some(Panel::Artifacts);
@@ -1479,6 +1502,19 @@ impl Render for Servers {
             );
         }
         if chat_visible {
+            if let Some(project) = self.chat_project() {
+                let id = project.id;
+                let count = project.sources.len();
+                let name = project.name.chars().take(28).collect::<String>();
+                let title = format!(
+                    "{name}  ·  {count} {}",
+                    if count == 1 { "tool" } else { "tools" }
+                );
+                buttons = buttons.child(
+                    action(colors, "chat-project", title, false)
+                        .on_click(cx.listener(move |s, _, _, cx| s.open_projects(Some(id), cx))),
+                );
+            }
             let selected = self.dock.active.is_some();
             buttons = buttons.child(crate::motion::pressable(
                 hit("chat-workspace")

@@ -952,6 +952,27 @@ impl Servers {
         let arguments = tool.get("arguments")?;
         let (heading, args, accept) = match self.schedule_approval(name, arguments) {
             Some(preview) => preview,
+            None if name == "project.update" => {
+                let project = self
+                    .chat_project()
+                    .map_or("Current project", |p| p.name.as_str());
+                let key = arguments["key"].as_str()?;
+                let forget = arguments["action"] == "forget";
+                let button = if forget { "Forget fact" } else { "Save fact" };
+                let detail = if forget {
+                    "Remove this fact from future project context. Earlier conversations and reports will remain.".to_string()
+                } else {
+                    format!(
+                        "Save for all chats and reports in this project.\n\n{}",
+                        arguments["value"].as_str()?
+                    )
+                };
+                (
+                    format!("{button}  ·  {key}"),
+                    format!("{}  ·  {project}\n{detail}", self.active.name),
+                    button,
+                )
+            }
             None if matches!(name, "dashboard.create" | "dashboard.schedule") => {
                 let create = name == "dashboard.create";
                 let (effect, button) = if create {

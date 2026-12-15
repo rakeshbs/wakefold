@@ -1,6 +1,7 @@
 //! Schedules and the inbox belong to the selected daemon. Dropping Reports
 //! on a server change also drops all pending GPUI response handlers.
 mod alerts;
+mod projects;
 use super::*;
 use crate::theme::Palette;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
@@ -11,6 +12,7 @@ use wakefold_chat_ui::schedules::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
+    Projects,
     Schedules,
     Inbox,
 }
@@ -18,6 +20,7 @@ pub(super) enum Page {
 impl Page {
     pub(super) fn title(self) -> &'static str {
         match self {
+            Self::Projects => "Projects",
             Self::Schedules => "Schedules",
             Self::Inbox => "Inbox",
         }
@@ -25,6 +28,7 @@ impl Page {
 }
 
 struct Draft {
+    project: Option<Uuid>,
     id: Uuid,
     title: Entity<TextInput>,
     prompt: Entity<TextInput>,
@@ -40,7 +44,7 @@ impl Draft {
     fn spec(&self, cx: &Context<Servers>) -> Spec {
         let value = |input: &Entity<TextInput>| input.read(cx).text().trim().to_owned();
         Spec {
-            project: None,
+            project: self.project,
             id: self.id,
             title: value(&self.title),
             prompt: value(&self.prompt),
@@ -57,6 +61,7 @@ impl Draft {
 #[derive(Default)]
 pub(super) struct Reports {
     alerts: alerts::Inbox,
+    projects: projects::Projects,
     pub(super) schedules: Vec<Schedule>,
     sources: Vec<Source>,
     draft: Option<Draft>,
@@ -94,7 +99,10 @@ impl Servers {
         use serde::Deserialize;
         use wakefold_chat_ui::schedules::{Action, CreateSchedule, ManageSchedule};
 
-        let server = format!("{}  ·  {}", self.active.name, self.active.url);
+        let mut server = format!("{}  ·  {}", self.active.name, self.active.url);
+        if let Some(project) = self.chat_project() {
+            server.push_str(&format!("\nProject  ·  {}", project.name));
+        }
         match name {
             "schedules.create" => {
                 let CreateSchedule {
@@ -170,6 +178,9 @@ impl Servers {
     }
 
     pub(super) fn update_inbox(&mut self, reconnected: bool, cx: &mut Context<Self>) {
+        if reconnected || !self.reports.projects.requested {
+            self.load_projects(cx);
+        }
         let attention = self
             .chats
             .iter()
@@ -284,13 +295,14 @@ impl Servers {
         }
     }
 
-    fn new_schedule(&mut self, cx: &mut Context<Self>) {
+    fn new_schedule(&mut self, project: Option<Uuid>, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;
         };
         let zone = local_zone();
         let start = local_time(now() + 3600, &zone);
         let draft = Draft {
+            project,
             id: Uuid::new_v4(),
             title: cx.new(|cx| TextInput::with_placeholder("Weekly summary", cx)),
             prompt: cx.new(|cx| TextInput::multiline("What should the report cover?", cx)),
@@ -401,6 +413,9 @@ impl Servers {
         cx: &mut Context<Self>,
     ) -> Div {
         let c = crate::theme::palette(cx);
+        if page == Page::Projects {
+            return self.project_view(scroll, cx);
+        }
         let notifications = self.notifications();
         let mut controls = row()
             .gap_2()
@@ -441,7 +456,7 @@ impl Servers {
         } else if self.reports.draft.is_none() && !self.reports.unavailable {
             controls = controls.child(
                 action(c, "new-schedule", "New schedule", true)
-                    .on_click(cx.listener(|s, _, _, cx| s.new_schedule(cx))),
+                    .on_click(cx.listener(|s, _, _, cx| s.new_schedule(None, cx))),
             );
         }
         let mut body = column()
@@ -521,6 +536,7 @@ impl Servers {
         let mut form =
             panel(c)
                 .child(heading(c, "New private report", text::TITLE))
+                .children(self.project_caption(draft.project, c))
                 .child(row().child(mcp::field(
                     c,
                     "schedule-title".into(),
@@ -618,6 +634,11 @@ impl Servers {
                         .sources
                         .iter()
                         .enumerate()
+                        .filter(|(_, s)| {
+                            draft.project.is_none_or(|id| {
+                                self.reports.projects.find(id).is_some_and(|p| p.permits(s))
+                            })
+                        })
                         .filter(|(_, s)| s.label().to_lowercase().contains(&query))
                         .map(|(i, source)| {
                             let selected = source.clone();
@@ -696,6 +717,7 @@ impl Servers {
                         c.secondary,
                     )),
             )
+            .children(self.project_caption(spec.project, c))
             .child(label(status, text::UI, c.text))
             .child(label(spec.source.label(), text::SMALL, c.muted));
         let mut buttons = row().gap_2().flex_wrap().child(

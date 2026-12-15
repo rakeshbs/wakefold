@@ -73,11 +73,12 @@ inbox, opens the report and cancels future runs over TLS.
 
 ### 3. Share context within a project
 
-- [ ] Group chats, files, artifacts and schedules on one server. Start
-  with explicit project instructions and facts the user chooses to save.
+- [x] [Group chats, files, artifacts and schedules](README.md#projects-and-shared-memory)
+  on one server. Share project instructions and user-selected facts.
   Let users limit each project to a subset of their connected tools.
-- [ ] Show which sources a chat or schedule will use. Let the user inspect,
-  edit and forget saved facts. Keep unrelated projects isolated.
+- [x] Show which sources a chat or schedule can use. Let the user inspect,
+  edit and forget saved facts from the desktop or chat. Keep unrelated
+  projects isolated in the agent's context.
 
 **Demo** — Save the team's definition of a reopened ticket. A new chat and
 the Monday report both use it. A different project cannot retrieve it.
