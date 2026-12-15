@@ -512,6 +512,15 @@ impl Daemon {
             .await?)
     }
 
+    pub(crate) async fn change_project(
+        &self,
+        change: wakefold_chat_ui::projects::Change,
+    ) -> Result<()> {
+        self.post(self.url.join("projects/change")?, json!(change))
+            .await?;
+        Ok(())
+    }
+
     pub(crate) async fn project_chat(&self, id: Uuid) -> Result<Uuid> {
         Ok(self
             .post(self.url.join(&format!("projects/{id}/chats"))?, json!({}))

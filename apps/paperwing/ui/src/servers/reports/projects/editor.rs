@@ -55,6 +55,15 @@ impl Draft {
 
 impl Servers {
     pub(super) fn edit_project(&mut self, id: Option<Uuid>, cx: &mut Context<Self>) {
+        self.begin_project_edit(id, false, cx);
+    }
+
+    pub(super) fn begin_project_edit(
+        &mut self,
+        id: Option<Uuid>,
+        duplicate: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -63,7 +72,7 @@ impl Servers {
         if state.saving.is_some() {
             return;
         }
-        let project = match id {
+        let mut project = match id {
             Some(id) => {
                 let Some(project) = state.find(id).cloned() else {
                     return;
@@ -75,6 +84,14 @@ impl Servers {
                 ..Project::default()
             },
         };
+        if duplicate {
+            project.id = Uuid::new_v4();
+            project.name = format!("{} copy", project.name.chars().take(95).collect::<String>());
+            project.revision = 0;
+            project.chats.clear();
+            project.pinned = false;
+            project.archived = false;
+        }
         let query = cx.new(|cx| TextInput::with_placeholder("Find an account or tool", cx));
         cx.observe(&query, |_, _, cx| cx.notify()).detach();
         let loading = cx.spawn(async move |view, cx| {
@@ -158,10 +175,12 @@ impl Servers {
                     Ok(Ok(p)) => {
                         state.loading = None;
                         if state.selected != Some(p.id) {
+                            state.archived = false;
                             state.section = Section::Chats;
                             state.filter = None;
                         }
                         state.selected = Some(p.id);
+                        state.managing = false;
                         state.draft = None;
                         state.upsert(p);
                         s.load_project_files(cx);
@@ -207,6 +226,7 @@ impl Servers {
                 .on_click(cx.listener(|s, _, _, cx| s.save_project(cx))),
             );
         let basics = panel(c)
+            .child(appearance(&draft.project, c, cx))
             .child(row().child(mcp::field(
                 c,
                 "project-name".into(),
@@ -349,4 +369,69 @@ impl Servers {
             .child(facts)
             .child(form)
     }
+}
+
+fn appearance(p: &Project, c: Palette, cx: &mut Context<Servers>) -> Div {
+    let mut row = row()
+        .gap_1()
+        .flex_wrap()
+        .child(heading(c, "Icon", text::UI).mr_2());
+    for (i, (symbol, title)) in [
+        (Symbol::Folder, "Folder"),
+        (Symbol::Chart, "Dashboard"),
+        (Symbol::Calendar, "Calendar"),
+        (Symbol::Book, "Library"),
+        (Symbol::Chat, "Chat"),
+        (Symbol::Code, "Computer"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        row = row.child(
+            icon_button(format!("project-icon-{i}"), project_icon(symbol), title, c)
+                .when(p.icon == symbol, |d| {
+                    d.bg(rgb(c.tint))
+                        .border_1()
+                        .border_color(rgb(project_ink(p, c)))
+                })
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if let Some(d) = &mut s.reports.projects.draft {
+                        d.project.icon = symbol;
+                        cx.notify();
+                    }
+                })),
+        );
+    }
+    row = row
+        .child(div().flex_1())
+        .child(heading(c, "Color", text::UI).mx_2());
+    for (i, (color, title, ink)) in [
+        (Color::Auto, "Automatic", c.secondary),
+        (Color::Accent, "Green", c.accent),
+        (Color::Blue, "Blue", c.icon_blue),
+        (Color::Purple, "Purple", c.artifact),
+        (Color::Coral, "Coral", c.icon_coral),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        row = row.child(
+            hit(format!("project-color-{i}"))
+                .role(gpui::Role::Button)
+                .aria_label(title)
+                .justify_center()
+                .size(px(25.))
+                .rounded_full()
+                .when(color == p.color, |d| d.border_1().border_color(rgb(ink)))
+                .when(color == Color::Auto, |d| d.child(label("A", text::UI, ink)))
+                .when(color != Color::Auto, |d| d.child(dot(ink).size(px(15.))))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if let Some(d) = &mut s.reports.projects.draft {
+                        d.project.color = color;
+                        cx.notify();
+                    }
+                })),
+        );
+    }
+    row
 }

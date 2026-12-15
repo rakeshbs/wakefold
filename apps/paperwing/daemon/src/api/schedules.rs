@@ -20,7 +20,7 @@ const UNAVAILABLE: &str =
 #[derive(Clone)]
 pub(crate) struct Schedules {
     file: PathBuf,
-    entries: Arc<Mutex<Vec<Schedule>>>,
+    pub(super) entries: Arc<Mutex<Vec<Schedule>>>,
     pub(crate) projects: projects::Projects,
     pub(crate) tools: Arc<BTreeSet<String>>,
 }

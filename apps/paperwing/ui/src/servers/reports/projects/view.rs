@@ -119,6 +119,23 @@ impl Servers {
                 ),
             );
         }
+        controls = controls.child(
+            action(
+                c,
+                "project-archive-filter",
+                if state.archived {
+                    "Active projects"
+                } else {
+                    "Archived"
+                },
+                false,
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                let state = &mut s.reports.projects;
+                state.archived = !state.archived;
+                cx.notify();
+            })),
+        );
         let mut sort = row().rounded_lg().p_1().gap_1().bg(rgb(c.tint));
         for (id, title, alpha) in [
             ("project-recent", "Recent", false),
@@ -151,10 +168,28 @@ impl Servers {
             .entries
             .iter()
             .rev()
+            .filter(|p| p.archived == state.archived)
             .filter(|p| query.is_empty() || p.name.to_lowercase().contains(&query))
             .collect();
         if state.alphabetical {
             items.sort_by_cached_key(|p| p.name.to_lowercase());
+        }
+        let total = state
+            .entries
+            .iter()
+            .filter(|p| p.archived == state.archived)
+            .count();
+        if total == 0 {
+            return body.child(empty(
+                c,
+                Icon::Folder,
+                if state.archived {
+                    "No archived projects"
+                } else {
+                    "No active projects"
+                },
+                "Switch views to see your other projects.",
+            ));
         }
         if items.is_empty() {
             return body.child(empty(
@@ -171,7 +206,7 @@ impl Servers {
                 if count == 1 { "project" } else { "projects" }
             )
         } else {
-            format!("{count} of {} projects", state.entries.len())
+            format!("{count} of {total} projects")
         };
         body = body.child(
             row()
@@ -252,7 +287,7 @@ fn project_card(
     cx: &mut Context<Servers>,
 ) -> impl IntoElement {
     let id = p.id;
-    let ink = project_ink(id, c);
+    let ink = project_ink(p, c);
     let preview = p
         .instructions
         .trim()
@@ -296,8 +331,9 @@ fn project_card(
             row()
                 .w_full()
                 .justify_between()
-                .child(badge(Icon::Folder, ink))
-                .child(Icon::Right.draw(15., c.muted)),
+                .child(badge(project_icon(p.icon), ink))
+                .when(p.pinned, |d| d.child(Icon::Pin.draw(15., ink)))
+                .when(!p.pinned, |d| d.child(Icon::Right.draw(15., c.muted))),
         )
         .child(
             column()
@@ -316,7 +352,7 @@ impl Servers {
         let title = row()
             .min_w_0()
             .gap_3()
-            .child(badge(Icon::Folder, project_ink(id, c)))
+            .child(badge(project_icon(p.icon), project_ink(p, c)))
             .child(
                 heading(c, p.name.clone(), text::DISPLAY)
                     .min_w_0()
@@ -326,6 +362,16 @@ impl Servers {
         let actions = row()
             .gap_2()
             .flex_none()
+            .child(
+                icon_button("project-manage", Icon::More, "Manage project", c)
+                    .hover(move |d| d.bg(rgb(c.tint)))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        let state = &mut s.reports.projects;
+                        state.managing = !state.managing;
+                        state.adding_chat = false;
+                        cx.notify();
+                    })),
+            )
             .child(
                 action(c, "project-settings", "Edit project", false)
                     .on_click(cx.listener(move |s, _, _, cx| s.edit_project(Some(id), cx))),
@@ -367,7 +413,20 @@ impl Servers {
         } else {
             column().gap_4().child(work).child(context)
         };
-        column().gap_5().child(header).child(content)
+        column()
+            .gap_5()
+            .child(header)
+            .when(p.archived, |d| {
+                d.child(label(
+                    "Archived · Existing schedules still run.",
+                    text::UI,
+                    c.secondary,
+                ))
+            })
+            .when(self.reports.projects.managing, |d| {
+                d.child(self.project_management(p, c, cx))
+            })
+            .child(content)
     }
 
     fn project_work(&self, p: &Project, c: Palette, cx: &mut Context<Self>) -> Div {

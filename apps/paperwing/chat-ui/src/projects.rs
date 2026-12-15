@@ -1,4 +1,4 @@
-//! Project membership is assigned by the daemon and stays with the chat.
+//! Project membership changes are serialized by the daemon.
 use crate::{schedules::Source, search};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,11 +10,56 @@ pub struct Project {
     pub id: Uuid,
     pub revision: u64,
     pub name: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub color: Color,
+    #[serde(default)]
+    pub icon: Symbol,
     pub instructions: String,
     pub facts: BTreeMap<String, String>,
     pub sources: Vec<Source>,
     #[serde(default)]
     pub chats: BTreeSet<Uuid>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Color {
+    #[default]
+    Auto,
+    Accent,
+    Blue,
+    Purple,
+    Coral,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Symbol {
+    #[default]
+    Folder,
+    Chart,
+    Calendar,
+    Book,
+    Chat,
+    Code,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Change {
+    Move {
+        chat: Uuid,
+        from: Option<Uuid>,
+        to: Uuid,
+    },
+    Delete {
+        id: Uuid,
+        revision: u64,
+    },
 }
 
 impl Project {

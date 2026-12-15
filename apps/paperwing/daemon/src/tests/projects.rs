@@ -321,6 +321,24 @@ async fn check_files(client: &Client, address: SocketAddr, id: ChatId, other: Ch
         |f| matches!(f.source, Source::Artifact { revision: 1, .. }) && f.name == "report.csv"
     ));
     assert!(links(other).await.is_empty());
+    let change = async |body: Value| {
+        client
+            .post(format!("{base}/projects/change"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    let movement = json!({"action":"move","from":id,"to":other,"chat":chat});
+    assert_eq!(change(movement.clone()).await, StatusCode::NO_CONTENT);
+    assert_eq!(change(movement).await, StatusCode::CONFLICT);
+    assert!(links(id).await.is_empty());
+    assert_eq!(links(other).await.len(), 2);
+    assert_eq!(
+        change(json!({"action":"delete","id":other,"revision":1})).await,
+        StatusCode::CONFLICT
+    );
     client
         .delete(format!("{base}/chats/{chat}"))
         .send()
@@ -328,5 +346,11 @@ async fn check_files(client: &Client, address: SocketAddr, id: ChatId, other: Ch
         .unwrap()
         .error_for_status()
         .unwrap();
-    assert!(links(id).await.is_empty());
+    assert!(links(other).await.is_empty());
+    let new_id = ChatId::new_v4();
+    client.post(format!("{base}/projects")).json(&json!({"id":new_id,"name":"New","revision":0,"instructions":"","facts":{},"sources":[],"archived":true,"icon":"chart","color":"purple"})).send().await.unwrap().error_for_status().unwrap();
+    assert_eq!(
+        change(json!({"action":"delete","id":new_id,"revision":1})).await,
+        StatusCode::NO_CONTENT
+    );
 }

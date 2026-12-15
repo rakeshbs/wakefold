@@ -1,10 +1,11 @@
 //! Project browsing and editing on the selected server.
 mod editor;
+mod manage;
 #[cfg(test)]
 mod tests;
 mod view;
 use super::*;
-use wakefold_chat_ui::projects::{FileLink, Project};
+use wakefold_chat_ui::projects::{Change, Color, FileLink, Project, Symbol};
 use wakefold_chat_ui::search::Source as Link;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -23,6 +24,9 @@ pub(super) struct Projects {
     entries: Vec<Project>,
     filter: Option<Entity<TextInput>>,
     alphabetical: bool,
+    archived: bool,
+    managing: bool,
+    adding_chat: bool,
     section: Section,
     selected: Option<Uuid>,
     files: Vec<FileLink>,
@@ -41,18 +45,39 @@ impl Projects {
     pub(super) fn find(&self, id: Uuid) -> Option<&Project> {
         self.entries.iter().find(|p| p.id == id)
     }
+    fn sidebar(&self) -> impl Iterator<Item = &Project> {
+        let active = self.entries.iter().rev().filter(|p| !p.archived);
+        active
+            .clone()
+            .filter(|p| p.pinned)
+            .chain(active.filter(|p| !p.pinned).take(3))
+    }
+
     fn upsert(&mut self, saved: Project) {
         self.entries.retain(|p| p.id != saved.id);
         self.entries.push(saved);
     }
 }
 
-fn project_ink(id: Uuid, c: Palette) -> u32 {
-    match id.as_bytes()[15] % 4 {
-        0 => c.accent,
-        1 => c.icon_blue,
-        2 => c.artifact,
-        _ => c.icon_coral,
+fn project_ink(p: &Project, c: Palette) -> u32 {
+    match p.color {
+        Color::Auto => {
+            [c.accent, c.icon_blue, c.artifact, c.icon_coral][usize::from(p.id.as_bytes()[15] % 4)]
+        }
+        Color::Accent => c.accent,
+        Color::Blue => c.icon_blue,
+        Color::Purple => c.artifact,
+        Color::Coral => c.icon_coral,
+    }
+}
+fn project_icon(icon: Symbol) -> Icon {
+    match icon {
+        Symbol::Folder => Icon::Folder,
+        Symbol::Chart => Icon::Dashboard,
+        Symbol::Book => Icon::Library,
+        Symbol::Calendar => Icon::Calendar,
+        Symbol::Chat => Icon::Chat,
+        Symbol::Code => Icon::Computer,
     }
 }
 
@@ -75,16 +100,11 @@ impl Servers {
             "Projects",
             page && (active.is_none()
                 || collapsed
-                || !projects
-                    .entries
-                    .iter()
-                    .rev()
-                    .take(3)
-                    .any(|p| Some(p.id) == active)),
+                || !projects.sidebar().any(|p| Some(p.id) == active)),
         )
         .flex_1()
         .on_click(cx.listener(|s, _, _, cx| s.open_projects(None, cx)));
-        if projects.entries.is_empty() {
+        if projects.sidebar().next().is_none() {
             return row().flex_none().child(parent);
         }
         let toggle = icon_button(
@@ -113,7 +133,7 @@ impl Servers {
                 .border_l_1()
                 .border_color(rgb(c.border))
                 .mb_1();
-            for p in projects.entries.iter().rev().take(3) {
+            for p in projects.sidebar() {
                 let id = p.id;
                 let selected = active == Some(id);
                 let name = p.name.clone();
@@ -127,7 +147,7 @@ impl Servers {
                         .min_w_0()
                         .when(selected, |d| d.bg(rgb(c.tint)))
                         .hover(move |d| d.bg(rgb(c.tint)))
-                        .child(Icon::Folder.draw(14., project_ink(id, c)))
+                        .child(project_icon(p.icon).draw(14., project_ink(p, c)))
                         .child(
                             label(
                                 name.clone(),
@@ -138,6 +158,7 @@ impl Servers {
                             .min_w_0()
                             .truncate(),
                         )
+                        .when(p.pinned, |d| d.child(Icon::Pin.draw(12., c.muted)))
                         .tooltip(move |w, cx| {
                             gpui::component::tooltip::Tooltip::new(name.clone()).build(w, cx)
                         })
@@ -179,6 +200,8 @@ impl Servers {
             cx.observe(&filter, |_, _, cx| cx.notify()).detach();
             self.reports.projects.filter = Some(filter);
         }
+        self.reports.projects.managing = false;
+        self.reports.projects.adding_chat = false;
         self.reports.projects.section = Section::Chats;
         self.reports.projects.selected = id;
         self.reports.projects.draft = None;

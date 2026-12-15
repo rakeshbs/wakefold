@@ -97,6 +97,8 @@ fn create_edit_and_open_project(cx: &mut TestAppContext) {
     };
     click(cx, "show-projects");
     click(cx, "project-new");
+    click(cx, "project-icon-1");
+    click(cx, "project-color-3");
     click(cx, "project-name");
     cx.simulate_input("Tickets");
     click(cx, "project-instructions");
@@ -111,6 +113,12 @@ fn create_edit_and_open_project(cx: &mut TestAppContext) {
     wait(cx, "project-chat");
     let p = saved.lock().unwrap()[0].clone();
     assert_eq!(p.name, "Tickets");
+    assert_eq!(p.color, Color::Purple);
+    assert_eq!(p.icon, Symbol::Chart);
+    click(cx, "project-manage");
+    click(cx, "project-duplicate");
+    wait(cx, "project-name");
+    click(cx, "project-cancel");
     assert_eq!(p.instructions, "Use short sentences");
     assert_eq!(p.facts["Reopened"], "After closure");
     assert!(p.permits_tool("tickets.read"));

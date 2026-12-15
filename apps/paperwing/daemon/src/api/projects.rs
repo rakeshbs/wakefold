@@ -1,6 +1,7 @@
-//! Per-daemon projects. A chat has one immutable owner. Project edits use
+//! Per-daemon projects. A chat belongs to at most one project. Project edits use
 //! optimistic concurrency so a delayed approval cannot overwrite newer facts.
 mod context;
+mod manage;
 use super::*;
 use axum::http::HeaderMap;
 use std::path::{Path as Dir, PathBuf};
@@ -198,6 +199,7 @@ impl Projects {
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/projects", get(list).post(save))
+        .route("/projects/change", post(manage::change))
         .route("/projects/sources", get(sources))
         .route("/projects/{id}/chats", post(chat))
         .route("/projects/{id}/files", get(files))
