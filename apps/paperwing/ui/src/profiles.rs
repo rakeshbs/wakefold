@@ -130,6 +130,8 @@ pub struct Profiles {
     #[serde(default)]
     pub projects_collapsed: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub project_pins: std::collections::BTreeSet<(String, Uuid, String)>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub notification_servers: std::collections::BTreeSet<String>,
     pub servers: Vec<Profile>,
     pub selected: Option<String>,

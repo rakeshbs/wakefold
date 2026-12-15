@@ -180,7 +180,7 @@ impl Servers {
                                 TextInput::with_placeholder("Optional folder, e.g. Sales/2026", cx)
                             }));
                             state.archived = false;
-                            state.section = Section::Chats;
+                            state.section = Section::Overview;
                             state.filter = None;
                         }
                         state.selected = Some(p.id);

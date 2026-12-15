@@ -197,6 +197,29 @@ fn tree_limits_recent_projects_and_keeps_full_list(cx: &mut TestAppContext) {
             Some(Uuid::from_u128(2))
         )
     });
+    let dashboard = Uuid::new_v4();
+    cx.update(|_, app| {
+        view.update(app, |s, cx| {
+            let state = &mut s.reports.projects;
+            let chat = Uuid::new_v4();
+            state.entries[1].chats.insert(chat);
+            state.boards.push(wakefold_chat_ui::live::Dashboard {
+                id: dashboard,
+                chat,
+                title: "Weekly".into(),
+                source: "test".into(),
+                revision: 1,
+                updated: 0,
+                error: None,
+                schedule: None,
+                rules: vec![],
+            });
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, format!("overview-pin-dashboard-{dashboard}").leak());
+    cx.update(|_, app| assert_eq!(view.read(app).profiles.project_pins.len(), 1));
     click(cx, "toggle-projects");
     assert!(cx.debug_bounds(recent(2)).is_none());
     click(cx, "show-projects");
@@ -215,6 +238,7 @@ fn tree_limits_recent_projects_and_keeps_full_list(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds(card(4)).is_none());
     click(cx, card(1));
     for (id, section) in [
+        ("project-overview", Section::Overview),
         ("project-files", Section::Files),
         ("project-schedules", Section::Schedules),
         ("project-chats", Section::Chats),

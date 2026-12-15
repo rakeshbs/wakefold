@@ -445,8 +445,13 @@ impl Servers {
             .collect();
         let files = (state.files_task.is_none() && !state.files_error)
             .then_some(state.files.len() + p.shared.len());
-        let mut tabs = row().gap_4().border_b_1().border_color(rgb(c.border));
+        let mut tabs = row()
+            .gap_2()
+            .flex_wrap()
+            .border_b_1()
+            .border_color(rgb(c.border));
         for (section, name, id, count) in [
+            (Section::Overview, "Overview", "project-overview", None),
             (Section::Chats, "Chats", "project-chats", Some(chats.len())),
             (Section::Files, "Files", "project-files", files),
             (
@@ -492,6 +497,7 @@ impl Servers {
         }
         let mut work = column().gap_3().child(tabs);
         match state.section {
+            Section::Overview => work.child(self.project_overview(p, c, cx)),
             Section::Chats => {
                 if chats.is_empty() {
                     return work.child(empty(
@@ -555,8 +561,10 @@ impl Servers {
                 Link::Artifact { revision, .. } => (Icon::File, format!("Artifact r{revision}")),
                 _ => (Icon::Attach, "Attachment".into()),
             };
-            list = list.child(
+            let mut line = row().child(
                 hit(format!("project-file-{i}"))
+                    .flex_1()
+                    .min_w_0()
                     .gap_3()
                     .p_3()
                     .hover(move |r| r.bg(rgb(c.tint)))
@@ -573,6 +581,20 @@ impl Servers {
                         cx.listener(move |s, _, _, cx| s.open_search_hit(chat, run, source, cx)),
                     ),
             );
+            if let Link::Artifact {
+                artifact_id,
+                revision,
+            } = source
+                && let Some(id) = state.selected
+            {
+                line = line.child(self.overview_pin(
+                    id,
+                    format!("artifact-{chat}-{artifact_id}-{revision}"),
+                    c,
+                    cx,
+                ));
+            }
+            list = list.child(line);
         }
         list
     }

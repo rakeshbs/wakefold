@@ -2,6 +2,7 @@
 mod editor;
 mod library;
 mod manage;
+mod overview;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -12,6 +13,7 @@ use wakefold_chat_ui::search::Source as Link;
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Section {
     #[default]
+    Overview,
     Chats,
     Files,
     Schedules,
@@ -34,6 +36,8 @@ pub(super) struct Projects {
     section: Section,
     selected: Option<Uuid>,
     files: Vec<FileLink>,
+    boards: Vec<wakefold_chat_ui::live::Dashboard>,
+    boards_task: Option<Task<()>>,
     draft: Option<editor::Draft>,
     loading: Option<Task<()>>,
     files_task: Option<Task<()>>,
@@ -206,7 +210,7 @@ impl Servers {
         }
         self.reports.projects.managing = false;
         self.reports.projects.adding_chat = false;
-        self.reports.projects.section = Section::Chats;
+        self.reports.projects.section = Section::Overview;
         self.reports.projects.folder = id.map(|_| {
             cx.new(|cx| TextInput::with_placeholder("Optional folder, e.g. Sales/2026", cx))
         });
@@ -248,6 +252,8 @@ impl Servers {
 
     fn load_project_files(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.reports.projects;
+        state.boards.clear();
+        state.boards_task = None;
         state.files.clear();
         state.files_error = false;
         state.files_task = None;
@@ -255,6 +261,21 @@ impl Servers {
             return;
         };
         let runtime = self.runtime.handle().clone();
+        let api = client.clone();
+        let handle = runtime.clone();
+        state.boards_task = Some(cx.spawn(async move |view, cx| {
+            let result = handle
+                .spawn(async move { api.get("live-dashboards").await })
+                .await;
+            let _ = view.update(cx, |s, cx| {
+                let state = &mut s.reports.projects;
+                state.boards_task = None;
+                if let Ok(Ok(boards)) = result {
+                    state.boards = boards;
+                    cx.notify();
+                }
+            });
+        }));
         state.files_task = Some(cx.spawn(async move |view, cx| {
             let reply = runtime
                 .spawn(async move { client.get(&format!("projects/{id}/files")).await })
