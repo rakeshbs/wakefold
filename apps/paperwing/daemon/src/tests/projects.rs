@@ -16,6 +16,31 @@ impl Provider for Memory {
         let Message::User(prompt) = &request.messages[1] else {
             panic!("missing prompt")
         };
+        if prompt.starts_with("Publish") {
+            let response = match request.messages.last().unwrap() {
+                Message::Developer(_) => {
+                    ToolCall::new("load", "load_skill", json!({"name":"artifacts"})).into()
+                }
+                Message::Tool(result) if result.call_id.as_str() == "load" => dispatch(
+                    "write",
+                    "artifacts.write_file",
+                    json!({"path":"report.csv","content":"tickets\n4\n"}),
+                )
+                .into(),
+                Message::Tool(result) if result.call_id.as_str() == "write" => dispatch(
+                    "publish",
+                    "artifacts.publish",
+                    json!({"title":"Weekly count","path":result.value["publish_path"]}),
+                )
+                .into(),
+                Message::Tool(result) => {
+                    assert_eq!(result.value["revision"], 1);
+                    ModelResponse::Final("Published".into())
+                }
+                _ => panic!("unexpected publication step"),
+            };
+            return Ok(response);
+        }
         if prompt == "remember" && !matches!(request.messages.last(), Some(Message::Tool(_))) {
             return Ok(dispatch(
                 "save",
@@ -199,10 +224,84 @@ async fn exercise() {
                     .unwrap();
                 assert_eq!(updated["chats"].as_array().unwrap().len(), 3);
                 assert_eq!(answer(turn(id, "check").await).await, "false false");
+                check_files(&client, address, id, other).await;
             }
             stop.cancel();
         };
         let (result, ()) = tokio::join!(daemon, test);
         result.unwrap();
     }
+}
+
+async fn check_files(client: &Client, address: SocketAddr, id: ChatId, other: ChatId) {
+    use wakefold_chat_ui::projects::FileLink;
+    use wakefold_chat_ui::search::Source;
+    let base = format!("http://{address}");
+    let chat = client
+        .post(format!("{base}/projects/{id}/chats"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<ChatId>()
+        .await
+        .unwrap();
+    let key = ChatId::new_v4();
+    let path = format!("{base}/chats/{chat}/uploads/{key}");
+    let bytes = b"tickets";
+    let files = json!([{"name":"tickets.txt","size_bytes":bytes.len(),"sha256":crate::files::version(bytes)}]);
+    client
+        .post(&path)
+        .json(&files)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    client
+        .put(format!("{path}/0?offset=0"))
+        .body(bytes.to_vec())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let request =
+        json!({"chat_id":chat,"run_key":key,"prompt":"Publish a report","attachments":files});
+    let run = submit(client, address, &request).await["run_id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        until_event(address, run, "run_finished").await["event"]["data"],
+        "Published"
+    );
+    let links = async |owner: ChatId| {
+        client
+            .get(format!("{base}/projects/{owner}/files"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Vec<FileLink>>()
+            .await
+            .unwrap()
+    };
+    let items = links(id).await;
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|f| f.chat == chat && f.run == run));
+    assert!(items.iter().any(|f|matches!(f.source,Source::Attachment{index:0}) && f.name=="tickets.txt"));
+    assert!(items.iter().any(
+        |f| matches!(f.source, Source::Artifact { revision: 1, .. }) && f.name == "report.csv"
+    ));
+    assert!(links(other).await.is_empty());
+    client
+        .delete(format!("{base}/chats/{chat}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(links(id).await.is_empty());
 }
