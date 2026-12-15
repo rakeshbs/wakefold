@@ -3,6 +3,7 @@
 pub(crate) mod connections;
 #[cfg(feature = "sandbox")]
 pub(crate) mod live;
+pub(crate) mod projects;
 pub(crate) mod schedules;
 mod search;
 mod uploads;
@@ -132,6 +133,7 @@ pub(crate) fn router(
     Ok(router
         .merge(connections::routes())
         .merge(schedules::routes())
+        .merge(projects::routes())
         .merge(uploads::routes())
         .route(
             "/models",

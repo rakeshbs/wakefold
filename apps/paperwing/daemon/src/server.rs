@@ -1,7 +1,7 @@
 //! Daemon lifecycle and scheduler integration.
 
 use tokio::net::TcpListener;
-use wakefold::{CancellationToken, ScheduledTaskConfig};
+use wakefold::CancellationToken;
 
 use crate::config::Runtime;
 use crate::reply_stream::ReplyStreams;
@@ -109,29 +109,11 @@ async fn drive(
                     Some(model) => runtime.chat_models.get(model)?.clone(),
                     None => profile.provider.clone(),
                 };
-                let skills = if run.parent_agent_id.is_some() {
-                    &profile.child_skills
-                } else {
-                    &profile.root_skills
-                };
-                let mut options = profile.options.clone();
-                let skills = if run.run_key.starts_with(api::schedules::PREFIX) {
-                    let (tools, grants) = runtime.schedules.restrict(
-                        &run.run_key,
-                        run.chat_id,
-                        runtime,
-                        settings,
-                        skills,
-                    );
-                    options = options.with_tool_grants(
-                        grants.iter().map(|(name, grant)| (name.as_str(), *grant)),
-                    );
-                    tools
-                } else {
-                    skills.clone()
-                };
                 Some(
-                    ScheduledTaskConfig::new(provider, skills, options)
+                    runtime
+                        .schedules
+                        .projects
+                        .task(runtime, run, provider)?
                         .with_model_updates(replies.publish(run.run_id)),
                 )
             },

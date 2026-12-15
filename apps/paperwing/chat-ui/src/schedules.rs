@@ -174,6 +174,8 @@ pub struct ManageSchedule {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Uuid>,
     pub id: Uuid,
     pub title: String,
     pub prompt: String,

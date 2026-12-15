@@ -41,6 +41,10 @@ fn invalid(error: serde_json::Error) -> Value {
     json!({"error":format!("Invalid schedule arguments. {error}")})
 }
 
+fn failure_tool(error: ApiError) -> ToolError {
+    ToolError::new(error.1)
+}
+
 fn failure(error: ApiError) -> Value {
     json!({"error":error.1})
 }
@@ -81,6 +85,14 @@ impl Tool for Sources {
     }
 
     async fn call(&self, args: &Value) -> Result<Value, ToolError> {
+        self.call_with_context(ToolContext::default(), args).await
+    }
+    async fn call_with_context(
+        &self,
+        context: ToolContext,
+        args: &Value,
+    ) -> Result<Value, ToolError> {
+        let project = self.book.projects.scope(&context).map_err(failure_tool)?;
         let query = match SourceQuery::deserialize(args) {
             Ok(query) => query,
             Err(error) => return Ok(invalid(error)),
@@ -92,6 +104,7 @@ impl Tool for Sources {
         let filter = query.query.unwrap_or_default().to_lowercase();
         let mut matching = sources
             .iter()
+            .filter(|s| self.book.projects.allows(project, s))
             .filter(|s| s.label().to_lowercase().contains(&filter))
             .skip(query.offset);
         let page = matching
@@ -128,11 +141,16 @@ fn summary(s: &Schedule) -> Value {
     })
 }
 
-fn details(book: &Schedules, id: ChatId, offset: usize) -> Result<Value, ApiError> {
+fn details(
+    book: &Schedules,
+    project: Option<ChatId>,
+    id: ChatId,
+    offset: usize,
+) -> Result<Value, ApiError> {
     let entries = book.entries.lock().map_err(ApiError::internal)?;
     let s = entries
         .iter()
-        .find(|s| s.spec.id == id)
+        .find(|s| s.spec.id == id && s.spec.project == project)
         .ok_or(ApiError(StatusCode::NOT_FOUND, "Unknown schedule."))?;
     let mut data = summary(s);
     data["prompt"] = json!(s.spec.prompt);
@@ -153,19 +171,31 @@ impl Tool for List {
     }
 
     async fn call(&self, args: &Value) -> Result<Value, ToolError> {
+        self.call_with_context(ToolContext::default(), args).await
+    }
+    async fn call_with_context(
+        &self,
+        context: ToolContext,
+        args: &Value,
+    ) -> Result<Value, ToolError> {
+        let project = self.0.projects.scope(&context).map_err(failure_tool)?;
         let query = match ListQuery::deserialize(args) {
             Ok(query) => query,
             Err(error) => return Ok(invalid(error)),
         };
         if let Some(id) = query.id {
-            return Ok(details(&self.0, id, query.offset).unwrap_or_else(failure));
+            return Ok(details(&self.0, project, id, query.offset).unwrap_or_else(failure));
         }
         let entries = self
             .0
             .entries
             .lock()
             .map_err(|_| ToolError::new("Could not read schedules."))?;
-        let mut schedules = entries.iter().rev().skip(query.offset);
+        let mut schedules = entries
+            .iter()
+            .rev()
+            .filter(|s| s.spec.project == project)
+            .skip(query.offset);
         let page = schedules
             .by_ref()
             .take(PAGE)
@@ -202,7 +232,9 @@ impl Tool for Create {
             Err(error) => return Ok(invalid(error)),
         };
         let id = request_id(&context)?;
+        let project = self.book.projects.scope(&context).map_err(failure_tool)?;
         let spec = Spec {
+            project,
             id,
             title: request.title,
             prompt: request.prompt,
@@ -216,7 +248,7 @@ impl Tool for Create {
         {
             return Ok(failure(error));
         }
-        Ok(details(&self.book, id, 0).unwrap_or_else(failure))
+        Ok(details(&self.book, project, id, 0).unwrap_or_else(failure))
     }
 }
 
@@ -251,6 +283,7 @@ impl Tool for Manage {
             Err(error) => return Ok(invalid(error)),
         };
         let key = request_id(&context)?;
+        let project = self.book.projects.scope(&context).map_err(failure_tool)?;
         // The spec is immutable. A stale or invented title cannot authorize
         // changes to a different schedule with a valid ID.
         if !self
@@ -259,7 +292,11 @@ impl Tool for Manage {
             .lock()
             .map_err(|_| ToolError::new("Could not read schedules."))?
             .iter()
-            .any(|s| s.spec.id == request.id && s.spec.title == request.title)
+            .any(|s| {
+                s.spec.project == project
+                    && s.spec.id == request.id
+                    && s.spec.title == request.title
+            })
         {
             return Ok(json!({"error":"No matching schedule ID and title. Check schedules.list."}));
         }
@@ -272,6 +309,6 @@ impl Tool for Manage {
         if let Err(error) = self.book.apply(&self.writer, request.id, command).await {
             return Ok(failure(error));
         }
-        Ok(details(&self.book, request.id, 0).unwrap_or_else(failure))
+        Ok(details(&self.book, project, request.id, 0).unwrap_or_else(failure))
     }
 }

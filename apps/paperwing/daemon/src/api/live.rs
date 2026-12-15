@@ -85,6 +85,7 @@ struct Revision {
 }
 
 pub(crate) struct Dashboards {
+    projects: super::projects::Projects,
     root: PathBuf,
     sandbox: Arc<Sandbox>,
     manager: Option<Arc<Manager>>,
@@ -99,8 +100,10 @@ impl Dashboards {
         state: &Directory,
         sandbox: Arc<Sandbox>,
         manager: Option<Arc<Manager>>,
+        projects: super::projects::Projects,
     ) -> Self {
         Self {
+            projects,
             root: state.join("live-dashboards"),
             sandbox,
             manager,
@@ -137,9 +140,21 @@ impl Dashboards {
         })
     }
 
-    async fn sources(&self) -> Value {
+    fn permits(&self, project: Option<ChatId>, binding: &Binding) -> bool {
+        project.is_none_or(|id| {
+            self.projects.get(id).is_ok_and(|p| match binding {
+                Binding::Connection { account, action } => p.permits_action(account, action),
+                Binding::Mcp { name, .. } => p.permits_tool(name),
+            })
+        })
+    }
+
+    async fn sources(&self, project: Option<ChatId>) -> Value {
         let mut options = Vec::new();
         for (binding, tool) in self.reads.values() {
+            if !self.permits(project, binding) {
+                continue;
+            }
             let spec = tool.spec();
             options.push(json!({
                 "source": binding, "description": spec.description, "parameters": spec.argument_schema
@@ -156,6 +171,9 @@ impl Dashboards {
                         } = source
                         {
                             let source = Binding::Connection { account, action };
+                            if !self.permits(project, &source) {
+                                continue;
+                            }
                             options.push(json!({"source":source, "account_label":label}));
                         }
                     }
@@ -205,6 +223,12 @@ impl Dashboards {
     }
 
     async fn run(&self, manifest: &Manifest, script: &str) -> Result<Revision> {
+        if !self.permits(
+            self.projects.owner(manifest.dashboard.chat)?,
+            &manifest.binding,
+        ) {
+            return Err(ACCESS);
+        }
         let input = self.fetch(&manifest.binding, &manifest.input).await?;
         let data = self.sandbox.transform(script, &input).await.map_err(|_| {
             ApiError(

@@ -66,7 +66,7 @@ impl Catalog {
         defaults: &mut AgentSettings,
         publish: Publish,
         connections: Option<&Arc<Manager>>,
-        schedule_skill: RegisteredSkill,
+        (schedule_skill, projects): (RegisteredSkill, crate::api::projects::Projects),
         #[cfg(feature = "sandbox")] live: Option<&Arc<crate::api::live::Dashboards>>,
         #[cfg(feature = "sandbox")] sandbox: Option<&Arc<Sandbox>>,
     ) -> Result<Self, DaemonError> {
@@ -117,7 +117,7 @@ impl Catalog {
         let managed_openconnector = if let (Some(manager), Entry::Vacant(slot)) =
             (connections, skills.entry(tools::SKILL.into()))
         {
-            slot.insert(tools::skill(manager.clone()));
+            slot.insert(tools::skill(manager.clone(), Some(projects)));
             true
         } else {
             false
@@ -158,6 +158,7 @@ impl Catalog {
             .keys()
             .map(String::as_str)
             .chain(GUIDES.iter().map(|(name, ..)| *name))
+            .chain(["project"])
             .filter(|name| !configured.contains(*name))
             .map(str::to_owned)
             .collect()
@@ -187,6 +188,10 @@ impl Catalog {
             .cloned()
             .collect();
         SharedProfile {
+            grants: self
+                .grants(settings, defaults)
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect(),
             provider,
             options,
             root_skills: root_skills.into(),

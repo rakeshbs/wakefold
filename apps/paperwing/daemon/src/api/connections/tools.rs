@@ -10,6 +10,20 @@ use wakefold::{ChatId, Tool, ToolContext, ToolError, ToolSpec, WorkspaceStore};
 use wakefold_chat_ui::schedules::Source;
 
 use super::*;
+use crate::api::projects::Projects;
+
+fn project_for(
+    projects: Option<&Projects>,
+    context: &ToolContext,
+) -> Result<Option<wakefold_chat_ui::projects::Project>, ToolError> {
+    let Some(projects) = projects else {
+        return Ok(None);
+    };
+    projects
+        .scope(context)
+        .and_then(|id| id.map(|id| projects.get(id)).transpose())
+        .map_err(tool_error)
+}
 
 pub(crate) const SKILL: &str = "openconnector";
 const LIST: &str = "list_actions";
@@ -332,12 +346,15 @@ pub(super) async fn save_actions(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(crate) fn skill(manager: Arc<Manager>) -> crate::config::RegisteredSkill {
+pub(crate) fn skill(
+    manager: Arc<Manager>,
+    projects: Option<Projects>,
+) -> crate::config::RegisteredSkill {
     crate::config::RegisteredSkill {
         description: "Discover and use MCP services granted in Paperwing Connections.".into(),
         tools: vec![
-            Box::new(ListActions(manager.clone(), None)),
-            Box::new(Execute(manager, None)),
+            Box::new(ListActions(manager.clone(), None, projects.clone())),
+            Box::new(Execute(manager, None, projects)),
         ],
     }
 }
@@ -349,6 +366,13 @@ pub(crate) fn tool_names() -> [&'static str; 2] {
 impl Manager {
     // Only the same account names and granted actions exposed by list_actions.
     pub(in crate::api) async fn report_sources(&self) -> Result<Vec<Source>, ApiError> {
+        self.project_sources(true).await
+    }
+
+    pub(in crate::api) async fn project_sources(
+        &self,
+        reads_only: bool,
+    ) -> Result<Vec<Source>, ApiError> {
         let mut sources = Vec::new();
         let records = self.grants.records.lock().await.clone();
         if records.is_empty() {
@@ -366,9 +390,10 @@ impl Manager {
                         .filter(|action| {
                             action.split_once('.').is_some_and(|(service, name)| {
                                 service == account.service
-                                    && ["get_", "list_", "search_", "read_", "fetch_", "find_"]
-                                        .iter()
-                                        .any(|verb| name.starts_with(verb))
+                                    && (!reads_only
+                                        || ["get_", "list_", "search_", "read_", "fetch_", "find_"]
+                                            .iter()
+                                            .any(|verb| name.starts_with(verb)))
                             })
                         })
                         .map(|action| Source::Connection {
@@ -403,6 +428,7 @@ impl Manager {
                 account: account.into(),
                 action: action.into(),
             }),
+            None,
         )
         .call(&json!({"account":account,"action":action,"input":input}))
         .await
@@ -417,6 +443,7 @@ struct Scope {
 
 pub(crate) fn report_skill(
     manager: Arc<Manager>,
+    projects: Projects,
     account: String,
     action: String,
 ) -> wakefold::SharedSkill {
@@ -425,13 +452,17 @@ pub(crate) fn report_skill(
         SKILL,
         "List and use only the selected report action.",
         vec![
-            Box::new(ListActions(manager.clone(), Some(scope.clone()))),
-            Box::new(Execute(manager, Some(scope))),
+            Box::new(ListActions(
+                manager.clone(),
+                Some(scope.clone()),
+                Some(projects.clone()),
+            )),
+            Box::new(Execute(manager, Some(scope), Some(projects))),
         ],
     )
 }
 
-struct ListActions(Arc<Manager>, Option<Scope>);
+struct ListActions(Arc<Manager>, Option<Scope>, Option<Projects>);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -489,6 +520,15 @@ impl Tool for ListActions {
     }
 
     async fn call(&self, arguments: &Value) -> Result<Value, ToolError> {
+        self.call_with_context(ToolContext::default(), arguments)
+            .await
+    }
+    async fn call_with_context(
+        &self,
+        context: ToolContext,
+        arguments: &Value,
+    ) -> Result<Value, ToolError> {
+        let project = project_for(self.2.as_ref(), &context)?;
         let manager = &self.0;
         let Ok(ActionFilter { service }) = ActionFilter::deserialize(arguments) else {
             return Ok(json!({"error":"Provide an optional service name as a string."}));
@@ -516,6 +556,14 @@ impl Tool for ListActions {
             {
                 continue;
             }
+            if project.as_ref().is_some_and(|p| {
+                !record
+                    .actions()
+                    .iter()
+                    .any(|a| p.permits_action(&account.id, a))
+            }) {
+                continue;
+            }
             if !catalog.contains_key(&account.service) {
                 catalog.insert(
                     account.service.clone(),
@@ -529,6 +577,11 @@ impl Tool for ListActions {
             let actions = catalog[&account.service]
                 .iter()
                 .filter(|action| allowed.contains(action.id.as_str()))
+                .filter(|action| {
+                    project
+                        .as_ref()
+                        .is_none_or(|p| p.permits_action(&account.id, &action.id))
+                })
                 .filter(|action| self.1.as_ref().is_none_or(|s| s.action == action.id))
                 .map(|action| {
                     if service.is_some() {
@@ -544,7 +597,7 @@ impl Tool for ListActions {
     }
 }
 
-struct Execute(Arc<Manager>, Option<Scope>);
+struct Execute(Arc<Manager>, Option<Scope>, Option<Projects>);
 
 pub(super) async fn google_doc_preview(
     State(state): State<AppState>,
@@ -658,6 +711,11 @@ impl Tool for Execute {
             return Err(ToolError::new(
                 "This action is outside the scheduled report.",
             ));
+        }
+        if project_for(self.2.as_ref(), &context)?
+            .is_some_and(|p| !p.permits_action(&execution.account, &execution.action))
+        {
+            return Err(tool_error(crate::api::projects::DENIED));
         }
         let manager = &self.0;
         let access = manager
@@ -980,10 +1038,10 @@ mod tests {
                     .contains(&format!("<p>Draft {revision}</p>"))
             );
         }
-        let execute = Execute(manager.clone(), None);
+        let execute = Execute(manager.clone(), None, None);
         assert!(execute.call(&json!({})).await.unwrap()["error"].is_string());
         assert!(
-            ListActions(manager.clone(), None)
+            ListActions(manager.clone(), None, None)
                 .call(&json!({"service":1}))
                 .await
                 .unwrap()["error"]
@@ -1000,6 +1058,7 @@ mod tests {
                 account: "account".into(),
                 action: crate::google_docs::READ_ACTION.into(),
             }),
+            None,
         );
         let sources = manager.report_sources().await.unwrap();
         assert_eq!(
@@ -1079,7 +1138,7 @@ mod tests {
         )
         .unwrap();
         let manager = Arc::new(Manager::new(state, state, 3000, "admin".into()).unwrap());
-        let registered = skill(manager.clone());
+        let registered = skill(manager.clone(), None);
         let handlers: Vec<_> = registered.tools.iter().map(Box::as_ref).collect();
         let skills = [Skill::new(SKILL, "Old saved skill description", &handlers)];
         let catalog = |options| {

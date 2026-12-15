@@ -159,6 +159,7 @@ pub(crate) struct RegisteredSkill {
 
 pub(crate) struct SharedProfile {
     pub(crate) provider: Arc<dyn Provider>,
+    pub(crate) grants: BTreeMap<String, wakefold::ToolGrant>,
     pub(crate) options: RunOptions,
     pub(crate) root_skills: Arc<[SharedSkill]>,
     pub(crate) child_skills: Arc<[SharedSkill]>,
@@ -385,6 +386,12 @@ impl Runtime {
             sandbox.as_ref(),
         )
         .await?;
+        if skills.contains_key("project") {
+            return Err("The project skill name is reserved for Paperwing project memory.".into());
+        }
+        for (name, skill) in &mut skills {
+            schedules.projects.guard(name, skill, &schedules.tools);
+        }
         let mut defaults = config.defaults;
         #[cfg(feature = "sandbox")]
         let live = if let Some(sandbox) = &sandbox {
@@ -398,6 +405,7 @@ impl Runtime {
                 &config.state_directory,
                 sandbox.clone(),
                 manager,
+                schedules.projects.clone(),
             );
             for (name, server, remote) in bindings {
                 let connection = &mcp_servers[&server];
@@ -423,7 +431,7 @@ impl Runtime {
             &mut defaults,
             publish,
             connections.as_ref(),
-            schedule_skill,
+            (schedule_skill, schedules.projects.clone()),
             #[cfg(feature = "sandbox")]
             live.as_ref(),
             #[cfg(feature = "sandbox")]

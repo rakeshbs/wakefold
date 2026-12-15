@@ -40,6 +40,7 @@ impl Draft {
     fn spec(&self, cx: &Context<Servers>) -> Spec {
         let value = |input: &Entity<TextInput>| input.read(cx).text().trim().to_owned();
         Spec {
+            project: None,
             id: self.id,
             title: value(&self.title),
             prompt: value(&self.prompt),

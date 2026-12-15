@@ -8,6 +8,7 @@ mod dynamic;
 mod live;
 mod openui;
 mod pdf;
+mod projects;
 mod reply_stream;
 mod schedule_chat;
 mod scheduler;

@@ -84,9 +84,29 @@ impl Handler {
             StatusCode::BAD_REQUEST,
             "Check the dashboard arguments against the tool schema.",
         );
+        let project = self.0.projects.scope(&context)?;
+        if matches!(self.1, Op::Refresh | Op::Fields | Op::Alert | Op::Schedule) {
+            let id: ChatId = args["id"]
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .ok_or(MISSING)?;
+            let manifest: Manifest = read(&self.0.root.join(id.to_string()).join(MANIFEST)).await?;
+            if self.0.projects.owner(manifest.dashboard.chat)? != project {
+                return Err(MISSING);
+            }
+        }
         match self.1 {
-            Op::Sources => Ok(self.0.sources().await),
-            Op::List => Ok(json!({"dashboards":self.0.list().await?})),
+            Op::Sources => Ok(self.0.sources(project).await),
+            Op::List => {
+                let mut boards = self.0.list().await?;
+                boards.retain(|b| {
+                    self.0
+                        .projects
+                        .owner(b.chat)
+                        .is_ok_and(|owner| owner == project)
+                });
+                Ok(json!({"dashboards":boards}))
+            }
             Op::Refresh | Op::Fields => {
                 let id = args["id"]
                     .as_str()
