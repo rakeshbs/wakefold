@@ -62,15 +62,32 @@ impl Schedules {
     ) -> Result<(), ApiError> {
         let mut next = self.entries.lock().map_err(ApiError::internal)?.clone();
         change(&mut next)?;
-        if next == *self.entries.lock().map_err(ApiError::internal)? {
-            return Ok(());
-        }
+        // Schedules are append-only. A new schedule, user control or new
+        // occurrence is activity. Routine status polling is not.
+        let changed: Vec<_> = {
+            let previous = self.entries.lock().map_err(ApiError::internal)?;
+            if next == *previous {
+                return Ok(());
+            }
+            next.iter()
+                .enumerate()
+                .filter(|(i, s)| {
+                    previous.get(*i).is_none_or(|old| {
+                        old.status != s.status || old.history.len() != s.history.len()
+                    })
+                })
+                .filter_map(|(_, s)| s.spec.project)
+                .collect()
+        };
         let parent = self.file.parent().expect("state directory");
         let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(ApiError::internal)?;
         serde_json::to_writer(&mut temp, &next).map_err(ApiError::internal)?;
         temp.as_file().sync_all().map_err(ApiError::internal)?;
         temp.persist(&self.file).map_err(ApiError::internal)?;
         *self.entries.lock().map_err(ApiError::internal)? = next;
+        for id in changed {
+            self.projects.touch(id);
+        }
         #[cfg(unix)]
         std::fs::File::open(parent)
             .and_then(|dir| dir.sync_all())

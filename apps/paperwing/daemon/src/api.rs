@@ -607,8 +607,10 @@ async fn start_run(
         .transpose()
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "unknown time_zone"))?;
     let batch = state.uploads.prepare(&request).await?;
+    let projects = state.schedules.projects.clone();
     let (agent_id, run_id) = state
         .write(move |store| {
+            let mut fresh = false;
             let accepted = store
                 .queue_prepared_chat_turn(
                     wakefold::ChatTurn {
@@ -623,9 +625,12 @@ async fn start_run(
                         context: batch.as_ref().map(uploads::Batch::context),
                     },
                     &defaults,
-                    |workspace| match &batch {
-                        Some(batch) => batch.install(workspace),
-                        None => Ok(()),
+                    |workspace| {
+                        fresh = true;
+                        match &batch {
+                            Some(batch) => batch.install(workspace),
+                            None => Ok(()),
+                        }
                     },
                 )
                 .map_err(|error| match error {
@@ -653,6 +658,9 @@ async fn start_run(
                     }
                     _ => ApiError::internal(error),
                 })?;
+            if fresh {
+                projects.chat_changed(request.chat_id);
+            }
             if let Some(batch) = batch {
                 batch.discard();
             }
@@ -829,6 +837,7 @@ async fn delete_chat(
                 ),
                 _ => ApiError::internal(error),
             })?;
+            schedules.projects.chat_changed(chat);
             schedules.deleted(chat)
         })
         .await?;

@@ -163,13 +163,30 @@ async fn exercise() {
                 for item in [&project, &second] {
                     post(&projects, item).await.error_for_status().unwrap();
                 }
+                let list = client.get(&projects).send().await.unwrap();
+                let tag = list.headers()[reqwest::header::ETAG].clone();
+                assert_eq!(
+                    list.json::<Vec<Value>>().await.unwrap()[1]["id"],
+                    json!(other)
+                );
+                let refresh = async || {
+                    client
+                        .get(&projects)
+                        .header(reqwest::header::IF_NONE_MATCH, &tag)
+                        .send()
+                        .await
+                        .unwrap()
+                };
+                assert_eq!(refresh().await.status(), StatusCode::NOT_MODIFIED);
                 let run = turn(id, "remember").await;
                 let wait = next_approval(&client, address, "").await;
                 assert_eq!(
                     wait["wait"]["on"]["ToolApproval"]["tool_name"],
                     "project.update"
                 );
-                assert_eq!(get(&projects).await[0]["facts"], json!({}));
+                let updated = refresh().await.json::<Vec<Value>>().await.unwrap();
+                assert_eq!(updated[1]["id"], json!(id));
+                assert_eq!(updated[1]["facts"], json!({}));
                 let key = wait["wait"]["id"].as_str().unwrap();
                 post(
                     &format!("{base}/approvals/{key}"),
@@ -184,6 +201,7 @@ async fn exercise() {
                     StatusCode::CONFLICT
                 );
             } else {
+                assert_eq!(get(&projects).await[1]["id"], json!(id));
                 assert_eq!(answer(turn(id, "check").await).await, "true true");
                 assert_eq!(answer(turn(other, "check").await).await, "false false");
                 let schedule = ChatId::new_v4();
@@ -211,7 +229,14 @@ async fn exercise() {
                     }
                     tokio::time::sleep(Duration::from_millis(30)).await;
                 }
-                let mut saved = get(&projects).await[0].clone();
+                let records = get(&projects).await;
+                let mut saved = records
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|p| p["id"] == json!(id))
+                    .unwrap()
+                    .clone();
                 saved["facts"] = json!({});
                 saved["sources"] = json!([]);
                 saved["chats"] = json!([]);

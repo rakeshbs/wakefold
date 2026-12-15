@@ -2,6 +2,7 @@
 //! optimistic concurrency so a delayed approval cannot overwrite newer facts.
 mod context;
 use super::*;
+use axum::http::HeaderMap;
 use std::path::{Path as Dir, PathBuf};
 use wakefold_chat_ui::{
     projects::{FileLink, Project},
@@ -23,7 +24,23 @@ pub(super) const DENIED: ApiError = ApiError(
 #[derive(Clone)]
 pub(crate) struct Projects {
     path: PathBuf,
-    entries: Arc<Mutex<Vec<Project>>>,
+    entries: Arc<Mutex<Catalog>>,
+}
+
+// Keep the on-disk list in change order, oldest first. Old files already
+// have insertion order. Activity does not invalidate a pending memory edit.
+struct Catalog {
+    items: Vec<Project>,
+    tag: String,
+}
+
+impl Catalog {
+    fn new(items: Vec<Project>) -> Self {
+        Self {
+            items,
+            tag: format!("\"{}\"", ChatId::new_v4()),
+        }
+    }
 }
 
 impl Projects {
@@ -43,17 +60,18 @@ impl Projects {
         }
         Ok(Self {
             path,
-            entries: Arc::new(Mutex::new(entries)),
+            entries: Arc::new(Mutex::new(Catalog::new(entries))),
         })
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Vec<Project>>> {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Catalog>> {
         self.entries.lock().map_err(ApiError::internal)
     }
 
     pub(super) fn owner(&self, chat: ChatId) -> Result<Option<ChatId>> {
         Ok(self
             .lock()?
+            .items
             .iter()
             .find(|p| p.chats.contains(&chat))
             .map(|p| p.id))
@@ -61,6 +79,7 @@ impl Projects {
 
     pub(super) fn get(&self, id: ChatId) -> Result<Project> {
         self.lock()?
+            .items
             .iter()
             .find(|p| p.id == id)
             .cloned()
@@ -80,30 +99,52 @@ impl Projects {
         id.is_none_or(|id| self.get(id).is_ok_and(|p| p.permits(source)))
     }
 
-    fn persist(&self, next: &[Project]) -> Result<()> {
+    fn publish(&self, catalog: &mut Catalog, next: Vec<Project>) -> Result<()> {
         let dir = self.path.parent().expect("state directory");
         let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(ApiError::internal)?;
-        serde_json::to_writer(&mut tmp, next).map_err(ApiError::internal)?;
+        serde_json::to_writer(&mut tmp, &next).map_err(ApiError::internal)?;
         tmp.as_file().sync_all().map_err(ApiError::internal)?;
         tmp.persist(&self.path).map_err(ApiError::internal)?;
+        *catalog = Catalog::new(next);
         Ok(())
     }
 
     // Called before the first turn can be dispatched, including clock recovery.
     pub(super) fn bind(&self, id: ChatId, chat: ChatId) -> Result<()> {
         let mut entries = self.lock()?;
-        if let Some(p) = entries.iter().find(|p| p.chats.contains(&chat)) {
+        if let Some(p) = entries.items.iter().find(|p| p.chats.contains(&chat)) {
             return if p.id == id { Ok(()) } else { Err(STALE) };
         }
-        let mut next = entries.clone();
-        next.iter_mut()
-            .find(|p| p.id == id)
-            .ok_or(UNKNOWN)?
-            .chats
-            .insert(chat);
-        self.persist(&next)?;
-        *entries = next;
-        Ok(())
+        let mut next = entries.items.clone();
+        let index = next.iter().position(|p| p.id == id).ok_or(UNKNOWN)?;
+        next[index].chats.insert(chat);
+        next[index..].rotate_left(1);
+        self.publish(&mut entries, next)
+    }
+
+    // Related work has already committed. A failed recency update must
+    // never turn that success into a retry of a chat or scheduled job.
+    pub(super) fn touch(&self, id: ChatId) {
+        let Ok(mut entries) = self.lock() else {
+            return;
+        };
+        let Some(index) = entries.items.iter().position(|p| p.id == id) else {
+            return;
+        };
+        if index + 1 == entries.items.len() {
+            return;
+        }
+        let mut next = entries.items.clone();
+        next[index..].rotate_left(1);
+        if self.publish(&mut entries, next).is_err() {
+            tracing::warn!("Could not update recent projects");
+        }
+    }
+
+    pub(super) fn chat_changed(&self, chat: ChatId) {
+        if let Ok(Some(id)) = self.owner(chat) {
+            self.touch(id);
+        }
     }
 
     fn save(&self, mut p: Project) -> Result<Project> {
@@ -126,7 +167,7 @@ impl Projects {
             ));
         }
         let mut entries = self.lock()?;
-        let mut next = entries.clone();
+        let mut next = entries.items.clone();
         if next
             .iter()
             .any(|other| other.id != p.id && other.name.eq_ignore_ascii_case(&p.name))
@@ -137,19 +178,19 @@ impl Projects {
             ));
         }
         p.chats.clear();
-        let previous = next.iter_mut().find(|old| old.id == p.id);
+        let previous = next
+            .iter()
+            .position(|old| old.id == p.id)
+            .map(|index| next.remove(index));
         if previous.as_ref().map_or(0, |old| old.revision) != p.revision {
             return Err(STALE);
         }
         p.revision = p.revision.checked_add(1).ok_or(STALE)?;
         if let Some(old) = previous {
-            p.chats.clone_from(&old.chats);
-            *old = p.clone();
-        } else {
-            next.push(p.clone());
+            p.chats = old.chats;
         }
-        self.persist(&next)?;
-        *entries = next;
+        next.push(p.clone());
+        self.publish(&mut entries, next)?;
         Ok(p)
     }
 }
@@ -162,8 +203,23 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/projects/{id}/files", get(files))
 }
 
-async fn list(State(s): State<AppState>) -> Result<Json<Vec<Project>>> {
-    Ok(Json(s.schedules.projects.lock()?.clone()))
+async fn list(State(s): State<AppState>, headers: HeaderMap) -> Result<Response> {
+    // Poll without resending all saved facts or chat IDs on every check.
+    let entries = s.schedules.projects.lock()?;
+    let tag = entries.tag.clone();
+    let unchanged = headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|value| value == tag.as_str());
+    let data = (!unchanged).then(|| entries.items.clone());
+    drop(entries);
+    let headers = [
+        (header::ETAG, tag),
+        (header::CACHE_CONTROL, "private, no-cache".to_owned()),
+    ];
+    Ok(match data {
+        Some(items) => (headers, Json(items)).into_response(),
+        None => (StatusCode::NOT_MODIFIED, headers).into_response(),
+    })
 }
 
 async fn sources(State(s): State<AppState>) -> Result<Json<Vec<Source>>> {
@@ -265,4 +321,47 @@ async fn files(State(s): State<AppState>, Path(id): Path<ChatId>) -> Result<Json
     })
     .await
     .map_err(ApiError::internal)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_order_survives_reload_and_skips_reads_and_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = Projects::open(dir.path()).unwrap();
+        let [a, b, c, d] = ["A", "B", "C", "D"].map(|name| {
+            book.save(Project {
+                id: ChatId::new_v4(),
+                name: name.into(),
+                ..Default::default()
+            })
+            .unwrap()
+        });
+        let order = |book: &Projects| {
+            book.lock()
+                .unwrap()
+                .items
+                .iter()
+                .rev()
+                .map(|p| p.id)
+                .collect::<Vec<_>>()
+        };
+        let chat = ChatId::new_v4();
+        book.bind(a.id, chat).unwrap();
+        let mut edit = b.clone();
+        edit.instructions = "New instructions".into();
+        book.save(edit).unwrap();
+        book.get(d.id).unwrap();
+        book.bind(a.id, chat).unwrap();
+        assert!(book.save(b.clone()).is_err());
+        assert_eq!(order(&book), [b.id, a.id, d.id, c.id]);
+        book.chat_changed(chat);
+        assert_eq!(book.get(a.id).unwrap().revision, 1);
+        assert_eq!(
+            order(&Projects::open(dir.path()).unwrap()),
+            [a.id, b.id, d.id, c.id]
+        );
+    }
 }
